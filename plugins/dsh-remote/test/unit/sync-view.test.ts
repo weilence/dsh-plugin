@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { rowsOf } from '../../src/client/SyncDialog'
+import { rowsOf, selfSyncNeedsConfirm } from '../../src/client/SyncDialog'
 import type { LocalRowsResponse, RemoteInventoryResponse } from '../../src/shared'
 import { makeT } from '../i18n'
 
@@ -130,5 +130,15 @@ describe('同步弹窗投影（渲染期取词）', () => {
   it('同一描述子可按语言重取：判定与事实不变，措辞跟随宿主语言', () => {
     const row = rowsOf('skills', localRows, inventory)[0]!
     expect(row.view(makeT('en')).titleMeta).toEqual(['~/.dsh/skills', 'content differs'])
+  })
+})
+
+describe('selfSyncNeedsConfirm', () => {
+  it('plugins 勾选自身需要确认（装毕重启实例）；其他类别或其他名字不需要', () => {
+    expect(selfSyncNeedsConfirm('plugins', ['@weilence/dsh-remote'])).toBe(true)
+    expect(selfSyncNeedsConfirm('plugins', ['@weilence/dsh-skills', '@weilence/dsh-remote'])).toBe(true)
+    expect(selfSyncNeedsConfirm('plugins', ['@weilence/dsh-skills'])).toBe(false)
+    expect(selfSyncNeedsConfirm('skills', ['@weilence/dsh-remote'])).toBe(false)
+    expect(selfSyncNeedsConfirm('plugins', [])).toBe(false)
   })
 })

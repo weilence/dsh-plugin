@@ -42,6 +42,7 @@ import {
   SYNC_PATH,
   TEST_PATH,
   UPGRADE_PATH,
+  RESTART_PATH,
   VERSION_PATH,
   type LocalRowsResponse,
   type LocalSkillRow,
@@ -617,6 +618,31 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
         },
       }),
     'dsh-remote: upgrade bridge',
+  )
+
+  // 手动重启远端实例（running 卡片常驻动作）：让已同步的插件内容立即生效，
+  // 也覆盖排障——stop + 完整 runConnect，与升级同一收尾形态。缺口令转 409，
+  // 面板据此弹补录框后继续。
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: RESTART_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            if (!guard(req, res, 'POST')) return
+            const id = await connIdOf(req)
+            await engine.load()
+            engine.connectionOf(id)
+            engine.startRestartRemote(id)
+            const row = engine.rows().find((candidate) => candidate.id === id)
+            writeJson(res, 200, { started: true, state: row?.state ?? null })
+          } catch (error) {
+            writeJson(res, statusOf(error), { error: errMsg(error) })
+          }
+        },
+      }),
+    'dsh-remote: restart bridge',
   )
 
   // 实例运行身份上报（连接的版本判定用）：两个值都是模块加载时定格的快照——

@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   remoteInventory: vi.fn(),
   connect: vi.fn(),
   upgrade: vi.fn(),
+  restart: vi.fn(),
   sync: vi.fn(),
 }))
 
@@ -433,6 +434,26 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
     )
     await store.submitSecret('pw')
     expect(api.upgrade).toHaveBeenCalledWith('dev')
+    expect(store.getSnapshot().secretPrompt).toBeNull()
+  })
+
+  it('重启入口同样先补口令，补完继续重启', async () => {
+    const store = new RemoteStore()
+    api.state.mockResolvedValue(
+      stateResponse([connRow('dev', {}, { target: PASSWORD_TARGET, secretState: 'none' })]),
+    )
+    await store.refresh()
+
+    await store.restart('dev')
+    expect(store.getSnapshot().secretPrompt).toMatchObject({ id: 'dev', action: 'restart' })
+    expect(api.restart).not.toHaveBeenCalled()
+
+    api.setSecret.mockResolvedValueOnce({ ok: true })
+    api.state.mockResolvedValue(
+      stateResponse([connRow('dev', {}, { target: PASSWORD_TARGET, secretState: 'session' })]),
+    )
+    await store.submitSecret('pw')
+    expect(api.restart).toHaveBeenCalledWith('dev')
     expect(store.getSnapshot().secretPrompt).toBeNull()
   })
 

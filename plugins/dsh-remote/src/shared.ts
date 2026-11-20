@@ -4,9 +4,12 @@ export const MCP_PLUGIN_NAME = '@deepseek-ai/dsh-mcp-client'
  *  远端安装因此不走 registry——部署时本地打包 tgz 推送，见 engine ensureDeployed）。 */
 export const REMOTE_PLUGIN_NAME = '@weilence/dsh-remote'
 
-/** 是否本插件自身（当前 scoped 包名或改名前的旧包名 dsh-remote）：远端装配的基线，不进同步清单。 */
-export function isRemoteSelf(name: string): boolean {
-  return name === REMOTE_PLUGIN_NAME || name === 'dsh-remote'
+/** 同步清单的排除名：旧无 scope 包名 dsh-remote 已被 npm 第三方占用，registry 安装
+ *  会装到别人的包——清单与引擎选中一律排除，且仅排除它。scoped 自身
+ *  （@weilence/dsh-remote）不在排除之列：允许进同步清单强制重推（payload 内容盐
+ *  换 specifier 必重装），装毕重启实例加载新代码（见 startSync 的 restart-instance）。 */
+export function isLegacySelfName(name: string): boolean {
+  return name === 'dsh-remote'
 }
 
 /** 远端实例的 profile：固定 web（shipped 模板含 dsh-web-app，token 行 / 端口转发的
@@ -32,6 +35,8 @@ export const VERSION_PATH = '/dsh-remote/version'
 export const SYNC_PATH = '/dsh-remote/sync'
 /** 手动升级远端（远端 dsh 落后本机时的卡片动作）：与连接同一流程的重新装配。 */
 export const UPGRADE_PATH = '/dsh-remote/upgrade'
+/** 手动重启远端实例（运行中卡片常驻动作）：让已同步的插件内容立即生效。 */
+export const RESTART_PATH = '/dsh-remote/restart'
 /** 本机 ~/.ssh/config 的主机别名清单（新建 / 编辑表单的选择器）。 */
 export const SSH_HOSTS_PATH = '/dsh-remote/ssh-hosts'
 /** 为「记住密码」关闭的连接现场补口令：只进宿主内存，永不落盘。 */
@@ -153,13 +158,15 @@ export type ConnPhase = 'idle' | 'probing' | 'deploying' | 'starting' | 'running
  *  探针，不占连接操作位。`recover` 由心跳看门狗发起（远端实例被 systemd 判为
  *  inactive / failed 后的自动收敛）；`reconnect` 由转发中断发起（本地隧道意外
  *  断开后的自动重连，有界重试 + 风暴抑制）——两者都复用连接全流程，面板据此
- *  区分「用户点的连接」与「自动动作」。 */
+ *  区分「用户点的连接」与「自动动作」。`restart` 由运行中卡片的「重启实例」
+ *  发起——模块代码不经 HMR，重启是已同步内容即时生效的唯一途径，也用于排障。 */
 export interface ConnOp {
   kind:
     | 'connect'
     | 'recover'
     | 'reconnect'
     | 'upgrade'
+    | 'restart'
     | 'sync-skills'
     | 'sync-mcp'
     | 'sync-plugins'

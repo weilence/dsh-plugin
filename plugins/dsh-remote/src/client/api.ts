@@ -11,6 +11,7 @@ import {
   SYNC_PATH,
   TEST_PATH,
   UPGRADE_PATH,
+  RESTART_PATH,
   type LocalRowsResponse,
   type RegistryPluginInstall,
   type RemoteInventoryResponse,
@@ -58,6 +59,10 @@ export const remoteApi = {
   /** 手动升级远端（远端 dsh 落后本机时的卡片动作）。 */
   upgrade(id: string): Promise<{ started: boolean }> {
     return request(UPGRADE_PATH, { method: 'POST', body: JSON.stringify({ id }) })
+  },
+  /** 手动重启远端实例（运行中卡片常驻动作）。 */
+  restart(id: string): Promise<{ started: boolean }> {
+    return request(RESTART_PATH, { method: 'POST', body: JSON.stringify({ id }) })
   },
   /** 勾选清单随请求直传（声明式同步的目标态）。 */
   sync(

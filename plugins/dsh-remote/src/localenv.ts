@@ -9,7 +9,7 @@ import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import {
   MCP_PLUGIN_NAME,
-  isRemoteSelf,
+  isLegacySelfName,
   mcpSignature,
   type LocalMcpRow,
   type LocalPluginRow,
@@ -362,8 +362,9 @@ export async function composeLocalRows(layers: readonly LocalPatchLayer[]): Prom
     for (const insert of scanInserts(layer.doc)) {
       // 旧版 MCP patch 行（mcp-client insert）不再属于插件同步清单
       if (insert.name === MCP_PLUGIN_NAME) continue
-      // 本插件自身是远端装配基线（isRemoteSelf），不进同步清单
-      if (isRemoteSelf(insert.name)) continue
+      // 旧无 scope 包名已被 npm 第三方占用（registry 安装会装到别人的包），不进清单；
+      // scoped 自身允许进清单——勾选即强制重推，装毕重启实例生效
+      if (isLegacySelfName(insert.name)) continue
       if (seen.has(insert.name)) continue
       seen.add(insert.name)
       pluginRows.push({
@@ -376,7 +377,7 @@ export async function composeLocalRows(layers: readonly LocalPatchLayer[]): Prom
     // bundles 激活清单是本机插件的主要登记处（link 安装无 patch 行）；
     // @deepseek-ai/* 是随 dsh 对齐安装的平台自带包，不进同步清单。
     for (const name of layer.bundles ?? []) {
-      if (isRemoteSelf(name) || name.startsWith('@deepseek-ai/') || seen.has(name)) continue
+      if (isLegacySelfName(name) || name.startsWith('@deepseek-ai/') || seen.has(name)) continue
       seen.add(name)
       pluginRows.push({
         id: name,

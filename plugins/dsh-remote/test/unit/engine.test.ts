@@ -1862,6 +1862,63 @@ describe('RemoteEngine', () => {
     expect(cleanup?.command).toContain(`! -name 'packed-1.0.0.tgz'`)
   })
 
+  it('sync plugins：勾选自身 → 本地传输装毕显式重启实例（stop + 完整连接收尾）', async () => {
+    const clock = fakeClock()
+    let activeChecks = 0
+    makeEngine({
+      now: clock.now,
+      profilePatch: ['- insert:', '    - id: dsh-remote-self', "      name: '@weilence/dsh-remote'"].join(
+        '\n',
+      ),
+      profileDeps: { '@weilence/dsh-remote': 'link:D:/Code/dsh-plugins/plugins/dsh-remote' },
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes('is-active')) {
+          activeChecks += 1
+          // 首次连接单元复用；重启分支 stop 之后走全新启动
+          return activeChecks === 1
+            ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
+            : { code: 0, stdout: '', stderr: '' }
+        }
+        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    fake.calls.length = 0
+    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-remote'])
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    // 自身走本地传输：pack 本机包根 + 推 payload + add tgz（部署段版本相等不再重装）
+    expect(fake.packedRoots()).toEqual(['D:/Code/dsh-plugins/plugins/dsh-remote'])
+    expect(fake.filePushes.map((push) => push.fileName)).toEqual(['packed-1.0.0.tgz'])
+    // 装毕显式重启：systemctl stop + 完整连接（runConnect 自带 settle，不二次 settle）
+    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
+    const state = engine.stateOf('dev-box')
+    expect(state.phase).toBe('running')
+    expect(state.running).not.toBeNull()
+    expect(state.progress?.steps.map((step) => step.step)).toContain('restart-instance')
+    expect(state.lastSync.plugins).toMatchObject({ installed: ['@weilence/dsh-remote'] })
+  })
+
+  it('sync plugins：旧无 scope 名 dsh-remote 不可经同步安装（npm 已被第三方占用）', async () => {
+    makeEngine({
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
+    })
+    await engine.save(saveRequest())
+    engine.startSync('dev-box', 'plugins', ['dsh-remote'])
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+    expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({ installed: [] })
+    expect(fake.calls.some((call) => call.command.includes(' add '))).toBe(false)
+  })
+
   it('sync plugins：安装失败详情合并两路输出并剔除 ssh 横幅——stdout 的真实原因可见', async () => {
     makeEngine({
       profilePatch: PLUGIN_PATCH,
@@ -2458,6 +2515,71 @@ describe('RemoteEngine', () => {
       await connectToRunning(() => undefined)
       engine.startUpgradeRemote('dev-box')
       expect(() => engine.startUpgradeRemote('dev-box')).toThrow(BusyError)
+      await waitFor(() => engine.stateOf('dev-box').op === null)
+    })
+
+    it('startRestartRemote：无版本漂移也显式重启（stop 后完整连接回 running，op=restart）', async () => {
+      const clock = fakeClock()
+      let activeChecks = 0
+      makeEngine({
+        now: clock.now,
+        respond: (command) => {
+          const ready = deployReady(command)
+          if (ready !== undefined) return ready
+          if (command.includes('is-active')) {
+            activeChecks += 1
+            // 连接时单元复用；重启分支 stop 之后走全新启动
+            return activeChecks === 1
+              ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
+              : { code: 0, stdout: '', stderr: '' }
+          }
+          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          return undefined
+        },
+      })
+      await engine.save(saveRequest())
+      engine.startConnect('dev-box')
+      await waitFor(
+        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+      )
+      fake.calls.length = 0
+      engine.startRestartRemote('dev-box')
+      await waitFor(
+        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+      )
+      // 版本相等不会触发版本判定的收敛——显式 stop 是重启的唯一保证
+      expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
+      const state = engine.stateOf('dev-box')
+      expect(state.phase).toBe('running')
+      expect(state.running).not.toBeNull()
+      expect(state.progress?.kind).toBe('restart')
+      expect(state.progress?.steps.map((step) => step.step)).toContain('restart-instance')
+    })
+
+    it('startRestartRemote：互斥（op 在途拒绝）与缺口令（SecretRequiredError）', async () => {
+      makeEngine()
+      await engine.save(
+        saveRequest({
+          target: {
+            kind: 'direct',
+            host: '10.0.0.5',
+            port: null,
+            user: null,
+            auth: 'password',
+            identityFile: null,
+          },
+          secret: 'pw',
+          rememberSecret: false,
+        }),
+      )
+      // 模拟宿主重启：同一 home 新引擎，内存口令丢失——重启同连接一样先要口令
+      makeEngine()
+      await engine.load()
+      expect(() => engine.startRestartRemote('10-0-0-5')).toThrow(SecretRequiredError)
+      // 互斥：op 在途时第二个重启被拒
+      await connectToRunning(() => undefined)
+      engine.startRestartRemote('dev-box')
+      expect(() => engine.startRestartRemote('dev-box')).toThrow(BusyError)
       await waitFor(() => engine.stateOf('dev-box').op === null)
     })
   })

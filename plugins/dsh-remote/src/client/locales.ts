@@ -40,6 +40,7 @@ export const zh = {
   'op.recover': '自动恢复',
   'op.reconnect': '自动重连',
   'op.upgrade': '升级远端',
+  'op.restart': '重启实例',
   'op.sync-skills': '同步 Skills',
   'op.sync-mcp': '同步 MCP',
   'op.sync-plugins': '同步插件',
@@ -75,11 +76,15 @@ export const zh = {
   'failed.recover': '自动恢复失败',
   'failed.reconnect': '自动重连失败',
   'failed.upgrade': '升级失败',
+  'failed.restart': '重启失败',
   'card.syncMenu': '同步 ▾',
 
   'upgrade.title': '升级远端 dsh',
   'upgrade.body':
     '确认升级「{label}」（{target}）？远端 dsh 将从 {remote} 升级到本机版本 {local}；远端实例会重启，进行中的会话会中断，本机不受影响。',
+  'restart.title': '重启远端实例',
+  'restart.body':
+    '确认重启「{label}」的远端实例？重启让已同步的插件内容立即生效；实例会重启，进行中的会话会中断，本机不受影响。',
 
   'lastSync.skills': '上次 Skills 同步：推送 {pushed}',
   'lastSync.mcp': '上次 MCP 同步：{count} 行',
@@ -191,6 +196,9 @@ export const zh = {
   'sync.desc.plugins': '勾选项安装 / 升级到远端；未勾选不动，不删除远端内容。',
   'sync.desc.prompts': '勾选即推送到远端 system-prompt.md；未勾选不动，不删除远端文件。',
   'sync.busy': '同步中…',
+  'sync.selfRestart.title': '同步 dsh-remote 自身',
+  'sync.selfRestart.body':
+    '勾选项包含 dsh-remote 自身：安装完成后远端实例会重启以加载新代码，进行中的会话会中断，本机不受影响。',
   'sync.unavailable': '本机清单不可用（当前宿主未提供 profileContext），无法选择同步内容。',
   'sync.loadingInventory': '正在读取远端清单并与本机比对…',
   'sync.inventoryError':
@@ -264,6 +272,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'op.recover': 'Recovering',
   'op.reconnect': 'Reconnecting',
   'op.upgrade': 'Upgrade remote',
+  'op.restart': 'Restart instance',
   'op.sync-skills': 'Sync Skills',
   'op.sync-mcp': 'Sync MCP',
   'op.sync-plugins': 'Sync plugins',
@@ -298,11 +307,15 @@ export const en: { [Key in RemoteKey]: string } = {
   'failed.recover': 'Auto-recovery failed',
   'failed.reconnect': 'Auto-reconnect failed',
   'failed.upgrade': 'Upgrade failed',
+  'failed.restart': 'Restart failed',
   'card.syncMenu': 'Sync ▾',
 
   'upgrade.title': 'Upgrade remote dsh',
   'upgrade.body':
     'Upgrade "{label}" ({target})? Remote dsh will go from {remote} to the local version {local}; the remote instance restarts and ongoing sessions are interrupted. The local machine is unaffected.',
+  'restart.title': 'Restart remote instance',
+  'restart.body':
+    'Restart the remote instance of "{label}"? A restart makes synced plugin content take effect immediately; the instance restarts and ongoing sessions are interrupted. The local machine is unaffected.',
 
   'lastSync.skills': 'Last Skills sync: pushed {pushed}',
   'lastSync.mcp': 'Last MCP sync: {count} rows',
@@ -422,6 +435,9 @@ export const en: { [Key in RemoteKey]: string } = {
   'sync.desc.prompts':
     'Picking pushes the remote system-prompt.md; unpicked means untouched and the file is never deleted.',
   'sync.busy': 'Syncing…',
+  'sync.selfRestart.title': 'Sync dsh-remote itself',
+  'sync.selfRestart.body':
+    'The selection includes dsh-remote itself: after installation the remote instance restarts to load the new code; ongoing sessions are interrupted. The local machine is unaffected.',
   'sync.unavailable':
     'The local inventory is unavailable (this host provides no profileContext); sync contents cannot be selected.',
   'sync.loadingInventory': 'Reading the remote inventory and comparing with the local one…',

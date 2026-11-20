@@ -41,7 +41,7 @@ import {
   REMOTE_PROFILE,
   compareDshVersion,
   dshDrift,
-  isRemoteSelf,
+  isLegacySelfName,
   mcpSignature,
   preferredLocalTunnelPort,
   targetRequiresSecret,
@@ -788,6 +788,23 @@ export class RemoteEngine {
     void this.runConnect(connection)
   }
 
+  /** 手动重启远端实例（running 卡片常驻动作，POST /restart）：让已同步的插件
+   *  内容立即生效，也覆盖健康检查未判死的排障场景。模块代码不经 HMR，重启是
+   *  内容即时生效的唯一途径——版本锚判定不会因内容漂移自动收敛，所以显式
+   *  stop 后走完整 runConnect（幂等、自带 settle / fail），与升级同一收尾形态。 */
+  startRestartRemote(id: string): void {
+    const connection = this.beginOp(id, { kind: 'restart' }, 'deploying')
+    this.step(id, 'restart-instance', '重启远端实例')
+    void (async () => {
+      try {
+        await this.stopInstance(this.sshTargetOf(connection), id)
+        await this.runConnect(connection)
+      } catch (error) {
+        this.fail(id, error)
+      }
+    })()
+  }
+
   private async runConnect(connection: StoredConnection): Promise<void> {
     const id = connection.id
     try {
@@ -1520,8 +1537,17 @@ export class RemoteEngine {
       try {
         if (kind === 'skills') await this.doSkillsSync(id, selected)
         else if (kind === 'mcp') await this.doMcpSync(id, selected)
-        else if (kind === 'plugins') await this.doPluginSync(id, selected, registryInstall)
-        else await this.doPromptSync(id, selected)
+        else if (kind === 'plugins') {
+          // 自身被同步：装完显式重启实例加载新代码——stop + 完整 runConnect
+          // （幂等、自带 settle / fail），同步操作以它收尾，不再二次 settle
+          if (await this.doPluginSync(id, selected, registryInstall)) {
+            this.step(id, 'restart-instance', REMOTE_PLUGIN_NAME)
+            const connection = this.connectionOf(id)
+            await this.stopInstance(this.sshTargetOf(connection), id)
+            await this.runConnect(connection)
+            return
+          }
+        } else await this.doPromptSync(id, selected)
         this.settle(id, this.restPhase(runtime))
       } catch (error) {
         this.fail(id, error)
@@ -1614,12 +1640,14 @@ export class RemoteEngine {
     id: string,
     selectedIn: ReadonlySet<string>,
     registryInstall: RegistryPluginInstall,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const runtime = this.runtimeOf(id)
     const connection = this.connectionOf(id)
     const { pluginRows } = await composeLocalRows(await this.deps.readLocalLayers())
     const byName = new Map(pluginRows.map((row) => [row.name, row]))
-    const selected = [...selectedIn].filter((name) => !isRemoteSelf(name) && byName.has(name))
+    // 旧无 scope 名是 npm 第三方包，registry 路径绝不可安装——清单虽已排除，
+    // 勾选随请求直传不信任面板，这里再守一道
+    const selected = [...selectedIn].filter((name) => !isLegacySelfName(name) && byName.has(name))
 
     const installed: string[] = []
     for (const name of selected) {
@@ -1647,6 +1675,9 @@ export class RemoteEngine {
     this.store.manifest[id] = { ...this.manifestOf(id), plugins: selected }
     await this.persist()
     runtime.lastSync.plugins = { at: this.deps.now(), installed }
+    // 自身在勾选里：同步只换磁盘（payload 内容盐换 specifier 必重装），活进程要
+    // 重启才加载新代码——重启交 startSync 收尾（stop + 完整 runConnect，不做旁路）
+    return selected.includes(REMOTE_PLUGIN_NAME)
   }
 
   /** 提示词同步：提交即推送（tmp+mv 原子落盘远端 system-prompt.md）；未勾选不动。

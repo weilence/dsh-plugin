@@ -25,16 +25,16 @@
 - `engine.test.ts`：用 fake ssh / 转发 / 扫描依赖做全链集成——
   - 连接含部署段：tgz 推送与版本对比、token 解析；systemd 启动段——单元 stdin 落盘断言 / 无 systemctl、linger 失败、总线不可达、start 失败的分类报错（无 nohup 回退）/ 服务事实缺失部署段中止。
   - 实例版本判定组：复用直连 / 自报版本落后回环 systemctl stop / 旧插件 404 回环 / 非 404 失败显式报错不盲目重启 / 重启后仍不匹配只回环一次 / 复用实例健康检查不过自愈回环。
-  - 版本漂移与手动升级组：部署段远端较新不降级（无 npm install、machine.dsh 记远端实际值、step dsh-newer）/ 远端较旧（含 prerelease 序）npm 装目标版本 / 实例自报新于目标不经 stop 直接接受并种下 local-behind / 心跳漂移实时刷新（落后显形、追平清空）与本机现读升级（fake 可变的 `setCurrentDsh`）/ startUpgradeRemote 完整升级流（装新版本、旧实例 stop 收敛、回 running、progress.kind=upgrade）/ 升级失败 error / 互斥与缺口令。
-  - 四类同步：提交即执行（已一致项勾选即强制重推——skills 全量 tar / MCP 条目合并（同名覆盖、远端独有条目与顶层键保留、结构坏显式中止）/ 插件已一致仍打包推送或精确下载 / 提示词强制重写，未勾选不动不删除）；互斥；运行中同步失败不丢连接。
+  - 版本漂移与手动升级组：部署段远端较新不降级（无 npm install、machine.dsh 记远端实际值、step dsh-newer）/ 远端较旧（含 prerelease 序）npm 装目标版本 / 实例自报新于目标不经 stop 直接接受并种下 local-behind / 心跳漂移实时刷新（落后显形、追平清空）与本机现读升级（fake 可变的 `setCurrentDsh`）/ startUpgradeRemote 完整升级流（装新版本、旧实例 stop 收敛、回 running、progress.kind=upgrade）/ 升级失败 error / 互斥与缺口令 / startRestartRemote 无漂移也显式重启（stop + 完整连接、progress.kind=restart）/ 重启互斥与缺口令。
+  - 四类同步：提交即执行（已一致项勾选即强制重推——skills 全量 tar / MCP 条目合并（同名覆盖、远端独有条目与顶层键保留、结构坏显式中止）/ 插件已一致仍打包推送或精确下载 / 提示词强制重写，未勾选不动不删除）；自身勾选 → 本地传输装毕显式重启实例（systemctl stop + 完整连接收尾、`restart-instance` 步骤）/ 旧无 scope 名 `dsh-remote` 不可经同步安装；互斥；运行中同步失败不丢连接。
   - 端口选择与本地隧道组：单元无端口时探测写入（`__PORT__`）/ 探测失败显式报错 / 单元端口与实际监听不一致以实际建隧道并记 port-drift / EADDRINUSE 超时指明端口冲突；首选口空闲即用（隧道与租约同口）/ 被占回退临时口 / 竞态抢占（进程即死）换口重试一次 / 临时口也绑不上显式报错不重启远端 / 转发活着但不通走自愈不换口。
   - 心跳组（`fakeClock` 推进假时钟驱动 `heartbeat()`）：健康不动作不建连 / 每拍顺路问 /version 刷新实例自报身份（展示实时、不触发动作）/ 10s 节流与 3 次判死阈值 / active → 无响应保留隧道退避 60s / activating → 重启中不动手 / inactive → 自动收敛走全流程回 running（op=recover）/ 收敛失败 error（progress.kind=recover）/ 收敛 3 次超限判死 / 核实 ssh 失败 unknown 不动作。
   - 转发中断自动重连组：中断自动重连回 running（op=reconnect、租约重录）/ 重试耗尽 error（progress.kind=reconnect、2 次 retry + retry-exhausted 步骤、保留最后一轮具体原因）/ 风暴抑制（窗口内第 4 次死亡停手不建连）/ 死亡间隔超窗口计数复位 / 手动连接重置风暴计数。
   - 其他：转发租约落盘与删除清除与 load 清扫；`probe` 无状态与三段版本；会话口令三态与重启后补录；真 `bash -n` 语法校验全部远端命令——join 拼接缺分号只在真 shell 暴露，mock 全绿不等于命令合法；mock 按命令子串（`__NODE__` / `grep -m1` / `is-active` / `systemctl --user stop`）区分。
-- `client-store.test.ts`：op 迁移检测的事件 toast（自动恢复 / 自动重连、同步完成与失败摘要；用户发起的连接 / 升级完成与写操作不投递 toast）；表单测试结果落 `testResult` 行内；口令弹窗门控与补录后续动作（连接 / 同步 / 升级三入口）；ssh config 懒加载；面板关闭边界（跨关闭窗口完成的连接迁移、关闭期间完成的同步与关闭瞬间在途的 refresh 都不补发 toast）。
-- `sync-view.test.ts`：SyncDialog 的 rowsOf 投影。
-- `panel.test.tsx`：面板渲染文本；三段登录表单与口令状态；补录弹窗；事件 toast 经 `store.toasts` 投递而面板内不渲染；表单测试结果行内；版本漂移徽标与升级入口 / 确认弹窗；心跳结论替代「运行中」pill 与异常时的「重新连接」入口；宿主语言切换。
-- `host.test.ts`：假 ctx + 临时目录两层 patch 与 mcp.json 做路由的请求-响应集成测试（含 `/test` 无状态探针、`/upgrade` 与 connect 同构的状态码、缺口令 409、`/secret` 只进内存、`/ssh-hosts` 形状）。
+- `client-store.test.ts`：op 迁移检测的事件 toast（自动恢复 / 自动重连、同步完成与失败摘要；用户发起的连接 / 升级完成与写操作不投递 toast）；表单测试结果落 `testResult` 行内；口令弹窗门控与补录后续动作（连接 / 同步 / 升级 / 重启四入口）；ssh config 懒加载；面板关闭边界（跨关闭窗口完成的连接迁移、关闭期间完成的同步与关闭瞬间在途的 refresh 都不补发 toast）。
+- `sync-view.test.ts`：SyncDialog 的 rowsOf 投影与 `selfSyncNeedsConfirm` 确认门（plugins 勾选自身才确认）。
+- `panel.test.tsx`：面板渲染文本；三段登录表单与口令状态；补录弹窗；事件 toast 经 `store.toasts` 投递而面板内不渲染；表单测试结果行内；版本漂移徽标与升级入口 / 确认弹窗；重启实例按钮常驻与确认弹窗；心跳结论替代「运行中」pill 与异常时的「重新连接」入口；宿主语言切换。
+- `host.test.ts`：假 ctx + 临时目录两层 patch 与 mcp.json 做路由的请求-响应集成测试（含 `/test` 无状态探针、`/local-rows` 清单含 scoped 自身行、`/upgrade` 与 `/restart` 与 connect 同构的状态码、缺口令 409、`/secret` 只进内存、`/ssh-hosts` 形状）。
 
 ## 集成（test/integration/，手动运行）
 

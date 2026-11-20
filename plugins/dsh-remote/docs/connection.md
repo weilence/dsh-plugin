@@ -5,7 +5,7 @@
 ## 结构
 
 - `src/index.ts`：连接相关路由——`GET /state`（状态快照，面板轮询与心跳的驱动源）、`POST /save`、`POST /delete`、`POST /test`（表单无状态探针：不占连接操作位、不改阶段、不要求先保存）、`POST /connect`、`GET /ssh-hosts`（`~/.ssh/config` 只读扫描，选择器用）、`POST /secret`（现场补录的口令只进宿主内存）；`applyWithEngine` 是测试注入口；生产 ssh 面由 `createSshTransport(dshHomePath())` 提供（exec / 转发 / tar 共用同一套目标参数与环境）。
-- `src/engine.ts`：连接状态机（阶段 + 进行中操作 + running 事实）与全部操作流程（连接、同步、升级、删除、心跳、自动重连；部署与版本部分见 deploy.md）；`beginOp` 同步抢占互斥锁，长操作 fire-and-forget，面板轮询 `GET /state` 跟踪；口令解析 `secretOf` = 落盘口令优先、其次本次运行的会话口令表（`sessionSecrets`，`rememberSecret=false` 时的唯一落点），密码登录没有可用口令时 `beginOp` / `remoteInventory` 抛 `SecretRequiredError`（路由 409，面板据此弹补录框）。
+- `src/engine.ts`：连接状态机（阶段 + 进行中操作 + running 事实）与全部操作流程（连接、同步、升级、重启、删除、心跳、自动重连；部署与版本部分见 deploy.md）；`beginOp` 同步抢占互斥锁，长操作 fire-and-forget，面板轮询 `GET /state` 跟踪；口令解析 `secretOf` = 落盘口令优先、其次本次运行的会话口令表（`sessionSecrets`，`rememberSecret=false` 时的唯一落点），密码登录没有可用口令时 `beginOp` / `remoteInventory` 抛 `SecretRequiredError`（路由 409，面板据此弹补录框）。
 - `src/ssh.ts`：ssh 执行器（node:child_process 直接 spawn + 错误分类 `classifySshFailure` 与失败摘要 `summarizeOutput`）、`bash -lc` 登录 shell 包装、tar-over-ssh 单通道、`ssh -N -L` 转发句柄（`buildForwardArgs`）、连接目标 → ssh 参数 / 环境组装（`buildSshInvocation`）、口令通道（`createAskpass`）。
 - `src/sshconfig.ts`：`~/.ssh/config` 只读扫描（`readSshConfig`：`Host` 段取首值语义、通配 / 否定段跳过、`Match` 截断、`Include` 就地展开——`~` / `${ENV}` / glob / 深度与环检测），只供选择器展示「配置里声明的」hostname / user / port / 密钥 / 跳板。
 - `src/connections.ts`：`$DSH_HOME/dsh-remote.json`（v2）持久化与保存请求校验（见「持久化与租约」）。
@@ -34,7 +34,7 @@
 ## 心跳语义（heartbeat）
 
 - 由 host 的 `GET /state` 搭面板轮询驱动（无后台定时器，面板关掉即停）：只探 running 连接、同一连接不并发、10s 节流。
-- 每拍即「测试链接」的完整查询，全走既有隧道（不新开 ssh）：`GET /`（401 也算活）+ `GET /version`（实例自报身份写进 `running.instance` 供面板行实时刷新，问不到保留上次自报）+ 版本漂移重算（见 deploy.md「版本治理」）。
+- 每拍即「测试链接」的完整查询，全走既有隧道（不新开 ssh）：`GET /`（401 也算活）+ `GET /dsh-remote/version`（实例自报身份写进 `running.instance` 供面板行实时刷新，问不到保留上次自报）+ 版本漂移重算（见 deploy.md「版本治理」）。
 - 连续 3 次失败才建一条 ssh 跑只读的 `buildHealthCommand`（ActiveState / SubState / NRestarts + 日志尾部压平成 `|`，不 start 不 restart——要不要收敛由 engine 决定）分类：`activating/reloading/deactivating` 标 `restarting` 短退避；`active` 标 `unresponsive` 退避 60s 不重启；`inactive/failed` 走 `recover()`（op kind `recover`，重跑 `runConnect` 全流程，成功回 running）；读不到状态 / ssh 失败 / 密码连接缺口令一律标 `unknown` 不动作。
 - 同一轮掉线最多收敛 3 次（连续两轮健康探测才清零计数），超限 `declareDown` 判死（杀转发、清租约、error 带 systemd 事实）；结论写进 `running.health`（健康时为 null 不显示）；op 非空即跳过探测。
 

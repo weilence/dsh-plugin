@@ -51,6 +51,7 @@ const OP_LABEL_KEYS: Record<ConnOp['kind'], RemoteKey> = {
   recover: 'op.recover',
   reconnect: 'op.reconnect',
   upgrade: 'op.upgrade',
+  restart: 'op.restart',
   'sync-skills': 'op.sync-skills',
   'sync-mcp': 'op.sync-mcp',
   'sync-plugins': 'op.sync-plugins',
@@ -63,6 +64,7 @@ const FAILED_LABEL_KEYS: Record<ConnOp['kind'], RemoteKey> = {
   recover: 'failed.recover',
   reconnect: 'failed.reconnect',
   upgrade: 'failed.upgrade',
+  restart: 'failed.restart',
   'sync-skills': 'failed.sync',
   'sync-mcp': 'failed.sync',
   'sync-plugins': 'failed.sync',
@@ -177,10 +179,11 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
 
   const connections = state.list?.connections ?? []
   const env = state.list?.env
-  const { syncing, deleting, upgrading, connectPrompt, failedDetail, secretPrompt } = state
+  const { syncing, deleting, upgrading, restarting, connectPrompt, failedDetail, secretPrompt } = state
   const syncTarget = syncing === null ? undefined : connections.find((row) => row.id === syncing.id)
   const deleteTarget = deleting === null ? undefined : connections.find((row) => row.id === deleting.id)
   const upgradeTarget = upgrading === null ? undefined : connections.find((row) => row.id === upgrading.id)
+  const restartTarget = restarting === null ? undefined : connections.find((row) => row.id === restarting.id)
   const connectTarget =
     connectPrompt === null ? undefined : connections.find((row) => row.id === connectPrompt.id)
   const failedTarget =
@@ -356,6 +359,22 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
             }}
           />
         ) : null}
+        {restartTarget !== undefined ? (
+          <ConfirmDialog
+            title={t('restart.title')}
+            body={t('restart.body', { label: restartTarget.label })}
+            confirmLabel={t('op.restart')}
+            cancelLabel={t('cancel')}
+            closeLabel={t('close')}
+            busy={state.busyId === restartTarget.id}
+            onCancel={() => store.askRestart(null)}
+            onConfirm={() => {
+              // 重启是长操作：随即关窗，进度由卡片 spinner（hover 看过程）呈现
+              store.askRestart(null)
+              void store.restart(restartTarget.id)
+            }}
+          />
+        ) : null}
         {secretTarget !== undefined && secretPrompt !== null ? (
           <SecretPromptDialog
             row={secretTarget}
@@ -522,6 +541,9 @@ function connectionCard(
           ...(running.drift === 'remote-behind'
             ? [action('upgrade', t('op.upgrade'), () => store.askUpgrade(row), { variant: 'outline' })]
             : []),
+          // 重启实例（常驻）：让已同步的插件内容立即生效，也用于排障——模块
+          // 代码不经 HMR，同步装毕不会在线生效；确认弹窗与升级同一重启语义
+          action('restart', t('op.restart'), () => store.askRestart(row), { variant: 'outline' }),
         ]
       : [action('connect', t('op.connect'), () => void store.connect(row.id), { variant: 'primary' })]
   const children = (

@@ -104,17 +104,35 @@ async function makeHarness(): Promise<Harness> {
     JSON.stringify({ name: 'some-registry-plugin', version: '1.4.2' }),
     'utf8',
   )
+  // 自身插件（scoped）：进同步清单（本地 link 形态，可强制重推 + 装毕重启生效）
+  const selfRoot = join(root, 'dsh-remote-self')
+  await mkdir(selfRoot, { recursive: true })
+  await writeFile(
+    join(selfRoot, 'package.json'),
+    JSON.stringify({ name: '@weilence/dsh-remote', version: '0.1.0' }),
+    'utf8',
+  )
   await writeFile(
     join(profileDir, 'package.json'),
     JSON.stringify({
       name: 'dsh-profile-web',
       dependencies: {
         '@weilence/dsh-mcp': `link:${linkedRoot.replaceAll('\\', '/')}`,
+        '@weilence/dsh-remote': `link:${selfRoot.replaceAll('\\', '/')}`,
         'some-registry-plugin': '^1.4.0',
       },
       // bundles 激活清单是本机插件的主要登记处（@deepseek-ai/* 平台包应被过滤；
-      // 与 patch 行同名的按 patch 行去重）
-      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@weilence/dsh-mcp', 'extra-bundle-plugin'] } },
+      // 与 patch 行同名的按 patch 行去重；scoped 自身不再被剔除）
+      dsh: {
+        profile: {
+          bundles: [
+            '@deepseek-ai/dsh-base',
+            '@weilence/dsh-mcp',
+            '@weilence/dsh-remote',
+            'extra-bundle-plugin',
+          ],
+        },
+      },
     }),
     'utf8',
   )
@@ -232,14 +250,17 @@ describe('dsh-remote 路由', () => {
     expect(rows.mcpRows[0]?.signature).toBe(mcpSignature({ command: 'npx', args: ['-y', 'pkg'] }))
     expect(rows.pluginRows.map((row) => row.name)).toEqual([
       '@weilence/dsh-mcp',
+      '@weilence/dsh-remote',
       'extra-bundle-plugin',
       'some-registry-plugin',
     ])
     // link spec → 本地（root 为 spec 目标）；semver spec → registry（root 为层内 node_modules）
     expect(rows.pluginRows[0]).toMatchObject({ install: 'local', version: '2.0.0' })
+    // 自身（scoped）进清单：link 形态，可强制重推（装毕重启实例生效）
+    expect(rows.pluginRows[1]).toMatchObject({ install: 'local', version: '0.1.0' })
     // bundles 补充行：无实体 → registry 形态、version null
-    expect(rows.pluginRows[1]).toMatchObject({ install: 'registry', version: null })
-    expect(rows.pluginRows[2]).toMatchObject({ install: 'registry', version: '1.4.2' })
+    expect(rows.pluginRows[2]).toMatchObject({ install: 'registry', version: null })
+    expect(rows.pluginRows[3]).toMatchObject({ install: 'registry', version: '1.4.2' })
     // 系统提示词行：profileContext.home 下的 system-prompt.md，摘要为内容 sha256
     expect(response.body).toMatchObject({
       promptRow: {
@@ -325,6 +346,10 @@ describe('dsh-remote 路由', () => {
     expect((await harness.request('POST', '/dsh-remote/upgrade', { id: 'nope' })).status).toBe(404)
     expect((await harness.request('POST', '/dsh-remote/upgrade', {})).status).toBe(400)
     expect((await harness.request('POST', '/dsh-remote/upgrade', { id: 'dev-box' })).status).toBe(200)
+    // 手动重启实例：与 upgrade 同构（未知 id 404、缺 id 400、合法触发 200）
+    expect((await harness.request('POST', '/dsh-remote/restart', { id: 'nope' })).status).toBe(404)
+    expect((await harness.request('POST', '/dsh-remote/restart', {})).status).toBe(400)
+    expect((await harness.request('POST', '/dsh-remote/restart', { id: 'dev-box' })).status).toBe(200)
     const inventory = await harness.request('POST', '/dsh-remote/remote-inventory', { id: 'dev-box' })
     expect(inventory.status).toBe(200)
     // 假 exec 恒回空输出：skills 两根空清单、patch 空 → mcp 空、profile package.json
@@ -394,6 +419,7 @@ describe('dsh-remote 路由', () => {
         vi.spyOn(harness.engine, 'remoteInventory'),
         vi.spyOn(harness.engine, 'startConnect'),
         vi.spyOn(harness.engine, 'startUpgradeRemote'),
+        vi.spyOn(harness.engine, 'startRestartRemote'),
         vi.spyOn(harness.engine, 'startSync'),
       ]
       harness.rejectRequests(status)
@@ -408,6 +434,7 @@ describe('dsh-remote 路由', () => {
         ['POST', '/dsh-remote/remote-inventory'],
         ['POST', '/dsh-remote/connect'],
         ['POST', '/dsh-remote/upgrade'],
+        ['POST', '/dsh-remote/restart'],
         ['POST', '/dsh-remote/sync'],
       ]
       for (const [method, path] of routes) {

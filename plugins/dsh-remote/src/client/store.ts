@@ -17,7 +17,7 @@ import type {
 /** 需要口令但当前没有时的补录目标（补完继续原动作）。 */
 export interface SecretPrompt {
   id: string
-  action: 'connect' | 'sync' | 'upgrade'
+  action: 'connect' | 'sync' | 'upgrade' | 'restart'
   /** action='sync' 时的同步类别。 */
   kind: SyncKind | null
   busy: boolean
@@ -51,6 +51,8 @@ export interface RemoteState {
   deleting: ConnRow | null
   /** 升级确认弹窗的目标连接（远端 dsh 落后本机时的「升级远端」动作）。 */
   upgrading: ConnRow | null
+  /** 重启确认弹窗的目标连接（运行中卡片的「重启实例」动作）。 */
+  restarting: ConnRow | null
   /** 同步弹窗的目标：连接 + 从下拉菜单选定的类别（勾选清单在弹窗内编辑）。 */
   syncing: { id: string; kind: SyncKind } | null
   /** 未连接时点「同步插件」的引导目标（插件安装依赖连接部署出的远端 dsh）。 */
@@ -76,6 +78,7 @@ const INITIAL: RemoteState = {
   sshHostsError: null,
   deleting: null,
   upgrading: null,
+  restarting: null,
   syncing: null,
   connectPrompt: null,
   failedDetail: null,
@@ -295,6 +298,10 @@ export class RemoteStore {
     this.set({ upgrading: row })
   }
 
+  askRestart(row: ConnRow | null): void {
+    this.set({ restarting: row })
+  }
+
   askConnect(row: ConnRow | null): void {
     this.set({ connectPrompt: row })
   }
@@ -340,6 +347,7 @@ export class RemoteStore {
       this.set({ secretPrompt: null })
       if (prompt.action === 'connect') await this.connect(prompt.id)
       else if (prompt.action === 'upgrade') await this.upgrade(prompt.id)
+      else if (prompt.action === 'restart') await this.restart(prompt.id)
       else if (prompt.kind !== null) this.askSync({ id: prompt.id, kind: prompt.kind })
     } catch (error) {
       this.set({ secretPrompt: { ...prompt, busy: false, error: { text: errMsg(error) } } })
@@ -449,6 +457,19 @@ export class RemoteStore {
       return Promise.resolve()
     }
     return this.run(id, () => remoteApi.upgrade(id))
+  }
+
+  /** 手动重启远端实例（运行中卡片常驻动作）：需要口令时先补录，补完继续。
+   *  长操作随即返回，进度由卡片 spinner 呈现。 */
+  restart(id: string): Promise<void> {
+    const row = this.rowOf(id)
+    if (row !== undefined && needsSecret(row)) {
+      this.set({
+        secretPrompt: { id, action: 'restart', kind: null, busy: false, error: null },
+      })
+      return Promise.resolve()
+    }
+    return this.run(id, () => remoteApi.restart(id))
   }
 
   sync(id: string, kind: SyncKind, names: string[], registryInstall?: RegistryPluginInstall): Promise<void> {

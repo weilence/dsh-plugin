@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import { Dialog, IssueList, PickList, type PickItem } from '@dsh-plugins/client-ui'
+import { ConfirmDialog, Dialog, IssueList, PickList, type PickItem } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import { errMsg } from '@dsh-plugins/shared'
 import {
   mcpStatus,
   pluginStatus,
   promptStatus,
+  REMOTE_PLUGIN_NAME,
   skillStatus,
   type ConnRow,
   type ItemStatus,
@@ -97,6 +98,12 @@ export interface SyncRow {
 
 function statusLabel(kind: SyncKind, status: ItemStatus, t: RemoteT): string {
   return status === 'same' ? t('status.same') : t(STATUS_KEYS[kind][status])
+}
+
+/** 勾选含自身时提交前需要确认：同步自身装毕会重启远端实例加载新代码
+ *  （引擎侧 stop + 完整 runConnect，见 startSync 的 restart-instance 步骤）。 */
+export function selfSyncNeedsConfirm(kind: SyncKind, names: readonly string[]): boolean {
+  return kind === 'plugins' && names.includes(REMOTE_PLUGIN_NAME)
 }
 
 /** 本机清单 × 远端事实 → 本类全部行的判定（清单不可比对时由调用方拦截）。
@@ -293,11 +300,22 @@ export function SyncDialog(props: {
     return tally
   }, [rows])
 
-  const submit = async (): Promise<void> => {
-    const names = [...pickedOfKind]
+  const [confirmSelf, setConfirmSelf] = useState(false)
+
+  const submit = async (names: string[]): Promise<void> => {
     // 勾选随请求直传引擎执行（失败面板错误行可见），不落中间保存
     await props.store.sync(row.id, kind, names, kind === 'plugins' ? draft.registryPluginInstall : undefined)
     props.onClose()
+  }
+
+  const submitPicked = (): void => {
+    const names = [...pickedOfKind]
+    // 同步自身会重启远端实例（装毕加载新代码）：与升级同一确认语义，确认才提交
+    if (selfSyncNeedsConfirm(kind, names)) {
+      setConfirmSelf(true)
+      return
+    }
+    void submit(names)
   }
 
   const summaryParts = [
@@ -335,86 +353,103 @@ export function SyncDialog(props: {
   }
 
   return (
-    <Dialog
-      title={t('sync.title', { label: row.label, kind: t(KIND_KEYS[kind]) })}
-      description={t(KIND_DESCRIPTION_KEYS[kind])}
-      closeLabel={t('close')}
-      onClose={props.onClose}
-      size="lg"
-      actions={
-        <>
-          <Button variant="outline" disabled={props.busy} onClick={props.onClose}>
-            {t('cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={props.busy || unavailable || inventoryState === 'loading' || pickedOfKind.size === 0}
-            onClick={() => void submit()}
-          >
-            {props.busy ? t('sync.busy') : t(KIND_ACTION_KEYS[kind])}
-          </Button>
-        </>
-      }
-    >
-      {unavailable ? (
-        <p className={local.hint}>{t('sync.unavailable')}</p>
-      ) : inventoryState === 'loading' ? (
-        /* 远端清单就绪前不渲染列表：避免先短暂渲染无判定状态、就绪后再跳变 */
-        <p className={local.hint}>{t('sync.loadingInventory')}</p>
-      ) : (
-        <div className={local.formBody}>
-          {inventoryState === 'error' ? (
-            <IssueList
-              issues={[
-                {
-                  message: t('sync.inventoryError', {
-                    reason: inventoryError ?? t('sync.unknownReason'),
-                  }),
-                },
-              ]}
-            />
-          ) : null}
-          {kind === 'plugins' ? (
-            <label className={local.installRow}>
-              <span className={local.installLabel}>{t('sync.registryInstallLabel')}</span>
-              <select
-                className={shared.select}
-                value={draft.registryPluginInstall}
-                onChange={(event) =>
-                  patch({ registryPluginInstall: event.target.value as RegistryPluginInstall })
-                }
-              >
-                <option value="remote">{t('sync.registryInstall.remote')}</option>
-                <option value="push">{t('sync.registryInstall.push')}</option>
-              </select>
-            </label>
-          ) : null}
-          {rows.length === 0 ? (
-            <PickList items={[]} empty={t(KIND_EMPTY_KEYS[kind])} picked={pickedOfKind} onToggle={toggle} />
-          ) : (
-            <>
-              <p className={local.hint}>{summaryParts.join(' ')}</p>
-              <div className={local.syncToolbar}>
-                <Checkbox checked={allVisiblePicked} onChange={toggleAll} label={t('sync.selectAll')} />
-                <span className={local.hideSameRow}>
-                  <span className={local.hideSameText}>{t('sync.hideSame', { count: counts.same })}</span>
-                  <Switch
-                    checked={hideSame}
-                    onChange={setHideSame}
-                    label={t('sync.hideSame', { count: counts.same })}
-                  />
-                </span>
-              </div>
-              <PickList
-                items={visibleRows.map((entry) => entry.view(t))}
-                empty={t('sync.allHidden')}
-                picked={pickedOfKind}
-                onToggle={toggle}
+    <>
+      <Dialog
+        title={t('sync.title', { label: row.label, kind: t(KIND_KEYS[kind]) })}
+        description={t(KIND_DESCRIPTION_KEYS[kind])}
+        closeLabel={t('close')}
+        onClose={props.onClose}
+        size="lg"
+        actions={
+          <>
+            <Button variant="outline" disabled={props.busy} onClick={props.onClose}>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={props.busy || unavailable || inventoryState === 'loading' || pickedOfKind.size === 0}
+              onClick={submitPicked}
+            >
+              {props.busy ? t('sync.busy') : t(KIND_ACTION_KEYS[kind])}
+            </Button>
+          </>
+        }
+      >
+        {unavailable ? (
+          <p className={local.hint}>{t('sync.unavailable')}</p>
+        ) : inventoryState === 'loading' ? (
+          /* 远端清单就绪前不渲染列表：避免先短暂渲染无判定状态、就绪后再跳变 */
+          <p className={local.hint}>{t('sync.loadingInventory')}</p>
+        ) : (
+          <div className={local.formBody}>
+            {inventoryState === 'error' ? (
+              <IssueList
+                issues={[
+                  {
+                    message: t('sync.inventoryError', {
+                      reason: inventoryError ?? t('sync.unknownReason'),
+                    }),
+                  },
+                ]}
               />
-            </>
-          )}
-        </div>
-      )}
-    </Dialog>
+            ) : null}
+            {kind === 'plugins' ? (
+              <label className={local.installRow}>
+                <span className={local.installLabel}>{t('sync.registryInstallLabel')}</span>
+                <select
+                  className={shared.select}
+                  value={draft.registryPluginInstall}
+                  onChange={(event) =>
+                    patch({ registryPluginInstall: event.target.value as RegistryPluginInstall })
+                  }
+                >
+                  <option value="remote">{t('sync.registryInstall.remote')}</option>
+                  <option value="push">{t('sync.registryInstall.push')}</option>
+                </select>
+              </label>
+            ) : null}
+            {rows.length === 0 ? (
+              <PickList items={[]} empty={t(KIND_EMPTY_KEYS[kind])} picked={pickedOfKind} onToggle={toggle} />
+            ) : (
+              <>
+                <p className={local.hint}>{summaryParts.join(' ')}</p>
+                <div className={local.syncToolbar}>
+                  <Checkbox checked={allVisiblePicked} onChange={toggleAll} label={t('sync.selectAll')} />
+                  <span className={local.hideSameRow}>
+                    <span className={local.hideSameText}>{t('sync.hideSame', { count: counts.same })}</span>
+                    <Switch
+                      checked={hideSame}
+                      onChange={setHideSame}
+                      label={t('sync.hideSame', { count: counts.same })}
+                    />
+                  </span>
+                </div>
+                <PickList
+                  items={visibleRows.map((entry) => entry.view(t))}
+                  empty={t('sync.allHidden')}
+                  picked={pickedOfKind}
+                  onToggle={toggle}
+                />
+              </>
+            )}
+          </div>
+        )}
+      </Dialog>
+      {confirmSelf ? (
+        <ConfirmDialog
+          title={t('sync.selfRestart.title')}
+          body={t('sync.selfRestart.body')}
+          confirmLabel={t(KIND_ACTION_KEYS[kind])}
+          cancelLabel={t('cancel')}
+          closeLabel={t('close')}
+          busy={props.busy}
+          onCancel={() => setConfirmSelf(false)}
+          onConfirm={() => {
+            setConfirmSelf(false)
+            void submit([...pickedOfKind])
+          }}
+        />
+      ) : null}
+    </>
   )
 }

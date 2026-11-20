@@ -365,6 +365,36 @@ describe('远程开发面板渲染', () => {
     store.stopPolling()
   })
 
+  it('重启实例按钮常驻于运行中卡片，确认弹窗明示重启影响（确认动作在 store.restart）', async () => {
+    const row = connRow({
+      phase: 'running',
+      running: {
+        url: 'http://127.0.0.1:18731',
+        localPort: 18731,
+        remotePort: 18730,
+        pid: 42,
+        since: '2026-01-01T00:00:00.000Z',
+        machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.2.0' },
+        instance: { dsh: '0.2.0', plugin: '0.1.0' },
+        drift: null,
+        localDsh: '0.2.0',
+        health: null,
+      },
+    })
+    api.state.mockReturnValue(stateResponse({}, [row]))
+    api.localRows.mockReturnValue(localRowsFixture())
+    const store = await loadedStore()
+    const html = renderPanel(store)
+    // 常驻：无漂移、健康正常也可见（升级远端只在漂移时出现，重启不做条件）
+    expect(html).toContain('重启实例')
+    store.askRestart(row)
+    const confirmHtml = renderPanel(store)
+    expect(confirmHtml).toContain('重启远端实例')
+    expect(confirmHtml).toContain('重启让已同步的插件内容立即生效')
+    expect(confirmHtml).toContain('取消')
+    store.stopPolling()
+  })
+
   it('心跳结论替代阶段 pill：异常时不与「运行中」并列，出现「重新连接」', async () => {
     api.state.mockReturnValue(
       stateResponse({}, [
