@@ -1,0 +1,5 @@
+/* 展开体里的模型表可能很长（OpenRouter 数百行）：限高内部滚动，页面不被撑开。 */
+.modelScroll {
+  max-height: 420px;
+  overflow: auto;
+}

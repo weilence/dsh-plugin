@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Models",
-    "description": "Import models.dev providers and models into llm-pi-ai, with per-subscription usage."
+    "title": "Subscription accounts",
+    "description": "Sign in to subscription providers (pi-ai OAuth or Zhipu's ZCode browser login) and their models appear in the model selector, with remaining-quota widgets."
   }
 }

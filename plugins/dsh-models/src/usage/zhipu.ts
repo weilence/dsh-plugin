@@ -14,8 +14,7 @@ export type UsageResult =
   | { ok: false; code: UsageFailureCode; error: string }
 
 const QUOTA_URL = 'https://open.bigmodel.cn/api/monitor/usage/quota/limit'
-const OK_TTL_MS = 4 * 60 * 1000
-const ERR_TTL_MS = 30 * 1000
+const TIMEOUT_MS = 20_000
 const MAX_BODY_CHARS = 4_000_000
 
 interface QuotaWireItem {
@@ -27,7 +26,7 @@ interface QuotaWireItem {
   usageDetails?: unknown
 }
 
-// 导出仅为单测；运行时仅经 createUsageService 间接触发。
+// 导出仅为单测；运行时仅经 fetchZhipuQuota 间接触发。
 export interface QuotaWireBody {
   success?: boolean
   msg?: string
@@ -91,51 +90,22 @@ export function parseQuota(body: QuotaWireBody): QuotaWindow[] {
   return windows
 }
 
-// Authorization 头直接携带原始 key；key 只留在 host half，绝不下发给 client。
-export function createUsageService(apiKey: string | null) {
-  let at = 0
-  let status: UsageResult | null = null
-  let inflight: Promise<UsageResult> | null = null
-
-  // force 绕过缓存读取（仍回写）；失败结果也缓存，避免压垮上游。
-  async function fetchUsage(force: boolean): Promise<UsageResult> {
-    const now = Date.now()
-    if (!force && status) {
-      const ttl = status.ok ? OK_TTL_MS : ERR_TTL_MS
-      if (now - at < ttl) return status
-    }
-    if (inflight) return inflight
-    inflight = (async () => {
-      let next: UsageResult
-      if (!apiKey) {
-        // 未配置是稳定语义（client 翻译摘要），没有更多技术详情。
-        next = { ok: false, code: 'not_configured', error: '' }
-      } else {
-        try {
-          const res = await fetch(QUOTA_URL, {
-            method: 'GET',
-            headers: {
-              Authorization: apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            signal: AbortSignal.timeout(20 * 1000),
-          })
-          next = { ok: true, windows: parseQuota(JSON.parse(await readBody(res))), queriedAt: now }
-        } catch (error) {
-          next = { ok: false, code: 'unknown', error: errMsg(error) }
-        }
-      }
-      at = Date.now()
-      status = next
-      return next
-    })()
-    try {
-      return await inflight
-    } finally {
-      inflight = null
-    }
+/** 用账号当前的请求凭据（PAT）读套餐额度；缓存归调用方，令牌只留在 host half。 */
+export async function fetchZhipuQuota(
+  token: string,
+  options: { fetch?: typeof fetch } = {},
+): Promise<UsageResult> {
+  const queriedAt = Date.now()
+  try {
+    const res = await (options.fetch ?? fetch)(QUOTA_URL, {
+      method: 'GET',
+      // Authorization 头直接携带原始凭据，不加 Bearer 前缀。
+      headers: { Authorization: token, 'Content-Type': 'application/json', Accept: 'application/json' },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    if (!res.ok) throw new Error(`智谱额度接口返回 HTTP ${res.status}`)
+    return { ok: true, windows: parseQuota(JSON.parse(await readBody(res))), queriedAt }
+  } catch (error) {
+    return { ok: false, code: 'unknown', error: errMsg(error) }
   }
-
-  return { fetchUsage }
 }

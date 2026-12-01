@@ -1,88 +1,64 @@
-import type { Context } from '@deepseek-ai/cordis'
-import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
+import type { ModelAuth } from '@earendil-works/pi-ai'
 import { errMsg } from '@dsh-plugins/shared'
-import { COPILOT_CREDENTIAL_KEY, readCopilotQuota } from './copilot'
-import { CODEX_CREDENTIAL_KEY, CodexQuotaError, readCodexQuota } from './codex'
-import { createUsageService as createZhipuUsageService } from './zhipu'
-import {
-  USAGE_PROVIDERS,
-  UsageError,
-  type ProviderUsage,
-  type UsageProviderId,
-  type UsageWindowLabel,
-} from './types'
+import type { AccountEnvelope } from '../accounts/credential-store'
+import { CodexQuotaError, codexAccountIdOf, readCodexQuota } from './codex'
+import { copilotCredentialOf, readCopilotQuota } from './copilot'
+import { isUsageFamily, UsageError } from './types'
+import type { ProviderUsage, UsageWindowLabel } from './types'
+import { fetchZhipuQuota } from './zhipu'
 
-export type { ProviderUsage } from './types'
+/** 用量服务读取账号凭据的最小面：由账号运行时提供，令牌只留在 host half。 */
+export interface UsageCredentials {
+  envelopeOf(key: string): AccountEnvelope | undefined
+  zhipuCredential(key: string): Promise<{ pat: string }>
+  /** OAuth 账号的请求鉴权；过期令牌在存储锁内刷新后再返回。 */
+  oauthCredential(key: string): Promise<ModelAuth>
+}
 
-export type UsageProvider = UsageProviderId
+// 成功结果缓存约 4 分钟；失败结果短暂缓存，避免压垮上游。
+const OK_TTL_MS = 240_000
+const ERR_TTL_MS = 30_000
 
 /** 异常 → 稳定原因码 + 安全详情：已知分类由抛出点携带，其余保真归 unknown。 */
-function unavailable(provider: string, error: unknown): ProviderUsage {
+function unavailable(key: string, error: unknown): ProviderUsage {
   if (error instanceof UsageError)
-    return { kind: 'unavailable', provider, code: error.code, detail: error.message }
+    return { kind: 'unavailable', key, code: error.code, detail: error.message }
   if (error instanceof CodexQuotaError && error.code === 'not_signed_in') {
-    return { kind: 'unavailable', provider, code: 'not_signed_in', detail: error.message }
+    return { kind: 'unavailable', key, code: 'not_signed_in', detail: error.message }
   }
-  return { kind: 'unavailable', provider, code: 'unknown', detail: errMsg(error) }
+  return { kind: 'unavailable', key, code: 'unknown', detail: errMsg(error) }
 }
 
-export function isUsageProvider(value: string): value is UsageProvider {
-  return (USAGE_PROVIDERS as readonly string[]).includes(value)
-}
-
-export function createProviderUsageService(ctx: Context) {
-  let zhipuKey: string | null | undefined
-  let zhipuService: ReturnType<typeof createZhipuUsageService> | undefined
+export function createUsageService(credentials: UsageCredentials, options: { fetch?: typeof fetch } = {}) {
   const cached = new Map<string, { value: ProviderUsage; at: number }>()
   const running = new Map<string, Promise<ProviderUsage>>()
-  const generations = { 'openai-codex': 0, 'github-copilot': 0 }
-  ctx.on('credentials/record-updated', (key) => {
-    const provider =
-      key === CODEX_CREDENTIAL_KEY ? 'openai-codex' : key === COPILOT_CREDENTIAL_KEY ? 'github-copilot' : null
-    if (!provider) return
-    generations[provider] += 1
-    cached.delete(provider)
-    running.delete(provider)
-  })
+  const generations = new Map<string, number>()
 
-  async function credential(name: string) {
-    const store = ctx.get('credentials')
-    if (store === undefined) throw new Error('未挂载 credentials 服务')
-    return (await store.resolve(name as CredentialRef))?.value ?? null
-  }
-
-  async function readZhipu(force: boolean): Promise<ProviderUsage> {
-    const errors: string[] = []
-    let key: string | null = null
-    for (const name of ['ZAI_CODING_CN_API_KEY', 'ZAI_API_KEY']) {
-      try {
-        key = await credential(name)
-        if (key) break
-      } catch (error) {
-        errors.push(`${name}: ${errMsg(error)}`)
-      }
-    }
-    if (!key && errors.length) throw new Error(`智谱凭据解析失败：${errors.join('；')}`)
-    if (zhipuService === undefined || key !== zhipuKey) {
-      zhipuKey = key
-      zhipuService = createZhipuUsageService(key)
-    }
-    const value = await zhipuService.fetchUsage(force)
-    if (!value.ok) throw new UsageError(value.code, value.error)
+  async function readZhipu(key: string): Promise<ProviderUsage> {
+    const result = await fetchZhipuQuota((await credentials.zhipuCredential(key)).pat, options)
+    if (!result.ok) throw new UsageError(result.code, result.error)
     return {
       kind: 'quota',
-      provider: 'zai-coding-cn',
-      windows: value.windows,
-      queriedAt: value.queriedAt,
+      key,
+      family: 'zai-coding-cn',
+      windows: result.windows,
+      queriedAt: result.queriedAt,
     }
   }
 
-  async function readCodex(): Promise<ProviderUsage> {
-    const value = await readCodexQuota(ctx)
+  async function readCodex(key: string): Promise<ProviderUsage> {
+    const quota = await readCodexQuota(
+      {
+        access: (await credentials.oauthCredential(key)).apiKey,
+        accountId: codexAccountIdOf(credentials.envelopeOf(key)),
+      },
+      options,
+    )
     return {
       kind: 'quota',
-      provider: 'openai-codex',
-      windows: value.windows.map((window) => {
+      key,
+      family: 'openai-codex',
+      windows: quota.windows.map((window) => {
         const bucketId = window.bucketId ?? 'codex'
         const bucketName = bucketId === 'codex' ? undefined : (window.bucketName ?? bucketId)
         const label: UsageWindowLabel = {
@@ -97,11 +73,12 @@ export function createProviderUsageService(ctx: Context) {
     }
   }
 
-  async function readCopilot(): Promise<ProviderUsage> {
-    const quota = await readCopilotQuota(ctx)
+  async function readCopilot(key: string): Promise<ProviderUsage> {
+    const quota = await readCopilotQuota(copilotCredentialOf(credentials.envelopeOf(key)).refresh, options)
     return {
       kind: 'quota',
-      provider: 'github-copilot',
+      key,
+      family: 'github-copilot',
       windows: [
         {
           id: 'premium_interactions',
@@ -117,47 +94,51 @@ export function createProviderUsageService(ctx: Context) {
     }
   }
 
-  async function read(provider: UsageProvider, force: boolean): Promise<ProviderUsage> {
-    const pending = running.get(provider)
-    if (pending) return pending
-    if (provider === 'zai-coding-cn') {
-      try {
-        return await readZhipu(force)
-      } catch (error) {
-        return unavailable(provider, error)
-      }
+  async function read(key: string, force: boolean): Promise<ProviderUsage> {
+    const family = credentials.envelopeOf(key)?.provider
+    if (!isUsageFamily(family)) {
+      return { kind: 'unavailable', key, code: 'not_signed_in', detail: `账号「${key}」没有用量适配器` }
     }
-    const hit = cached.get(provider)
-    if (!force && hit && Date.now() - hit.at < (hit.value.kind === 'unavailable' ? 30_000 : 240_000))
+    const pending = running.get(key)
+    if (pending) return pending
+    const hit = cached.get(key)
+    if (!force && hit && Date.now() - hit.at < (hit.value.kind === 'unavailable' ? ERR_TTL_MS : OK_TTL_MS))
       return hit.value
-    const accountProvider = provider === 'openai-codex' ? provider : 'github-copilot'
-    const generation = generations[accountProvider]
+    const generation = generations.get(key) ?? 0
     const task = (async (): Promise<ProviderUsage> => {
       try {
-        return provider === 'openai-codex' ? await readCodex() : await readCopilot()
+        if (family === 'zai-coding-cn') return await readZhipu(key)
+        return family === 'openai-codex' ? await readCodex(key) : await readCopilot(key)
       } catch (error) {
-        return unavailable(provider, error)
+        return unavailable(key, error)
       }
     })()
     const shared = (async (): Promise<ProviderUsage> => {
       const value = await task
-      if (generation !== generations[accountProvider]) {
+      if (generation !== (generations.get(key) ?? 0)) {
+        // client 按稳定码翻译摘要；detail 记录可追查的事实，不带界面文案。
         return {
           kind: 'unavailable',
-          provider,
+          key,
           code: 'authorization_changed',
-          // client 按稳定码翻译摘要；detail 记录可追查的事实，不带界面文案。
-          detail: `credentials/record-updated during ${provider} query`,
+          detail: `credentials/record-updated during ${key} query`,
         }
       }
-      cached.set(provider, { value, at: Date.now() })
+      cached.set(key, { value, at: Date.now() })
       return value
     })().finally(() => {
-      if (running.get(provider) === shared) running.delete(provider)
+      if (running.get(key) === shared) running.delete(key)
     })
-    running.set(provider, shared)
+    running.set(key, shared)
     return shared
   }
 
-  return { read }
+  /** 账号凭据变化后丢弃该账号的缓存；进行中的查询结果因代次不符不再落地。 */
+  function invalidate(key: string) {
+    generations.set(key, (generations.get(key) ?? 0) + 1)
+    cached.delete(key)
+    running.delete(key)
+  }
+
+  return { read, invalidate }
 }

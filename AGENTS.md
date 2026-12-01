@@ -9,7 +9,7 @@
 - `plugins/<name>/`：可发布 npm 插件，包名恒为 `@weilence/<目录名>`（目录名即去 scope 包名），独立版本、独立发布；插件清单以根 README 插件表为准。包名一律带 `@weilence/*` scope（weilence.com 域名空间；无 scope 的包名 `dsh-remote` 曾被 npm 第三方包占用）。
 - `packages/`：私有 workspace 源码包，不发布——`tsdown-config`（双 half 构建工厂）、`client-ui`（共享 client UI 组件）、`shared`（host 请求校验 / errMsg / client 侧 HTTP 封装 / patch 文档编辑原语）。
 - `pnpm-workspace.yaml`：catalog 共享版本表；`tsconfig.base.json`：公共编译配置。
-- 跨插件耦合的事实改动须双侧同步：智谱凭据的解析顺序（`ZAI_CODING_CN_API_KEY` 缺席时尝试 `ZAI_API_KEY`）同时实现于 dsh-zhipu-tools（搜索 provider）与 dsh-models（用量适配）。
+- 跨插件耦合的事实改动须双侧同步：智谱凭据两侧独立——dsh-zhipu-tools（搜索 provider）解析环境变量 `ZAI_CODING_CN_API_KEY`（缺席时尝试 `ZAI_API_KEY`），dsh-models 的智谱账号用 ZCode 登录签发的 PAT，互不共享；改动任一侧的凭据来源时复核另一侧是否需要跟进。
 
 ## 强制约定
 

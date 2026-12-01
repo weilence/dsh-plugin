@@ -1,71 +1,107 @@
 # docs/spec.md——功能与行为规格
 
-本文件承载 dsh-models 的功能与行为规格：插件定位、结构导览、路由与 wire 契约、目录与模型匹配、写入语义、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
+本文件承载 dsh-models 的功能与行为规格：插件定位、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
 
 ## 定位
 
-- 设置页「模型目录」插件（settings.section id `dsh-models`）：浏览 models.dev，把 Provider / 模型写入宿主 `llm-pi-ai` 用户层，在面板上为每个模型设置能力（输入模态、上下文、输出上限）与推理强度（`reasoningEfforts`），生成内容严格遵循官方 `@deepseek-ai/dsh-llm-pi-ai` 配置格式。
-- host 侧提供支持 ETag 的目录镜像、只读生效能力接口与订阅登录接口（openai-codex 等订阅型 Provider 的 OAuth 登录入口）。
-- 本插件的 `cordis.patch.yml` 同时禁用官方 `ui-settings-models` 行，由本面板替代官方内置模型设置面板（name 守卫防错见 [traps.md](traps.md)）。
-- 职责边界：host half 不解释 models.dev 业务字段——解析、筛选、协议映射、能力编辑、写入全在 client half。
+- 订阅账号插件（settings.section id `dsh-models`，面板标题「订阅账号」）：用户在网页登录订阅型 Provider，host half 在运行期把账号注册为 `ctx.llm` 路由（`registerAdapter`），模型清单随之出现在会话的模型选择器；不写任何 `llm-pi-ai` 设置。
+- 登录来源两类：`oauth` = pi-ai 内置 Provider 自带的 OAuth（github-copilot / openai-codex / anthropic / openrouter / kimi-coding / xai / meta 等）；`zcode` = 智谱两个 Provider（`zai-coding-cn` / `zai`）在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权。
+- 同一 Provider 支持多个账号：路由键 `<providerId>` 或 `<providerId>-<label>`，第二个起由账号标识区分。
+- 官方「模型」设置页（`ui-settings-models`）原样并存：API Key 型 Provider 在那里手填；路由键与官方手填 Provider 同名时本插件的账号报冲突，不改名、不抢占。
+- 职责边界：host half 拥有全部凭据与协议（登录、PAT 签发、清单拉取、用量查询）；client half 只做展示与交互。
 
 ## 结构导览（每文件一行）
 
-- `src/index.ts`：host half 入口——catalog / effective-models / usage 路由与订阅登录接口挂接；effective 与登录接口为可选注册（明细见「路由与 wire 契约」）。
-- `src/auth.ts`：订阅登录接口——`AuthAttemptRelay`（flow 交互 ↔ 事件缓冲中继，seq 跨尝试单调递增）+ 6 个 exact 路由（明细见「路由与 wire 契约」）。
-- `src/mirror.ts`：models.dev 目录镜像——GET + If-None-Match、6 小时周期、退避重试、快照持久化到 `$DSH_HOME/cache/dsh-models/`。
-- `src/effective.ts`：只读能力接口——`ctx.llm.resolveModelInfo` 的面板投影，与会话模型选择器同一事实源。
-- `src/usage/`：`GET /dsh-models/usage?provider=` 的 Provider 分型用量查询（zhipu / codex / copilot 适配，语义见「用量适配与展示语义」）。
-- `src/catalog/`：models.dev wire 解析与映射（parse / map / matching / types）。
-- `src/pi-ai/`：纯逻辑层——route 状态判定与写入候选（profile / ops）、官方格式归一化与校验（normalize / validate）、schema 内省（choices / view）、类型（types）。
-- `src/client/index.ts`：client half 入口，`index.ts` 接线、store / operations 状态层——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
-- `src/client/`（面板组件）：ModelCatalogSection 在 CardList 首行挂 CreateProviderForm——新建内置 / 自定义 Provider 并复用 ModelsDevImport；已配置 Provider 展开后由 RouteEditor / ModelForm 行内编辑（内置 / 自定义 route 同一套模型编辑：目录继承行编辑写 override，删除走整份展开）；连接字段（Endpoint / 协议）只在用户层写过 `api` / `baseURL` 时显示——模型编辑不改变连接继承形态；新增模型对 id 做 500ms 防抖的 models.dev 元数据自动填充（`lookupModelEntry` 同一条匹配链，合并语义与导入同构：只补空白 / 替换上次填充，手改字段不动）；带 oauth flow 的 Provider 由 ModelCatalogSection 统一渲染 SignInCard（`signInView(provider)` 返回 `{card, replacesApiKey}` 传给两个表单；store 轮询 700ms 折叠事件，attempt 状态由轮询循环持有）；CardList 与 ExpandableCard 来自 `@dsh-plugins/client-ui`；面板根经 `useWideSettingsDialog()`（同包）加宽宿主设置弹窗（机制见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
-- `src/client/usage/`：会话输入框右侧的用量胶囊与详情，随当前 Provider 切换并按实际数据语义展示（展示语义见「用量适配与展示语义」）。
-- `src/client/locales.ts`：本插件词典（命名空间 `dsh-models`）；两个 slot 注册（settings.section 面板与 conversation.input.right 用量胶囊）声明 `locale: NS`；`PanelMessage`（`{key, params}` 或 `{text}`）是 store / 校验层的消息描述子，渲染期经 `messageText` 取词——Host 原因用 text 原样展示，不翻译不吞。词典机制、`t` 标准 seat 合成、apply 域 `bind` 限制等通用约定见[根 docs/i18n.md](../../../docs/i18n.md)「多语言约定」节。
+- `src/index.ts`：host half 入口——models.dev 镜像、账号 HTTP 面挂接；`ctx.inject(['llm','credentials','authorization'])` 内构造 `AccountRuntime`，任一服务缺席时运行时不启动、接口给出 503 原因。
+- `src/accounts/runtime.ts`：`AccountRuntime`——账号集合（按凭据记录重建）、路由提交（`commitRoutes`，只在集合变化时重建 profiles / 注册）、登录尝试（同一时刻一个）、清单加载（保质期 10 分钟）、PAT 缓存；`AccountAdapter` 继承官方 `PiAiAdapter`，只加「请求前确保清单已加载」与「`AUTH` 失败作废 PAT」两件事。
+- `src/accounts/bridge.ts`：账号 HTTP 面（8 个 exact 路由，明细见「HTTP 面与 wire 契约」）；GET 校验 Host，POST 另校验 `sec-fetch-site`。
+- `src/accounts/credential-store.ts`：`AccountEnvelope` 解析与 pi-ai `CredentialStore` 适配——pi-ai 的 `Models.login` / `getAuth` 经它读写 `dsh-models/<key>` 记录，`modify` 按「待写入目标」建信封；`closedAuthContext` 让环境变量里的同名 Key 不能让账号路由通过鉴权。
+- `src/accounts/relay.ts`：`AuthAttemptRelay`——flow 交互 ↔ 事件缓冲中继（seq 跨尝试单调递增；answer / decline / 撤回 / 结算各有事件）。
+- `src/accounts/flows.ts`：pi-ai 登录事件 → seam 通知、pi-ai 问题 → seam 问题的转写（Host 补的默认提示带 `hint`）。
+- `src/accounts/keys.ts`：路由键 / 账号标识 / 展示名的纯函数。
+- `src/accounts/listing.ts`：清单来源——models.dev 目录选取（账号 Provider → 目录映射、只留文本输出的非 deprecated 对话模型）、`/models` 接口过滤、pi-ai 认识的模型沿用其定义 / 不认识的按同族模板合成（推理档位取 models.dev 的 effort）。
+- `src/accounts/pi-ai.ts`：定位宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai 并加载其 `providers/all`（失败退回插件自带副本）。
+- `src/accounts/wire.ts`：Host↔client 的 isomorphic wire 契约与路径常量（client 经 type-only 引用共享）。
+- `src/zhipu/zcode-login.ts`：ZCode 浏览器授权登录——init 取授权地址，凭 poll_token 轮询结果（不需要本机回调服务器）。
+- `src/zhipu/project-token.ts`：智谱项目 PAT 签发链——定位个人项目 → 复用 / 创建 `zcode-api-key` → 签发短期访问令牌。
+- `src/mirror.ts`：models.dev 目录镜像——GET + If-None-Match、6 小时周期、退避重试、快照持久化到 `$DSH_HOME/cache/dsh-models/`；快照变化（装载持久化快照 / 远端更新）经 `onChange` 通知清单层重建，目录本体不下发给 client。
+- `src/catalog/`：models.dev wire 解析（parse）与类型（types）。
+- `src/usage/`：按账号路由键查询的 Provider 分型用量（zhipu / codex / copilot 适配 + 服务层缓存，语义见「用量适配与展示语义」）。
+- `src/client/index.ts`：client half 入口——词典注册、`AccountStore`、三个 slot（`settings.section` 面板、`conversation.input.right` 用量胶囊、`shell.overlay` 常驻通知）——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
+- `src/client/store.ts`：`AccountStore`——账号目录以 Host 为准（订阅 `credentials/record-updated` / `llm/adapters-updated` / `llm/models-updated`），登录尝试由 700ms 事件轮询循环独占持有，页面刷新后采纳 Host 仍在进行的登录；一次性通知经 `NoticeRelay` 送壳层常驻显示点（机制见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
+- `src/client/`（面板组件）：`AccountsSection`（账号行：展示名、登录身份、模型数、冲突原因、重新登录 / 刷新模型 / 退出登录；行头可展开该账号的模型表，展开状态按账号键记在面板里）、`AddAccountDialog`（选 Provider + 可选账号标识）、`SignInDialog`（登录过程面：通知、授权链接 / 设备码、待应答问题、取消）、`AccountsNoticesToast`（`shell.overlay` 常驻 Toast）。
+- `src/client/usage/`：会话输入框右侧的用量胶囊与详情，只在当前模型属于账号路由时显示。
+- `src/client/locales.ts`：本插件词典（命名空间 `dsh-models`）；三个 slot 注册声明 `locale: NS`；`PanelMessage`（`{key, params}` 或 `{text}`）是 store 的消息描述子，渲染期经 `messageText` 取词——Host 原因用 text 原样展示。词典机制、`t` 标准 seat 合成等通用约定见[根 docs/i18n.md](../../../docs/i18n.md)「多语言约定」节。
 
-## 路由与 wire 契约
+## 账号模型与凭据契约
 
-- `GET /dsh-models/catalog`：ETag 目录镜像（镜像行为见结构导览 `src/mirror.ts`）。
-- `GET /dsh-models/effective-models`：只读生效能力接口，可选注册（`ctx.inject(['llm'])`——llm 服务不可用时不注册，目录接口照常）。
-- `GET /dsh-models/usage?provider=`：Provider 分型用量查询（明细见「用量适配与展示语义」）。
-- 订阅登录接口挂接为可选注册（`ctx.inject(['authorization'])`——authorization 服务未挂时接口不注册，面板静默隐藏登录特性，目录 / 生效接口不受影响）。
-- 6 个 exact 路由：`GET /dsh-models/auth`（flow 目录 + grant 记录现状 + 进行中尝试）、`POST …/auth/begin`（预检 NO_FLOW / 404 / 409 后立即应答，异步结果走事件流）、`GET …/auth/events?after=`、`POST …/auth/answer`、`POST …/auth/cancel`、`POST …/auth/revoke`。
-- `…/auth/revoke` 退出登录：`credentials.deleteRecord` 删 `llm-pi-ai` 记录；与进行中的登录互斥 409——删除撤不回 flow，它结束还会提交新记录。dispose 撤回仍在进行的尝试（悬空后果见 [traps.md](traps.md)）。
-- 订阅登录凭据契约：凭据记录 scope 固定 `llm-pi-ai`（官方 `recordKeyFor` 的映射事实，与 settings namespace 同名）；订阅授权是凭据记录（`kind: 'grant'`），route 不写 `apiKeyEnv`，请求时由宿主凭存储的授权签发令牌；同一时刻接口只允许一个进行中的尝试；凭据记录变化经 `credentials/record-updated` 事件刷新「已授权」状态。
-- API Key 契约：经 `credentials.set` 只写存储，`settings.yaml` 只记引用（`apiKeyEnv` 或派生 `<ROUTE>_API_KEY`）。
-- `ProviderUsage` 失败分支：`{kind:'unavailable', provider, code, detail}`——`code` 为稳定原因码（`not_configured` / `not_signed_in` / `unsupported_account` / `authorization_changed` / `unknown`），client 按码翻译摘要；`detail` 是已脱敏的原始技术详情，与摘要并存展示，unknown 时 detail 即主文案。
-- Host↔client 传语义不传文案：用量窗口标签是语义事实非文案（`UsageWindowLabel`）——通用约定见[根 docs/i18n.md](../../../docs/i18n.md)「多语言约定」节。
+- 一条账号 = 一条凭据记录 `dsh-models/<routeKey>`（`kind: 'grant'`），载荷 `AccountEnvelope`：`{ v: 1, kind: 'oauth' | 'zcode', provider: <pi-ai providerId>, credential }`。`credential` 对 oauth 账号是 pi-ai 的 `OAuthCredential`（由 pi-ai `Models.login` 自己写入，令牌刷新也在 pi-ai 的存储锁内完成），对 zcode 账号是 `ZcodeGrant`（`{ accessToken, refreshToken?, profile: { name } }`）。
+- 记录 id 的两段都必须匹配 `^[a-z][a-z0-9-]*$`（官方 `credentialKey` 的语法），所以账号标识只允许小写字母、数字与连字符；无标识的首个账号占 `<providerId>`，再添加时自动取 `-2`、`-3`…，带标识的账号固定为 `<providerId>-<label>`。
+- 账号集合完全由记录推导：`sync()` 读全部记录、只认本 scope 且信封合法且 Provider 在登录目录里的条目；记录增删改（登录成功、令牌轮换、退出）都经 `credentials/record-updated` 触发 `sync()`。
+- 其他 `provider` 字段未知或信封不合法的记录被忽略（面板不显示、不注册）。
 
-## 目录与模型匹配
+## HTTP 面与 wire 契约
 
-- 面板行列表 = 已配置 route；未配置的内置 provider 只进「新建 Provider」下拉（背后实证见 [traps.md](traps.md)）。
-- 「获取模型」：目录 route 不问 Endpoint，从 models.dev 拉该 Provider 的整份清单（`providerCatalogModels`，经别名表映射）补上 pi-ai 未收录的模型；自定义 route 仍走 Endpoint 询问。
-- 匹配链的 provider 维度是精确比较 + 静态别名表（`ROUTE_PROVIDER_ALIASES`：pi-ai route id → models.dev provider id，如 `zai-coding-cn`→`zai-coding-plan`、`qwen-token-plan*`→`alibaba-token-plan*`；pi-ai 1.3.0 把 `azure-openai-responses` 改名 `azure` 与 models.dev 同名后别名已撤销）。
-- `PREFERENCES`（模型前缀→厂商）：只收 models.dev 实际存在的 id；百度本体未收录，ernie 走全目录多数派；hunyuan 由 `tencent-coding-plan` 收录、mimo 指向 `xiaomi` 本体。
-- 混协议目录 provider（`MIXED_PROTOCOL_PROVIDERS`：azure / cloudflare-ai-gateway / fireworks / github-copilot / opencode(-go) / openrouter）的目录外模型无法写入——RouteEditor 保存前经 `foreignModelsBlocked` 拦下并列出 id；「获取模型」照常添加目录外模型，由用户按提示删除（名单判据与成因见 [traps.md](traps.md)，取舍见「取舍」节）。
-- 订阅型 Provider 判定：flow 带 `oauth` 方法（非「有 flow」）；oauth-only（`openai-codex` 等）登录卡替换 API Key 字段，双形态（`openrouter` 等）卡与 Key 字段并排（`SignInView.replacesApiKey`）；api-key 型 provider 的登录项在目录接口 host 侧就过滤掉（判定易错点见 [traps.md](traps.md)）。
+全部为 exact 路由，同源校验：Host 必须是 webServer 监听地址，POST 另要求 `sec-fetch-site` 为 same-origin / none / 缺省。
 
-## 写入语义
+- `GET /dsh-models/accounts`：账号目录 `{ runtime, providers, accounts, attempt }`——`runtime.ok=false` 时带原因（依赖服务缺席 / 运行时未启动）；`providers` 是可登录的 Provider（id / kind / 登录方式名）；`accounts[]` 每项 `{ key, provider, label?, error?, models?: [{ id, name, contextWindow, maxTokens, input, levels }], degraded?: { code: 'catalog_unavailable' | 'catalog_empty', detail? }, profile?: { name } }`（`models` 清单未加载时缺省，`levels` 是可选推理档位、不推理的为空；`degraded` 只在暂用 pi-ai 内置目录时出现）；`attempt` 是本插件发起、仍在进行的登录 `{ key, provider }` 或 `null`。
+- `POST /dsh-models/accounts` `{ provider, label? }`：为新账号选定路由键并立即开始登录，应答 `{ key }`；标识不合法 400、未知 Provider 404、标识或路由键已被占用 409。
+- `POST …/accounts/sign-in { key }`：已有账号重新登录（换账号 / 令牌失效）；登录进行中 409、账号不存在 404。
+- `POST …/accounts/sign-out { key }`：删除记录并同步释放路由；登录进行中 409、账号不存在 404。
+- `POST …/accounts/refresh { key }`：重建清单（重读 models.dev 目录并重拉 `/models` 过滤）。
+- `GET …/accounts/events?after=<seq>`：登录事件流 `{ events, running }`，事件 `{ kind: notice | prompt | answered | withdrawn | outcome, seq }`，`after` 为游标；页面刷新后 `after=0` 全量重放。
+- `POST …/accounts/answer`：`{ value }` 或 `{ declined: true }`；没有待应答的问题 409。空字符串是合法应答（copilot 的「Enterprise URL，空 = github.com」靠空提交推进）。
+- `POST …/accounts/cancel`：取消进行中的登录。
+- `GET /dsh-models/accounts/usage?key=&force=`：按账号路由键查询用量（明细见「用量适配与展示语义」）。
+- 运行时未就绪时各接口统一 503 并给出原因；所有失败应答为 `{ error: <message> }`，消息不含响应正文与令牌。
+- 通知的 `hint`：Host 自己补的默认提示（打开授权链接、输入设备码）带 `hint: 'openLink' | 'enterCode'`，client 按词典渲染；Provider 自带的说明文字原样展示。
 
-- 写入策略：一次改动 = 一个 `settings.mutate`，只 set / unset 目标 route 的子树并携带读取时 revision；`settings/conflict` 自动刷新后重试一次。只作用 `llm-pi-ai` 用户层，不重建组合 base、不碰 `llm-deepseek`（乐观并发等通用规则见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
-- 字段映射（models.dev → llm-pi-ai）：`limit.context`→`contextWindow`、`limit.output`→`maxTokens`、`modalities.input` 的 text/image→`input`、`reasoning_options[effort].values`→`reasoningEfforts`（`none`/`off`→`off: null`）；价格 / 日期 / benchmark 只浏览不写入。
-- 导入合并语义：已有用户字段优先，导入只补缺失。
-- 单模型编辑写 `modelOverrides.<id>`（单模型定点覆盖，与 `models` 互斥）；新增目录未描述的模型、删除目录内模型都触发整份 `models` 展开为显式清单（UI 先警告，草稿进入显式态后提示常驻）；编辑结果与目录默认等价时删除该 override；目录外的 override 条目（历史遗留）删除只删条目本身。
-- `reasoningEfforts` 的六条官方规则在 client 保存前逐条前置校验（与 host half 双侧同步的要求见 [traps.md](traps.md)）。
-- 协议、推理强度、`thinkingFormat` 与模态选项从 `llm-pi-ai` namespace 的 schema envelope 内省，schema 不可读时回退内置常量（FALLBACK_CHOICES）。
-- ModelForm 的继承字段（`contextWindow` / `maxTokens` / `compat`）统一接共享 kit 的覆盖交互（`override`）：空 = 继承目录 / route 默认（placeholder 显示默认），非空即「已覆盖」；重置只把草稿清回空（继承态），写入仍由外层保存完成；字段校验错误经 `error` 走统一非法态——官方 SettingsValueField 契约见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节。
+## 登录流程
+
+- 发起（`begin`）：同一时刻只允许一个尝试（409）；已有账号的登录若在别处（如官方授权面）进行中也拒绝（409）。尝试经 `ctx.authorization.begin({ key, interaction: relay })` 运行，预检失败同步应答，异步结局以 `outcome` 事件抵达。
+- oauth 账号：`runLogin` 装一个只含被登录 Provider 的 pi-ai 集合（`builtinModels` + `setProvider({...family, id: key})`），调用 `collection.login(key, 'oauth', …)`——pi-ai 的登录事件经 `flows.ts` 转写成通知 / 问题，凭据由 pi-ai 经共享存储写进 `dsh-models/<key>`（记录尚不存在时按登记的登录目标建信封），seam 通过 `credentials/record-updated` 确认提交。
+- zcode 账号：`zcodeLogin` → `session.commit({ kind: 'grant', payload: <zcode 信封> })`。
+- 结算：`authorized`（记录已提交）/ `cancelled`（人拒绝或信号撤回）/ `failed`（带原因）；没有留下记录的尝试释放它预订的路由键与登录流程，记录出现后 `sync()` 重新登记流程。
+- 面板侧：`SignInDialog` 只驱动一个尝试——zcode 账号固定显示「在浏览器里登录智谱并完成授权」+ 授权链接，不显示 Host 的中文说明；oauth 账号显示 Provider 的说明与链接 / 设备码；待应答问题按 text / secret / select 三种输入呈现。
+
+## 路由注册
+
+- `AccountRuntime` 用一个 `AccountAdapter` 实例持有全部账号路由：官方 `registerAdapter([key])` 首次注册，之后 `replace([...held])` 原子换集；注册那一刻读取路由的显示名，所以 profiles 先于注册并入。
+- 显示名 = pi-ai Provider 名，带标识的账号为 `<名> (<标识>)`（官方模型选择器按注册时的这个名显示）；本插件面板与用量胶囊用词典里的本地化展示名，多账号为 `<展示名> · <标识>`。模型按 `provider: <路由键>` 归属。
+- profiles 是适配器快照的身份：路由集合没变化就不重建，令牌刷新等记录事件不会触发重新注册。
+- 冲突：路由键已被其他适配器（如同名的官方手填 Provider）占用时，该账号保留在目录里并带 `error` 原因，不注册、不拉清单；其他适配器释放路由（`llm/adapters-updated`）后自动重试，成功即清掉原因。账号记录删除时冲突记录一并清理。
+- 清单：新注册的账号立即加载清单；加载期间 `sync()` 重建的条目在完成时接到结果，账号已退出则丢弃。清单加载完成发 `llm/models-updated`。
+
+## 模型清单
+
+- 来源是 models.dev 目录：按账号 Provider 取目录（`MODELS_DEV_PROVIDER`：`zai-coding-cn`→`zhipuai-coding-plan`、`zai`→`zai-coding-plan`、`kimi-coding`→`kimi-code-plan-cn`，`github-copilot` / `anthropic` / `openai` / `meta` / `openrouter` / `xai` 同名），只留文本输出的对话模型（排除显式的 embedding / image / video 等类型与非 text 输出）与未标记 `deprecated` 的条目。pi-ai 内置目录里有、models.dev 没收录的模型不再出现。`openai-codex`、`radius` models.dev 未收录：设计内只有 pi-ai 内置目录，不标降级。
+- 模型定义：pi-ai 内置目录认识的模型原样沿用 pi-ai 的定义——协议参数按端点调过，推理档位表不拿 models.dev 的覆盖（pi-ai 会按端点把个别档位显式置 `null`，如 Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max）；pi-ai 不认识的以同族内置模型为协议模板合成（`templateFor`：与 id 逐位相同的前缀 token 数优先，其次共有 token 数，并列取目录里靠后的），id / 名称 / 容量 / 输入 / 推理取 models.dev，成本记 0，模板的缓存与采样参数不外推。找不到同族模板（首个 token 就不同）的模型无法判定协议，跳过并记宿主日志。
+- 推理档位：合成模型的 `thinkingLevelMap` 按 models.dev 的 `reasoning_options.effort` 值推导，约定与 pi-ai 自己的档位表一致——支持的档位映射到同名线上值、`none` 对应 `off`、其余显式 `null`；没有 effort（toggle / budget_tokens）或模板协议不承载 `reasoning_effort`（`supportsReasoningEffort: false`）的按开关处理、不编档位表。档位经 pi-ai 的 `getSupportedThinkingLevels` 抵达宿主模型选择器，也随账号目录下发（`models[].levels`）。
+- 过滤：有模型列表接口、且接口结果代表该账号可用模型的 Provider（`LIVE_FILTER_PROVIDERS`：`zai-coding-cn` / `zai` / `openrouter` / `xai` / `github-copilot`）用账号的有效凭据 `GET {baseUrl}/models` 取 id 集合，目录清单只留接口里有的；请求带 Provider 内置模型的请求头（Copilot 要求客户端标识头）。接口失败只是不过滤（宿主日志，不标降级）；过滤后为空视为接口结果对不上，同样不过滤。
+- 降级：models.dev 未就绪（镜像尚无快照）时暂用 pi-ai 内置目录并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样暂用并带 `catalog_empty`。面板以警示胶囊呈现，正常状态没有来源标签。
+- 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`。
+
+## 智谱 PAT 链
+
+- 智谱两个 Provider 的模型请求不用 ZCode 登录令牌，而用项目级短期 PAT：`zai-coding-cn` 走 `bigmodel` 业务域（`https://bigmodel.cn`），`zai` 走 `zai` 业务域（`https://api.z.ai`）。
+- 签发三步（`issueProjectToken`）：`GET /api/biz/customer/getCustomerInfo`（裸 `Authorization: <登录令牌>`）定位项目——排除团队项目（`projectType` 为 `2`），优先名含「默认机构 / 默认项目」的一组；`GET|POST …/organization/{org}/projects/{project}/api_keys` 复用或创建名为 `zcode-api-key` 的 Key；`POST …/api_keys/{id}/access_tokens`（`Bearer`，`clientType: 'zcode'`）换 PAT，有效期取 `expiresIn` 与 `expiresAt` 的较小者。
+- 请求鉴权：PAT 同时作为 `resolveApiKey` 的结果与 pi-ai `apiKey` 选项供给官方适配器——pi-ai 的 `Models.streamSimple` 发请求前先解析鉴权，缺任一侧都会判「未配置」。
+- 缓存：PAT 按登录令牌缓存在内存；距过期不足 120 秒时带原位置（org / project / key）重新签发，登录令牌更换后不复用旧位置；模型请求以 `AUTH` 失败结束时立即作废，下一次请求重新签发。签发失败归 `MISSING_CREDENTIAL`。
 
 ## 用量适配与展示语义
 
-- 适配分型：智谱配额由 Host 缓存；Codex 直接读取 ChatGPT 限额；Copilot 复用模型登录的 GitHub OAuth 凭据查询私有套餐额度接口。
-- 智谱：读取 Host 凭据 `ZAI_CODING_CN_API_KEY`，未配置时尝试 `ZAI_API_KEY`；用量查询独立于 dsh-zhipu-tools 的 MCP 挂载。
-- Codex：直连第一方未公开的 `/backend-api/wham/usage`（不是有兼容承诺的第三方接口）；Host 在 `credentials.modifyRecord` 锁内解析 `llm-pi-ai/openai-codex` grant、复用 pi-ai OAuth 刷新，从同一快照取得令牌与账户 ID，复用模型面板中 `openai-codex` 的订阅登录——不需要安装或登录 Codex CLI；查询地址来自 Codex 开源实现（[调研](../../../docs/research/codex-direct-usage.md)），后端地址或响应格式变化时面板明确报告错误（权宜取舍与移除条件见「取舍」节）。
-- Copilot：从 `llm-pi-ai/github-copilot` grant 读取 GitHub OAuth token（`refresh` 字段，不是模型请求用的 Copilot access token），向固定 `api.github.com/copilot_internal/user` 请求，读取 `quota_snapshots.premium_interactions` 的剩余比例、额度和重置时间；无需配置 `COPILOT_BILLING_TOKEN`，无需安装 Copilot CLI 或 SDK；仅支持 `github.com` 登录；该额度不是会话／每周限额，也不得视为可计费余额（[调研](../../../docs/research/copilot-quota-implementations.md)）。
-- 只向浏览器返回展示数据，不下发凭据（窗口标签是语义事实非文案，见「路由与 wire 契约」）。
-- 轮询与缓存：三种用量仅在当前会话选择对应 Provider 时轮询；Host 缓存正常结果约 4 分钟，短暂缓存失败结果；详情面板可手动刷新。
-- 展示语义：全部展示文案跟随宿主语言——语言环境取 `ctx.locale` 服务面（client `inject` 声明 `'locale'`，`dsh.client.inject` 注入 `@deepseek-ai/dsh-client-locale`）；中文重置时间用 dayjs 实例 locale（`zh`→`zh-cn`）渲染，其余语言用紧凑时长（`resets in 3h`）保证窄列不截断；展开态不使用 Pill 的 active 填充，与官方模型选择触发器一致；用量请求与语言解耦——切换语言只重渲染，不重新查询。
+- 适配分型：智谱配额由 Host 缓存；Codex 直接读取 ChatGPT 限额；Copilot 复用模型登录的 GitHub OAuth 凭据查询私有套餐额度接口。用量按账号路由键查询，凭据由 `AccountRuntime` 旁路提供（`zhipuCredential` / `oauthCredential`），令牌只留在 host。
+- 智谱：用 PAT 请求配额接口（`Authorization: <PAT>` 裸令牌）；未登录的账号返回稳定原因码。
+- Codex：直连第一方未公开的 `/backend-api/wham/usage`（不是有兼容承诺的第三方接口）；Host 取账号的 OAuth 访问令牌（过期令牌在 pi-ai 存储锁内刷新）与账户 ID（`credential.accountId`），复用账号的订阅登录——不需要安装或登录 Codex CLI；查询地址来自 Codex 开源实现（[调研](../../../docs/research/codex-direct-usage.md)），后端地址或响应格式变化时面板明确报告错误。
+- Copilot：从账号凭据读 GitHub OAuth token（`refresh` 字段，不是模型请求用的 Copilot access token），向固定 `api.github.com/copilot_internal/user` 请求，读取 `quota_snapshots.premium_interactions` 的剩余比例、额度和重置时间；仅支持 `github.com` 登录（企业账号返回 `unsupported_account`）；该额度不是会话／每周限额，也不得视为可计费余额（[调研](../../../docs/research/copilot-quota-implementations.md)）。
+- `ProviderUsage`：`{kind:'quota', key, family, windows, queriedAt}` 或 `{kind:'unavailable', key, code, detail}`——`family` 是用量语义的 Provider 分型（`zai-coding-cn` / `openai-codex` / `github-copilot`），`key` 是账号路由键；`code` 为稳定原因码（`not_configured` / `not_signed_in` / `unsupported_account` / `authorization_changed` / `unknown`），client 按码翻译摘要，`detail` 是已脱敏的原始技术详情，unknown 时 detail 即主文案。
+- 缓存：成功结果约 4 分钟、失败结果 30 秒；并发查询共用一次请求；`invalidate(key)` 丢弃缓存并隔离旧账号在途查询（代次不符的结果以 `authorization_changed` 返回、不落地）。凭据记录变化即失效。
+- 展示：胶囊只在当前会话模型属于账号路由且目录就绪时显示，标签用 Provider 短名、多账号带标识；全部展示文案跟随宿主语言（语言环境取 `ctx.locale` 服务面，client `inject` 声明 `'locale'`，`dsh.client.inject` 注入 `@deepseek-ai/dsh-client-locale`）；中文重置时间用 dayjs 实例 locale（`zh`→`zh-cn`）渲染，其余语言用紧凑时长（`resets in 3h`）；展开态不使用 Pill 的 active 填充，与官方模型选择触发器一致；用量请求与语言解耦。
 
 ## 取舍
 
-- 拍板决策：混协议目录 provider 的目录外模型无法写入，定位为上游声明面缺口，只报告、不改宿主——pi-ai 运行层本就按 `model.api` 逐模型分发，缺口只在声明面（实证见 [traps.md](traps.md)，拦截行为见「目录与模型匹配」）。
-- 拍板决策：Codex 用量直连 `/backend-api/wham/usage` 是权宜方案——当前 DSH 没有由 `llm-pi-ai` 提供的只读用量接口，因此 Host 暂时解析 `llm-pi-ai/openai-codex` grant、复用 pi-ai OAuth 刷新（机制见「用量适配与展示语义」），接受耦合该插件的私有凭据格式；后续若宿主提供所属插件侧的用量接口，应优先移除这段跨插件解释。
+- 拍板决策：账号路由在运行期直接注册 `ctx.llm`，不落任何设置——与官方 DeepSeek 账号的模式一致，退出登录即消失，不污染 `llm-pi-ai` 用户层；代价是路由不进配置文件，其他工具无法从设置里发现它。
+- 拍板决策：手填模式整体移除，官方「模型」设置页恢复并存；两者以路由键互斥，冲突按账号报告而不抢占。
+- 拍板决策：智谱订阅型 Provider 用 ZCode 的浏览器授权登录（智谱没有面向第三方的 OAuth）——登录协议与 PAT 链按 ZCode 开源实现（Apache-2.0）对齐，服务端改动时登录会以明确错误失败；DSH 会在用户的智谱账号下创建 / 复用名为 `zcode-api-key` 的 Key。
+- 拍板决策：账号清单以 models.dev 目录为准（比 pi-ai 内置目录更新：Copilot 的 mai-code-2、智谱的 glm-5.4 都只在它那里），`/models` 接口只做过滤不做来源——接口独有的模型没有目录元数据，合成不出推理档位。pi-ai 认识的模型沿用 pi-ai 的协议定义，不认识的按同族模板合成；pi-ai 内置目录有而 models.dev 没收录的模型（Copilot 的 gpt-5.5、gemini-3.5~3.7-flash，智谱的 glm-4.6v 等）不再出现，用户确认接受。
+- 拍板决策：Codex 用量直连 `/backend-api/wham/usage` 是权宜方案——当前 DSH 没有由 `llm-pi-ai` 提供的只读用量接口；后续若宿主提供，应优先移除这段直连。

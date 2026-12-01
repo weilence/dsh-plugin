@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "模型",
-    "description": "从 models.dev 导入 Provider 与模型到 llm-pi-ai，并查看各订阅用量。"
+    "title": "订阅账号",
+    "description": "登录订阅型 Provider（pi-ai OAuth 或智谱 ZCode 浏览器授权），账号及其模型自动出现在模型选择器，并查看剩余额度。"
   }
 }

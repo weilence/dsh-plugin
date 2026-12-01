@@ -1,7 +1,11 @@
-/** 有用量适配器的 Provider id 注册表；展示名按宿主语言在 client half 渲染。 */
-export const USAGE_PROVIDERS = ['zai-coding-cn', 'openai-codex', 'github-copilot'] as const
+/** 有用量适配器的账号 Provider（pi-ai id）；展示名按宿主语言在 client half 渲染。 */
+const USAGE_FAMILIES = ['zai-coding-cn', 'openai-codex', 'github-copilot'] as const
 
-export type UsageProviderId = (typeof USAGE_PROVIDERS)[number]
+export type UsageFamily = (typeof USAGE_FAMILIES)[number]
+
+export function isUsageFamily(value: string | undefined): value is UsageFamily {
+  return (USAGE_FAMILIES as readonly string[]).includes(value ?? '')
+}
 
 /** 窗口标签的语义事实：host 只描述窗口是什么，文案由 client 按宿主语言渲染。 */
 export type UsageWindowLabel =
@@ -34,13 +38,15 @@ export interface UsageWindow {
 export type ProviderUsage =
   | {
       kind: 'quota'
-      provider: 'zai-coding-cn' | 'openai-codex' | 'github-copilot'
+      /** 用量所属的账号路由键。 */
+      key: string
+      family: UsageFamily
       windows: UsageWindow[]
       queriedAt: number
     }
   | {
       kind: 'unavailable'
-      provider: string
+      key: string
       /**
        * 稳定失败原因码：client 按宿主语言翻译摘要；host 不预写界面文案。
        * unknown 表示无法分类，此时 detail 就是主文案，原样展示。

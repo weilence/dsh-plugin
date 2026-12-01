@@ -1,49 +1,35 @@
+/** models.dev 的推理选项：effort 带可选档位；toggle / budget_tokens 等只表明形态，没有档位。 */
 export interface ModelsDevReasoningOption {
-  type?: unknown
-  values?: unknown
-  min?: unknown
-  max?: unknown
+  type: string
+  values: readonly string[]
 }
 
 export interface ModelsDevModel {
   id: string
   name: string
-  description?: string
-  type?: string
+  /** 缺省即对话模型；embedding / image / video 等类型显式标出。 */
+  type: string | undefined
+  /** deprecated 的条目不进账号清单。 */
+  status: string | undefined
   reasoning: boolean
   reasoningOptions: readonly ModelsDevReasoningOption[]
-  toolCall: boolean
-  status?: string
   modalities: {
     input: readonly string[]
     output: readonly string[]
   }
   limit: {
-    context?: number
-    output?: number
+    context: number | undefined
+    output: number | undefined
   }
 }
 
 export interface ModelsDevProvider {
   id: string
   name: string
-  npm?: string
-  api?: string
-  env: readonly string[]
   models: readonly ModelsDevModel[]
 }
 
 export interface ModelsDevCatalog {
   providers: readonly ModelsDevProvider[]
   providerById: ReadonlyMap<string, ModelsDevProvider>
-  etag: string | null
-  checkedAt: number | null
-  updatedAt: number | null
-}
-
-export interface DiscoveredModel {
-  id: string
-  name?: string
-  contextWindow?: number
-  maxTokens?: number
 }

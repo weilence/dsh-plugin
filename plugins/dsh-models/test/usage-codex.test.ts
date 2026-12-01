@@ -1,23 +1,7 @@
-import type { Context } from '@deepseek-ai/cordis'
-import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CODEX_CREDENTIAL_KEY, CodexQuotaError, readCodexQuota } from '../src/usage/codex'
+import type { AccountEnvelope } from '../src/accounts/credential-store'
+import { CodexQuotaError, codexAccountIdOf, readCodexQuota } from '../src/usage/codex'
+import { describe, expect, it, vi } from 'vitest'
 
-const refresh = vi.hoisted(() => vi.fn())
-vi.mock('@earendil-works/pi-ai/providers/openai-codex', () => ({
-  openaiCodexProvider: () => ({ auth: { oauth: { refresh } } }),
-}))
-
-const grant = {
-  kind: 'grant',
-  payload: {
-    type: 'oauth',
-    access: 'access-secret',
-    refresh: 'refresh-secret',
-    accountId: 'account-secret',
-    expires: Date.now() + 3_600_000,
-  },
-} as const
 const primary = {
   used_percent: 100,
   limit_window_seconds: 18_000,
@@ -28,29 +12,39 @@ const base = {
   plan_type: 'plus',
   rate_limit: { allowed: true, limit_reached: false, primary_window: primary, secondary_window: null },
 }
+const credential = { access: 'access-secret', accountId: 'account-secret' }
 
-function setup(initial: CredentialRecord | null = grant) {
-  let current: CredentialRecord | undefined = initial ?? undefined
-  const modifyRecord = vi.fn(
-    async (_key, mutate: (record: CredentialRecord | undefined) => Promise<CredentialRecord | undefined>) => {
-      current = (await mutate(current)) ?? current
-      return current
-    },
-  )
-  const ctx = { get: (key: string) => (key === 'credentials' ? { modifyRecord } : undefined) } as Context
-  return { ctx, modifyRecord, current: () => current }
-}
+const oauthEnvelope = (value: Record<string, unknown>, provider = 'openai-codex'): AccountEnvelope => ({
+  v: 1,
+  kind: 'oauth',
+  provider,
+  credential: value,
+})
+
+const zcodeEnvelope = (): AccountEnvelope => ({
+  v: 1,
+  kind: 'zcode',
+  provider: 'openai-codex',
+  credential: { accountId: 'acc' },
+})
 
 function fakeFetch(value: unknown = base, status = 200) {
   return vi.fn<typeof fetch>(async () => Response.json(value, { status }))
 }
 
+function codeOf(run: () => unknown): string {
+  try {
+    run()
+  } catch (error) {
+    return error instanceof CodexQuotaError ? error.code : 'not-codex-error'
+  }
+  return 'no-error'
+}
+
 describe('Codex ChatGPT 配额直接读取', () => {
-  beforeEach(() => refresh.mockReset())
-  it('用同一锁内快照的 access 与 accountId 请求固定 URL，不根据百分比推断可用性', async () => {
-    const { ctx, modifyRecord } = setup()
+  it('用传入的 access 与 accountId 请求固定 URL，不根据百分比推断可用性', async () => {
     const request = fakeFetch()
-    await expect(readCodexQuota(ctx, { fetch: request })).resolves.toEqual({
+    await expect(readCodexQuota(credential, { fetch: request })).resolves.toEqual({
       windows: [
         {
           bucketId: 'codex',
@@ -62,8 +56,6 @@ describe('Codex ChatGPT 配额直接读取', () => {
         },
       ],
     })
-    expect(modifyRecord).toHaveBeenCalledOnce()
-    expect(modifyRecord.mock.calls[0]?.[0]).toBe(CODEX_CREDENTIAL_KEY)
     expect(request).toHaveBeenCalledWith('https://chatgpt.com/backend-api/wham/usage', {
       method: 'GET',
       headers: { Authorization: 'Bearer access-secret', 'ChatGPT-Account-ID': 'account-secret' },
@@ -72,47 +64,20 @@ describe('Codex ChatGPT 配额直接读取', () => {
     })
   })
 
-  it('刷新 5 分钟内即将过期的凭据，并使用刷新结果的账户与 access', async () => {
-    const { ctx, current } = setup({
-      kind: 'grant',
-      payload: { ...grant.payload, expires: Date.now() + 60_000 },
-    })
+  it('access 缺失或为空按未登录拒绝，不发请求', async () => {
     const request = fakeFetch()
-    refresh.mockResolvedValueOnce({
-      ...grant.payload,
-      access: 'new-access',
-      accountId: 'new-account',
-      expires: Date.now() + 3_600_000,
-    })
-    await readCodexQuota(ctx, { fetch: request })
-    expect(refresh).toHaveBeenCalledOnce()
-    expect(refresh.mock.calls[0]?.[0]).toMatchObject({ refresh: 'refresh-secret' })
-    expect(refresh.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal)
-    expect(current()).toMatchObject({
-      kind: 'grant',
-      payload: { access: 'new-access', accountId: 'new-account' },
-    })
-    expect(request.mock.calls[0]?.[1]?.headers).toEqual({
-      Authorization: 'Bearer new-access',
-      'ChatGPT-Account-ID': 'new-account',
-    })
-  })
-
-  it('刷新失败保留原因、不发旧 token 请求、不给浏览器泄露敏感字段', async () => {
-    const { ctx } = setup({ kind: 'grant', payload: { ...grant.payload, expires: Date.now() - 1 } })
-    const cause = new Error('refresh-secret access-secret account-secret')
-    refresh.mockRejectedValueOnce(cause)
-    const request = fakeFetch()
-    const failure = (await readCodexQuota(ctx, { fetch: request }).catch(
-      (error: unknown) => error,
-    )) as CodexQuotaError
-    expect(failure).toMatchObject({ code: 'refresh_error', cause })
-    expect(failure.message).not.toContain('secret')
+    for (const broken of [
+      { ...credential, access: undefined },
+      { ...credential, access: '' },
+    ]) {
+      await expect(readCodexQuota(broken, { fetch: request })).rejects.toMatchObject({
+        code: 'not_signed_in',
+      })
+    }
     expect(request).not.toHaveBeenCalled()
   })
 
   it('输出顶层与所有附加桶，忽略未消费的 allowed/limit_reached 字段', async () => {
-    const { ctx } = setup()
     const request = fakeFetch({
       ...base,
       rate_limit: { ...base.rate_limit, allowed: false, limit_reached: true },
@@ -130,7 +95,7 @@ describe('Codex ChatGPT 配额直接读取', () => {
         { limit_name: 'Inactive', metered_feature: 'inactive', rate_limit: null },
       ],
     })
-    const quota = await readCodexQuota(ctx, { fetch: request })
+    const quota = await readCodexQuota(credential, { fetch: request })
     expect(quota.windows).toHaveLength(3)
     expect(quota.windows[0]).toMatchObject({ usedPct: 100 })
     expect(quota.windows[1]).toMatchObject({
@@ -142,8 +107,7 @@ describe('Codex ChatGPT 配额直接读取', () => {
   })
 
   it('没有默认桶时仍能展示附加桶', async () => {
-    const { ctx } = setup()
-    const value = await readCodexQuota(ctx, {
+    const value = await readCodexQuota(credential, {
       fetch: fakeFetch({
         plan_type: 'plus',
         rate_limit: null,
@@ -175,18 +139,6 @@ describe('Codex ChatGPT 配额直接读取', () => {
   })
 
   it.each([
-    [null, 'not_signed_in'],
-    [{ kind: 'api-key', key: 'secret' }, 'invalid_wire'],
-    [{ kind: 'grant', payload: { ...grant.payload, accountId: '' } }, 'invalid_wire'],
-    [{ kind: 'grant', payload: { ...grant.payload, access: '' } }, 'invalid_wire'],
-  ] as const)('拒绝缺失或无效的 OAuth grant', async (record, code) => {
-    const { ctx } = setup(record)
-    const request = fakeFetch()
-    await expect(readCodexQuota(ctx, { fetch: request })).rejects.toMatchObject({ code })
-    expect(request).not.toHaveBeenCalled()
-  })
-
-  it.each([
     [
       { ...base, rate_limit: { ...base.rate_limit, primary_window: { ...primary, reset_at: 'bad' } } },
       'reset_at',
@@ -197,15 +149,13 @@ describe('Codex ChatGPT 配额直接读取', () => {
     ],
     [{ ...base, rate_limit: null }, '没有可展示'],
   ])('拒绝无效的官方响应而不猜测数据', async (body, message) => {
-    const { ctx } = setup()
-    await expect(readCodexQuota(ctx, { fetch: fakeFetch(body) })).rejects.toMatchObject({
+    await expect(readCodexQuota(credential, { fetch: fakeFetch(body) })).rejects.toMatchObject({
       code: 'invalid_wire',
       message: expect.stringContaining(message),
     })
   })
 
   it('附加桶的任意 ID 不会被带入错误消息', async () => {
-    const { ctx } = setup()
     const request = fakeFetch({
       plan_type: 'plus',
       additional_rate_limits: [
@@ -220,7 +170,7 @@ describe('Codex ChatGPT 配额直接读取', () => {
         },
       ],
     })
-    const failure = (await readCodexQuota(ctx, { fetch: request }).catch(
+    const failure = (await readCodexQuota(credential, { fetch: request }).catch(
       (error: unknown) => error,
     )) as CodexQuotaError
     expect(failure.code).toBe('invalid_wire')
@@ -228,69 +178,80 @@ describe('Codex ChatGPT 配额直接读取', () => {
   })
 
   it('HTTP 错误只暴露状态码，不暴露带密钥的响应正文', async () => {
-    const { ctx } = setup()
     const request = vi.fn<typeof fetch>(
       async () => new Response('access-secret refresh-secret account-secret', { status: 401 }),
     )
-    const error = (await readCodexQuota(ctx, { fetch: request }).catch(
+    const error = (await readCodexQuota(credential, { fetch: request }).catch(
       (cause: unknown) => cause,
     )) as CodexQuotaError
     expect(error).toMatchObject({ code: 'http_error', message: 'ChatGPT 配额请求返回 HTTP 401' })
     expect(error.message).not.toContain('secret')
   })
 
-  it('保留请求与锁失败的真实 cause，展示消息不回显密钥', async () => {
+  it('保留请求失败的真实 cause，展示消息不回显密钥', async () => {
     const cause = new Error('access-secret refresh-secret account-secret')
-    const { ctx } = setup()
     const request = vi.fn<typeof fetch>(async () => {
       throw cause
     })
-    const failure = (await readCodexQuota(ctx, { fetch: request }).catch(
+    const failure = (await readCodexQuota(credential, { fetch: request }).catch(
       (error: unknown) => error,
     )) as CodexQuotaError
     expect(failure.code).toBe('request_error')
     expect(failure.cause).toBe(cause)
     expect(failure.message).not.toContain('secret')
-    const broken = {
-      get: () => ({
-        modifyRecord: async () => {
-          throw cause
-        },
-      }),
-    } as unknown as Context
-    const storeFailure = (await readCodexQuota(broken, { fetch: request }).catch(
-      (error: unknown) => error,
-    )) as CodexQuotaError
-    expect(storeFailure.code).toBe('credential_error')
-    expect(storeFailure.cause).toBe(cause)
-    expect(storeFailure.message).not.toContain('secret')
   })
 
-  it('限定整个操作超时、阻断仍未完成的凭据查询继续请求', async () => {
-    let finish!: () => void
-    const ctx = {
-      get: () => ({
-        modifyRecord: async () =>
-          new Promise<CredentialRecord>((resolve) => {
-            finish = () => resolve(grant)
-          }),
-      }),
-    } as unknown as Context
-    const request = fakeFetch()
-    await expect(readCodexQuota(ctx, { fetch: request, timeoutMs: 10 })).rejects.toMatchObject({
-      code: 'timeout',
-    })
-    finish()
-    await Promise.resolve()
-    expect(request).not.toHaveBeenCalled()
+  it('限定整个操作超时，阻断仍未完成的请求继续', async () => {
+    vi.useFakeTimers()
+    try {
+      const request = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}))
+      const pending = readCodexQuota(credential, { fetch: request, timeoutMs: 1_000 })
+      const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await assertion
+      expect(request).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('流式读取超过上限的响应立即拒绝，不把响应正文回显', async () => {
-    const { ctx } = setup()
     const request = fakeFetch({ ...base, huge: 'access-secret'.repeat(100) })
-    await expect(readCodexQuota(ctx, { fetch: request, maxBodyBytes: 100 })).rejects.toMatchObject({
+    await expect(readCodexQuota(credential, { fetch: request, maxBodyBytes: 100 })).rejects.toMatchObject({
       code: 'invalid_wire',
       message: expect.stringContaining('100 字节上限'),
     })
+  })
+})
+
+describe('codexAccountIdOf', () => {
+  it('从 oauth 信封的 credential.accountId 取账号标识', () => {
+    expect(
+      codexAccountIdOf(
+        oauthEnvelope({ type: 'oauth', refresh: 'r', access: 'a', expires: 1, accountId: 'acc-1' }),
+      ),
+    ).toBe('acc-1')
+  })
+
+  it('信封缺失或凭据不是 OAuth grant 按 invalid_wire 拒绝', () => {
+    expect(() => codexAccountIdOf(undefined)).toThrow(CodexQuotaError)
+    expect(codeOf(() => codexAccountIdOf(undefined))).toBe('invalid_wire')
+    expect(codeOf(() => codexAccountIdOf(zcodeEnvelope()))).toBe('invalid_wire')
+    expect(
+      codeOf(() => codexAccountIdOf(oauthEnvelope({ type: 'api_key', key: 'k', accountId: 'acc' }))),
+    ).toBe('invalid_wire')
+  })
+
+  it('缺 accountId 按 not_signed_in 拒绝', () => {
+    expect(
+      codeOf(() => codexAccountIdOf(oauthEnvelope({ type: 'oauth', refresh: 'r', access: 'a', expires: 1 }))),
+    ).toBe('not_signed_in')
+    expect(
+      codeOf(() =>
+        codexAccountIdOf(
+          oauthEnvelope({ type: 'oauth', refresh: 'r', access: 'a', expires: 1, accountId: '' }),
+        ),
+      ),
+    ).toBe('not_signed_in')
   })
 })

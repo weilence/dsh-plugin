@@ -27,16 +27,14 @@ import {
 import { toneStyles } from '@dsh-plugins/client-ui/tone'
 import { formatReset, intlLocale, providerName, windowName } from './locales'
 import type { ModelsT, NS } from '../locales'
-import {
-  USAGE_PROVIDERS,
-  type ProviderUsage,
-  type UsageFailureCode,
-  type UsageWindow,
-} from '../../usage/types'
+import { createOperations } from '../operations'
+import type { AccountStore } from '../store'
+import type { ProviderUsage, UsageFailureCode, UsageWindow } from '../../usage/types'
 import pill from './usage-pill.module.css'
 import panel from './usage-panel.module.css'
 
 const EMPTY: ModelDirectoryState | null = null
+const fetchUsage = createOperations().usage
 
 function useProvider(directories: ModelDirectoryResolver | undefined, sessionId: SessionId) {
   const directory: ModelDirectory | undefined = directories?.directoryFor(sessionId)
@@ -47,25 +45,12 @@ function useProvider(directories: ModelDirectoryResolver | undefined, sessionId:
     (listener: () => void) => directory?.store.subscribe(listener) ?? (() => {}),
     [directory],
   )
-  const snapshot = useSyncExternalStore(subscribe, () => directory?.store.getSnapshot() ?? EMPTY)
+  const getSnapshot = () => directory?.store.getSnapshot() ?? EMPTY
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return snapshot?.current?.provider ?? null
 }
 
-// 用量事实与展示语言无关：失败摘要按 code 在渲染期翻译，请求与轮询只随
-// provider 变化，切换语言不重新查询。
-async function fetchUsage(provider: string, force: boolean): Promise<ProviderUsage> {
-  const url = `/dsh-models/usage?provider=${encodeURIComponent(provider)}${force ? '&force=1' : ''}`
-  const response = await fetch(url)
-  const result = (await response.json()) as ProviderUsage & { error?: unknown }
-  if (!response.ok) {
-    const detail =
-      typeof result.error === 'string' && result.error.length > 0 ? result.error : `HTTP ${response.status}`
-    throw new Error(detail)
-  }
-  return result
-}
-
-function useUsage(provider: string) {
+function useUsage(key: string) {
   const [result, setResult] = useState<ProviderUsage | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const latestRequest = useRef(0)
@@ -74,13 +59,13 @@ function useUsage(provider: string) {
       const sequence = ++latestRequest.current
       if (force) setRefreshing(true)
       try {
-        const next = await fetchUsage(provider, force)
+        const next = await fetchUsage(key, force)
         if (latestRequest.current === sequence) setResult(next)
       } catch (error) {
         if (latestRequest.current === sequence)
           setResult({
             kind: 'unavailable',
-            provider,
+            key,
             code: 'unknown',
             detail: error instanceof Error ? error.message : String(error),
           })
@@ -88,7 +73,7 @@ function useUsage(provider: string) {
         if (latestRequest.current === sequence) setRefreshing(false)
       }
     },
-    [provider],
+    [key],
   )
   useEffect(() => {
     void request(false)
@@ -143,7 +128,7 @@ const FAILURE_KEY = {
 /** Host 缓存下查询时间可能滞后；Copilot 额度来自未公开接口。 */
 export function footerNote(result: ProviderUsage | null, t: ModelsT, active: string): string {
   if (result?.kind === 'quota')
-    return t(result.provider === 'github-copilot' ? 'usage.updatedAtPrivate' : 'usage.updatedAt', {
+    return t(result.family === 'github-copilot' ? 'usage.updatedAtPrivate' : 'usage.updatedAt', {
       time: formatQueriedAt(result.queriedAt, active),
     })
   return t('usage.currentProviderOnly')
@@ -234,10 +219,20 @@ function UsageSummary({
   return <>{t('usage.title', { name: label })}…</>
 }
 
-function UsagePill({ provider, locale, t }: { provider: string; locale: LocaleRuntime; t: ModelsT }) {
+function UsagePill({
+  accountKey,
+  label,
+  locale,
+  t,
+}: {
+  accountKey: string
+  label: string
+  locale: LocaleRuntime
+  t: ModelsT
+}) {
   // 展示语言在渲染期读取：slot outlet 订阅 locale revision，语言切换即重绘。
   const active = locale.getLocale().active
-  const { result, refreshing, refresh } = useUsage(provider)
+  const { result, refreshing, refresh } = useUsage(accountKey)
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLSpanElement>(null)
   const surface = useRef<HTMLDivElement>(null)
@@ -258,7 +253,6 @@ function UsagePill({ provider, locale, t }: { provider: string; locale: LocaleRu
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [open])
-  const label = providerName(provider, active)
   const content = (
     <>
       <IconGaugeOutlineRegular />
@@ -326,6 +320,7 @@ interface UsageChipInjected {
   sessionId: SessionId
   directories?: ModelDirectoryResolver
   locale: LocaleRuntime
+  store: AccountStore
 }
 
 /** 完整组件 props：运行时份额 + locale 标准 seat + 注入面。 */
@@ -333,8 +328,15 @@ export type ProviderUsageChipProps = PropsRuntime<'conversation.input.right'> &
   PropsLocale<typeof NS> &
   InjectFace<UsageChipInjected>
 
-export function ProviderUsageChip({ sessionId, directories, locale, t }: ProviderUsageChipProps) {
-  const provider = useProvider(directories, sessionId)
-  if (provider === null || !(USAGE_PROVIDERS as readonly string[]).includes(provider)) return null
-  return <UsagePill key={provider} provider={provider} locale={locale} t={t} />
+export function ProviderUsageChip({ sessionId, directories, locale, store, t }: ProviderUsageChipProps) {
+  const route = useProvider(directories, sessionId)
+  // 用量只对账号路由提供：当前模型属于其他适配器（手填 Provider）时不显示胶囊。
+  const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const active = locale.getLocale().active
+  const account = route === null ? undefined : accounts.accounts.find((entry) => entry.key === route)
+  if (route === null || account === undefined || accounts.status !== 'ready') return null
+  // 胶囊空间有限：用量用 Provider 短名，多账号时带标识后缀。
+  const family = providerName(account.provider, active)
+  const label = account.label === undefined ? family : `${family} · ${account.label}`
+  return <UsagePill key={route} accountKey={route} label={label} locale={locale} t={t} />
 }

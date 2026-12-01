@@ -1,12 +1,8 @@
-import type { Context } from '@deepseek-ai/cordis'
-import { credentialKey } from '@deepseek-ai/dsh-credentials'
-import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
+import type { AccountEnvelope } from '../accounts/credential-store'
 
-export const CODEX_CREDENTIAL_KEY = credentialKey('llm-pi-ai', 'openai-codex')
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const DEFAULT_TIMEOUT_MS = 8_000
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024
-const REFRESH_MARGIN_MS = 5 * 60_000
 
 export interface CodexQuotaWindow {
   bucketId?: string
@@ -55,27 +51,21 @@ function invalid(detail: string): never {
   throw new CodexQuotaError('invalid_wire', `ChatGPT 配额响应无效：${detail}`)
 }
 
-function oauthPayload(value: unknown): {
-  type: 'oauth'
-  access: string
-  refresh: string
-  expires: number
+export interface CodexCredential {
+  /** 账号当前的 access token；拿不到即视为未登录。 */
+  access: string | undefined
   accountId: string
-} {
-  if (!object(value) || value.type !== 'oauth') invalid('凭据不是 Codex OAuth grant')
-  if (typeof value.access !== 'string' || !value.access) invalid('OAuth access 无效')
-  if (typeof value.refresh !== 'string' || !value.refresh) invalid('OAuth refresh 无效')
-  if (typeof value.expires !== 'number' || !Number.isSafeInteger(value.expires) || value.expires < 0) {
-    invalid('OAuth expires 无效')
-  }
-  if (typeof value.accountId !== 'string' || !value.accountId) invalid('OAuth accountId 无效')
-  return {
-    type: 'oauth',
-    access: value.access,
-    refresh: value.refresh,
-    expires: value.expires,
-    accountId: value.accountId,
-  }
+}
+
+/** 从账号凭据记录取 ChatGPT 账号标识；access 由调用方经 pi-ai 刷新后提供，这里只校验形状。 */
+export function codexAccountIdOf(envelope: AccountEnvelope | undefined): string {
+  const credential =
+    envelope?.kind === 'oauth' ? (envelope.credential as Record<string, unknown> | null) : null
+  if (credential?.type !== 'oauth') invalid('凭据不是 Codex OAuth grant')
+  const accountId = credential.accountId
+  if (typeof accountId !== 'string' || !accountId)
+    throw new CodexQuotaError('not_signed_in', 'Codex 账号尚未登录 ChatGPT')
+  return accountId
 }
 
 function parseWindow(
@@ -183,8 +173,11 @@ async function readBounded(response: Response, maxBodyBytes: number): Promise<un
   }
 }
 
-/** 仅读取 llm-pi-ai 所持有的 OAuth grant；凭据与请求都只留在 Host。 */
-export async function readCodexQuota(ctx: Context, options: CodexQuotaOptions = {}): Promise<CodexQuota> {
+/** 用账号当前有效的 access token 读取限额；令牌刷新归账号运行时，这里只发请求。 */
+export async function readCodexQuota(
+  credential: CodexCredential,
+  options: CodexQuotaOptions = {},
+): Promise<CodexQuota> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('timeoutMs 必须为正整数')
@@ -194,43 +187,16 @@ export async function readCodexQuota(ctx: Context, options: CodexQuotaOptions = 
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const work = async (): Promise<CodexQuota> => {
-    const credentials = ctx.get('credentials')
-    if (!credentials) throw new CodexQuotaError('credential_error', '未挂载 credentials 服务')
-    let snapshot: ReturnType<typeof oauthPayload>
-    try {
-      const committed = await credentials.modifyRecord(CODEX_CREDENTIAL_KEY, async (current) => {
-        if (current === undefined) {
-          throw new CodexQuotaError('not_signed_in', 'Codex 尚未通过 llm-pi-ai 登录 ChatGPT')
-        }
-        if (current.kind !== 'grant') invalid('Codex 凭据不是 OAuth grant')
-        const stored = oauthPayload(current.payload)
-        if (stored.expires > Date.now() + REFRESH_MARGIN_MS) return undefined
-        const oauth = openaiCodexProvider().auth.oauth
-        if (!oauth) throw new CodexQuotaError('refresh_error', 'Codex Provider 未提供 OAuth 刷新能力')
-        let refreshed: unknown
-        try {
-          refreshed = await oauth.refresh(stored, controller.signal)
-        } catch (cause) {
-          throw new CodexQuotaError('refresh_error', '刷新 Codex OAuth 凭据失败', { cause })
-        }
-        controller.signal.throwIfAborted()
-        oauthPayload(refreshed)
-        return { kind: 'grant', payload: refreshed }
-      })
-      if (committed?.kind !== 'grant') invalid('无法取得已提交的 Codex OAuth grant')
-      snapshot = oauthPayload(committed.payload)
-    } catch (cause) {
-      if (cause instanceof CodexQuotaError) throw cause
-      throw new CodexQuotaError('credential_error', '读取或更新 Codex OAuth 凭据失败', { cause })
+    if (typeof credential.access !== 'string' || !credential.access) {
+      throw new CodexQuotaError('not_signed_in', 'Codex 账号尚未登录 ChatGPT')
     }
-    controller.signal.throwIfAborted()
     let response: Response
     try {
       response = await (options.fetch ?? fetch)(USAGE_URL, {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${snapshot.access}`,
-          'ChatGPT-Account-ID': snapshot.accountId,
+          Authorization: `Bearer ${credential.access}`,
+          'ChatGPT-Account-ID': credential.accountId,
         },
         signal: controller.signal,
         redirect: 'error',

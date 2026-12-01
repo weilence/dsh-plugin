@@ -123,4 +123,28 @@ describe('CatalogMirror', () => {
     await expect(mirror.check()).rejects.toThrow()
     expect(mirror.snapshot().etag).toBe('"v1"')
   })
+
+  it('快照内容变化时触发 onChange：远端更新与装载持久化快照各一次，304 不触发', async () => {
+    let call = 0
+    const fetchMock = vi.fn(async () => {
+      call += 1
+      return call === 1
+        ? new Response(catalogBody(), {
+            status: 200,
+            headers: { etag: '"v1"', 'content-type': 'application/json' },
+          })
+        : new Response(null, { status: 304, headers: { etag: '"v1"' } })
+    })
+    const onChange = vi.fn()
+    const dir = await tempDir()
+    const mirror = new CatalogMirror({ cacheDir: dir, fetch: fetchMock, onChange })
+    expect(onChange).not.toHaveBeenCalled()
+    await mirror.check()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    await mirror.check()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    const restored = new CatalogMirror({ cacheDir: dir, fetch: fetchMock, onChange })
+    await restored.loadPersisted()
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
 })

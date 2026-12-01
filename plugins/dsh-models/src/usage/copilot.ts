@@ -1,8 +1,6 @@
-import type { Context } from '@deepseek-ai/cordis'
-import { credentialKey } from '@deepseek-ai/dsh-credentials'
+import type { AccountEnvelope } from '../accounts/credential-store'
 import { UsageError } from './types'
 
-export const COPILOT_CREDENTIAL_KEY = credentialKey('llm-pi-ai', 'github-copilot')
 const USAGE_URL = 'https://api.github.com/copilot_internal/user'
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -90,24 +88,27 @@ async function readBounded(response: Response): Promise<unknown> {
   }
 }
 
-/** 使用 llm-pi-ai 的 GitHub OAuth token；Copilot 模型请求使用的 access token 不适用于此接口。 */
+/**
+ * 从账号凭据记录取 GitHub OAuth token：额度接口用的是登录 GitHub 的 token，
+ * Copilot 模型请求用的 access token 不适用于此接口。
+ */
+export function copilotCredentialOf(envelope: AccountEnvelope | undefined): { refresh: string } {
+  const credential =
+    envelope?.kind === 'oauth' ? (envelope.credential as Record<string, unknown> | null) : null
+  if (credential?.type !== 'oauth') throw new Error('Copilot 凭据不是 OAuth grant')
+  if (credential.enterpriseUrl)
+    throw new UsageError('unsupported_account', 'Copilot Enterprise 账号暂不支持此 GitHub.com 额度接口')
+  const token = credential.refresh
+  if (typeof token !== 'string' || !token || /[\r\n]/.test(token))
+    throw new Error('Copilot GitHub OAuth 令牌无效')
+  return { refresh: token }
+}
+
 export async function readCopilotQuota(
-  ctx: Context,
+  githubToken: string,
   options: { fetch?: typeof fetch } = {},
 ): Promise<CopilotQuota> {
-  const credentials = ctx.get('credentials')
-  if (!credentials) throw new Error('未挂载 credentials 服务')
-  const grant = await credentials.modifyRecord(COPILOT_CREDENTIAL_KEY, async () => undefined)
-  if (!grant) throw new UsageError('not_signed_in', 'Copilot 尚未通过 llm-pi-ai 登录 GitHub')
-  if (grant.kind !== 'grant' || !object(grant.payload) || grant.payload.type !== 'oauth') {
-    throw new Error('Copilot 凭据不是 OAuth grant')
-  }
-  if (grant.payload.enterpriseUrl)
-    throw new UsageError('unsupported_account', 'Copilot Enterprise 账号暂不支持此 GitHub.com 额度接口')
-  const token = grant.payload.refresh
-  if (typeof token !== 'string' || !token || /[\r\n]/.test(token)) {
-    throw new Error('Copilot GitHub OAuth 令牌无效')
-  }
+  const token = githubToken
   let response: Response
   try {
     response = await (options.fetch ?? fetch)(USAGE_URL, {

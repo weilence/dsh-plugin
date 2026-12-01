@@ -1,0 +1,12 @@
+/* 官方 Modal 没有内联的「输入 + 按钮组」行：问题行里输入 / 选择自适应占满，提交与拒绝贴右。 */
+.promptRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.promptControl {
+  flex: 1 1 auto;
+  min-width: 0;
+}

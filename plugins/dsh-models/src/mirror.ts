@@ -35,6 +35,8 @@ export interface CatalogMirrorOptions {
   requestTimeoutMs?: number
   maxBytes?: number
   url?: string
+  /** 快照内容变化后（装载持久化快照、远端更新）的回调；清单层据此重载账号清单。 */
+  onChange?: () => void
   onInfo?: (message: string) => void
   onWarn?: (message: string) => void
 }
@@ -74,6 +76,7 @@ export class CatalogMirror {
   private readonly requestTimeoutMs: number
   private readonly maxBytes: number
   private readonly url: string
+  private readonly onChange: () => void
   private readonly onInfo: (message: string) => void
   private readonly onWarn: (message: string) => void
   private state: CatalogSnapshot = {
@@ -99,6 +102,7 @@ export class CatalogMirror {
     this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
     this.maxBytes = options.maxBytes ?? MAX_CATALOG_BYTES
     this.url = options.url ?? MODELS_DEV_URL
+    this.onChange = options.onChange ?? (() => {})
     this.onInfo = options.onInfo ?? (() => {})
     this.onWarn = options.onWarn ?? (() => {})
   }
@@ -135,6 +139,7 @@ export class CatalogMirror {
         lastError: null,
       }
       this.onInfo(`已装载持久化 models.dev 快照（${body.byteLength} bytes）`)
+      this.onChange()
       return true
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code
@@ -204,6 +209,7 @@ export class CatalogMirror {
     })
     this.state = { body, etag, checkedAt, updatedAt, lastError: null }
     this.onInfo(`models.dev 目录已更新（${body.byteLength} bytes，ETag ${etag}）`)
+    this.onChange()
     return 'updated'
   }
 

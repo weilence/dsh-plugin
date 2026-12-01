@@ -1,0 +1,731 @@
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
+import type { Api, CredentialStore, Model, ModelAuth, Models, Provider } from '@earendil-works/pi-ai'
+import type { Context } from '@deepseek-ai/cordis'
+import type { AuthorizationSession } from '@deepseek-ai/dsh-authorization'
+import { credentialKeyId, credentialKeyScope } from '@deepseek-ai/dsh-credentials'
+import { LlmError, resolveImageAttachmentAccess, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import type {
+  AdapterRegistrationHandle,
+  GenerateOptions,
+  LlmModelInfo,
+  LlmResolvedModelInfo,
+  PreparedAdapterCall,
+  StreamChunk,
+} from '@deepseek-ai/dsh-llm'
+import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import type { PiAiAdapterOptions, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
+import { errMsg } from '@dsh-plugins/shared'
+import { HttpError } from '@dsh-plugins/shared/http'
+import type { ModelsDevCatalog } from '../catalog/types'
+import type { ProjectAccessToken, ZhipuFamily } from '../zhipu/project-token'
+import { issueProjectToken, PAT_REFRESH_LEAD_MS } from '../zhipu/project-token'
+import type { ZcodeGrant, ZcodeLoginProvider } from '../zhipu/zcode-login'
+import { zcodeLogin } from '../zhipu/zcode-login'
+import { accountCredentialStore, closedAuthContext, envelopeOf, recordKeyFor } from './credential-store'
+import type { AccountEnvelope } from './credential-store'
+import { notifyPiAiEvent, restatePiAiPrompt } from './flows'
+import { isAccountLabel, labelOf, nextRouteKey, RECORD_SCOPE, routeDisplayName, routeKeyFor } from './keys'
+import {
+  buildAccountModels,
+  fetchLiveModelIds,
+  hasLiveFilter,
+  modelsDevModels,
+  modelsDevProviderId,
+} from './listing'
+import type { PiAiProvidersModule } from './pi-ai'
+import { AuthAttemptRelay } from './relay'
+import type {
+  AccountKind,
+  AccountModelWire,
+  AccountProviderWire,
+  AccountWire,
+  AccountsDirectoryWire,
+  AuthSequencedEvent,
+  ListingDegradedCode,
+} from './wire'
+
+export interface AccountProvider {
+  id: string
+  kind: AccountKind
+  loginLabel: string
+  /** pi-ai 的内置 Provider：端点、协议与静态目录都取自它。 */
+  family: Provider
+  /** zcode 来源的登录 Provider 与业务接口族。 */
+  zcode?: { loginProvider: ZcodeLoginProvider; family: ZhipuFamily }
+}
+
+// 智谱两个 Provider 在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权。
+const ZCODE_PROVIDERS: Record<string, { loginProvider: ZcodeLoginProvider; family: ZhipuFamily }> = {
+  'zai-coding-cn': { loginProvider: 'bigmodel', family: 'bigmodel' },
+  zai: { loginProvider: 'zai', family: 'zai' },
+}
+
+export function accountProvidersOf(builtin: readonly Provider[]): AccountProvider[] {
+  return builtin.flatMap((family): AccountProvider[] => {
+    const zcode = ZCODE_PROVIDERS[family.id]
+    if (zcode !== undefined) return [{ id: family.id, kind: 'zcode', loginLabel: family.name, family, zcode }]
+    const oauth = family.auth.oauth
+    return oauth === undefined
+      ? []
+      : [{ id: family.id, kind: 'oauth', loginLabel: oauth.loginLabel ?? oauth.name, family }]
+  })
+}
+
+// 与官方 dsh-llm-pi-ai 的 route 缺省值一致；config.ts 的 DEFAULT_* 没有导出。
+const STREAM_IDLE_TIMEOUT_MS = 300_000
+const MAX_REQUEST_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_REQUEST_IMAGES = 50
+const IMAGE_OFFLOAD_COUNT_QUANTUM = 10
+const REQUEST_IMAGE_PIXEL_BUDGET = 2048 * 2048
+const REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
+const LISTING_MAX_AGE_MS = 600_000
+
+interface ListingState {
+  loadedAt: number
+  models: readonly Model<Api>[]
+  /** 暂用 pi-ai 内置目录时的原因；正常加载没有。 */
+  degraded?: { code: ListingDegradedCode; detail: string | undefined }
+}
+
+function modelWireOf(model: Model<Api>): AccountModelWire {
+  return {
+    id: model.id,
+    name: model.name,
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
+    input: [...model.input],
+    levels: model.reasoning ? getSupportedThinkingLevels(model) : [],
+  }
+}
+
+interface AccountEntry {
+  key: string
+  provider: AccountProvider
+  envelope: AccountEnvelope
+  listing?: ListingState
+}
+
+type RuntimeContext = Pick<
+  Context,
+  'credentials' | 'authorization' | 'llm' | 'on' | 'emit' | 'logger' | 'get'
+>
+
+export interface RuntimeOptions {
+  ctx: RuntimeContext
+  piAi: Pick<PiAiProvidersModule, 'builtinModels'>
+  providers: AccountProvider[]
+  /** models.dev 目录；镜像未就绪返回 null。 */
+  modelsDev: () => ModelsDevCatalog | null
+  /** 镜像最近一次失败的原因，目录不可用时随清单下发。 */
+  modelsDevError?: () => string | undefined
+  fetch?: typeof fetch
+}
+
+interface PatEntry {
+  accessToken: string
+  pat?: ProjectAccessToken
+}
+
+function zcodeGrantOf(envelope: AccountEnvelope | undefined): ZcodeGrant | undefined {
+  if (envelope?.kind !== 'zcode') return undefined
+  const grant = envelope.credential as Partial<ZcodeGrant> | null
+  if (
+    grant === null ||
+    typeof grant !== 'object' ||
+    typeof grant.accessToken !== 'string' ||
+    !grant.accessToken
+  ) {
+    return undefined
+  }
+  return {
+    accessToken: grant.accessToken,
+    refreshToken: grant.refreshToken,
+    profile: grant.profile ?? { name: '' },
+  }
+}
+
+async function* rejectOnAuthFailure(
+  stream: AsyncIterable<StreamChunk>,
+  provider: string,
+  onRejected: (provider: string) => void,
+): AsyncIterable<StreamChunk> {
+  for await (const chunk of stream) {
+    const reason = chunk.type === 'finish' ? chunk.reason : undefined
+    if (reason?.kind === 'error' && reason.failure.code === 'AUTH') onRejected(provider)
+    yield chunk
+  }
+}
+
+/** 官方 PiAiAdapter 之上只加两件事：请求前确保清单已加载；鉴权失败时作废缓存的 PAT。 */
+class AccountAdapter extends PiAiAdapter {
+  constructor(
+    options: PiAiAdapterOptions,
+    private readonly hooks: {
+      beforeRequest(provider: string): Promise<void>
+      onAuthRejected(provider: string): void
+    },
+  ) {
+    super(options)
+  }
+
+  override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    await this.hooks.beforeRequest(provider)
+    return super.listModels(provider)
+  }
+
+  override async resolveModel(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<LlmResolvedModelInfo> {
+    await this.hooks.beforeRequest(provider)
+    return super.resolveModel(provider, model, signal)
+  }
+
+  override async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<PreparedAdapterCall> {
+    await this.hooks.beforeRequest(provider)
+    const call = await super.prepareCall(provider, model, signal)
+    return {
+      model: call.model,
+      stream: (options) => rejectOnAuthFailure(call.stream(options), provider, this.hooks.onAuthRejected),
+    }
+  }
+
+  override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    return rejectOnAuthFailure(super.stream(options), options.provider, this.hooks.onAuthRejected)
+  }
+}
+
+export class AccountRuntime {
+  private readonly ctx: RuntimeContext
+  private readonly piAi: Pick<PiAiProvidersModule, 'builtinModels'>
+  private readonly modelsDev: () => ModelsDevCatalog | null
+  private readonly modelsDevError: () => string | undefined
+  private readonly fetcher: typeof fetch
+  private readonly store: CredentialStore
+  private readonly adapter: AccountAdapter
+  private providers: readonly AccountProvider[]
+  private accounts = new Map<string, AccountEntry>()
+  /** 已注册到 ctx.llm 的路由键；冲突未注册的账号留在 accounts 里但不进 profiles。 */
+  private readonly held = new Set<string>()
+  private readonly conflicts = new Map<string, string>()
+  private readonly flows = new Map<string, () => void>()
+  /** 登录开始前登记的目标：记录尚不存在时凭据存储的 modify 需要知道往哪个 Provider 写。 */
+  private readonly targets = new Map<string, AccountProvider>()
+  private readonly listingLoads = new Map<string, Promise<void>>()
+  private readonly pats = new Map<string, PatEntry>()
+  private profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile> = new Map()
+  private registration?: AdapterRegistrationHandle
+  private attempt?: { key: string; relay: AuthAttemptRelay }
+  private authCollection: Models | undefined
+  private syncTail: Promise<void> = Promise.resolve()
+  private syncQueued = false
+
+  constructor(options: RuntimeOptions) {
+    this.ctx = options.ctx
+    this.piAi = options.piAi
+    this.providers = options.providers
+    this.modelsDev = options.modelsDev
+    this.modelsDevError = options.modelsDevError ?? (() => undefined)
+    this.fetcher = options.fetch ?? fetch
+    this.store = accountCredentialStore(options.ctx, (key) => {
+      const provider = this.targets.get(key) ?? this.accounts.get(key)?.provider
+      return provider === undefined ? undefined : { kind: provider.kind, id: provider.id }
+    })
+    this.adapter = new AccountAdapter(
+      {
+        profiles: () => this.profiles,
+        resolveApiKey: async (provider) => {
+          const entry = this.accounts.get(provider)
+          return entry?.provider.kind === 'zcode' ? this.projectToken(entry) : undefined
+        },
+        auth: { credentials: this.store, authContext: closedAuthContext },
+        resolveAttachments: () => this.ctx.get('attachments'),
+        resolveImageAccess: (attachments, ref) =>
+          resolveImageAttachmentAccess(
+            attachments,
+            (hostPath) => this.ctx.get('fs')?.processPathFromHostPath(hostPath),
+            ref,
+          ),
+        onReplayDegrade: ({ provider, model, reason }) => {
+          this.ctx.logger.warn(
+            `dsh-models: unusable replay state on assistant history for route "${provider}/${model}";` +
+              ` sending that message as provider-neutral content (${reason})`,
+          )
+        },
+        onThinkingOmitted: ({ provider, model, count }) => {
+          this.ctx.logger.debug(
+            `dsh-models: omitted stale thinking from ${count} assistant message(s) for route "${provider}/${model}"`,
+          )
+        },
+      },
+      {
+        beforeRequest: (provider) => this.ensureListing(provider),
+        // PAT 仍在有效期内却被拒绝（Key 已删或被停用）时作废缓存，下一次请求重新签发。
+        onAuthRejected: (provider) => {
+          this.pats.delete(provider)
+        },
+      },
+    )
+  }
+
+  directory(): AccountsDirectoryWire {
+    const providers: AccountProviderWire[] = this.providers.map((provider) => ({
+      id: provider.id,
+      kind: provider.kind,
+      loginLabel: provider.loginLabel,
+    }))
+    const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => ({
+      key: entry.key,
+      provider: entry.provider.id,
+      label: labelOf(entry.key, entry.provider.id),
+      error: this.conflicts.get(entry.key),
+      models: entry.listing?.models.map(modelWireOf),
+      degraded: entry.listing?.degraded,
+      profile: zcodeGrantOf(entry.envelope)?.profile,
+    }))
+    const attempt = this.attemptKey()
+    const account = attempt === undefined ? undefined : this.accounts.get(attempt)
+    return {
+      runtime: { ok: true },
+      providers,
+      accounts,
+      attempt:
+        attempt === undefined
+          ? null
+          : { key: attempt, provider: account?.provider.id ?? this.targets.get(attempt)?.id ?? '' },
+    }
+  }
+
+  /** 从凭据记录重建账号集合；多次并发调用合并为「当前这次 + 至多一次补拉」。 */
+  sync(): Promise<void> {
+    this.syncQueued = true
+    const run = async () => {
+      while (this.syncQueued) {
+        this.syncQueued = false
+        try {
+          await this.applyRecords()
+        } catch (error) {
+          this.ctx.logger.warn(`dsh-models: reading account records failed: ${errMsg(error)}`)
+        }
+      }
+    }
+    this.syncTail = this.syncTail.then(run, run)
+    return this.syncTail
+  }
+
+  /** 其他适配器的路由集变化后，冲突的账号可能腾出了路由键。 */
+  retryConflicts(): void {
+    if (this.conflicts.size > 0) this.commitRoutes()
+  }
+
+  private async applyRecords() {
+    const next = new Map<string, AccountEntry>()
+    for (const record of await this.ctx.credentials.listRecords()) {
+      if (credentialKeyScope(record.key) !== RECORD_SCOPE) continue
+      const envelope = envelopeOf(await this.ctx.credentials.readRecord(record.key))
+      const provider =
+        envelope === undefined ? undefined : this.providers.find((item) => item.id === envelope.provider)
+      if (envelope === undefined || provider === undefined) continue
+      const key = credentialKeyId(record.key)
+      const previous = this.accounts.get(key)
+      next.set(key, {
+        key,
+        provider,
+        envelope,
+        ...(previous?.listing === undefined ? {} : { listing: previous.listing }),
+      })
+      this.ensureFlow(key, provider)
+      this.targets.delete(key)
+    }
+    this.accounts = next
+    this.authCollection = undefined
+    for (const key of this.pats.keys()) if (!next.has(key)) this.pats.delete(key)
+    for (const key of this.conflicts.keys()) if (!next.has(key)) this.conflicts.delete(key)
+    this.commitRoutes()
+  }
+
+  private commitRoutes() {
+    let changed = false
+    for (const key of this.accounts.keys()) {
+      if (this.held.has(key)) continue
+      // 先把候选并入 profiles 再注册：注册表在注册那一刻读取路由的显示名。
+      this.commitProfiles([...this.held, key])
+      try {
+        if (this.registration === undefined)
+          this.registration = this.ctx.llm.registerAdapter([key], this.adapter)
+        else this.registration.replace([...this.held, key])
+        this.held.add(key)
+        this.conflicts.delete(key)
+        void this.loadListing(key)
+        changed = true
+      } catch (error) {
+        const reason =
+          error instanceof LlmError && error.code === 'DUPLICATE_ADAPTER'
+            ? '路由键已被其他适配器占用（如同名的手填 Provider），请先删除或改名'
+            : errMsg(error)
+        if (this.conflicts.get(key) !== reason) this.conflicts.set(key, reason)
+        changed = true
+      }
+    }
+    const retired = [...this.held].filter((key) => !this.accounts.has(key))
+    if (retired.length > 0) {
+      for (const key of retired) this.held.delete(key)
+      this.registration?.replace([...this.held])
+      changed = true
+    }
+    // profiles 是适配器快照的身份：没变化就不重建，免得每次令牌刷新都换一轮集合。
+    if (changed) this.commitProfiles([...this.held])
+  }
+
+  private commitProfiles(keys: readonly string[]) {
+    this.profiles = new Map(
+      keys.flatMap((key) => {
+        const entry = this.accounts.get(key)
+        return entry === undefined ? [] : [[key, this.profileOf(entry)] as const]
+      }),
+    )
+  }
+
+  private profileOf(entry: AccountEntry): ResolvedPiAiProviderProfile {
+    const { key, provider } = entry
+    const displayName = routeDisplayName(provider.family.name, labelOf(key, provider.id))
+    // 集合按 provider 字段匹配模型，路由键替换掉内置目录的 Provider id。
+    const models = (entry.listing?.models ?? provider.family.getModels()).map((model) => ({
+      ...model,
+      provider: key,
+    }))
+    return {
+      provider: key,
+      displayName,
+      streamIdleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+      maxRequestImageBytes: MAX_REQUEST_IMAGE_BYTES,
+      maxRequestImages: MAX_REQUEST_IMAGES,
+      imageOffloadCountQuantum: IMAGE_OFFLOAD_COUNT_QUANTUM,
+      requestImagePixelBudget: REQUEST_IMAGE_PIXEL_BUDGET,
+      requestImageMaxBytes: REQUEST_IMAGE_MAX_BYTES,
+      retryPolicy: resolveRetryPolicy(undefined, `dsh-models: provider "${key}" retryPolicy`),
+      modelErrors: new Map(),
+      configuredMaxTokens: new Map(),
+      piProvider: { ...provider.family, id: key, name: displayName, getModels: () => models },
+    }
+  }
+
+  private ensureListing(key: string): Promise<void> {
+    const entry = this.accounts.get(key)
+    if (entry?.listing === undefined) return this.loadListing(key)
+    if (Date.now() - entry.listing.loadedAt > LISTING_MAX_AGE_MS) void this.loadListing(key)
+    return Promise.resolve()
+  }
+
+  /** models.dev 快照变化后重建已注册账号的清单；等在途的加载结束再重跑，免得并入旧快照的结果。 */
+  reloadListings(): Promise<void> {
+    return Promise.all(
+      [...this.held].map(async (key) => {
+        await this.listingLoads.get(key)
+        await this.loadListing(key)
+      }),
+    ).then(() => undefined)
+  }
+
+  refreshListing(key: string): Promise<void> {
+    if (!this.accounts.has(key)) return Promise.reject(new HttpError(404, `账号「${key}」不存在`))
+    return this.loadListing(key)
+  }
+
+  private loadListing(key: string): Promise<void> {
+    const inflight = this.listingLoads.get(key)
+    if (inflight !== undefined) return inflight
+    const entry = this.accounts.get(key)
+    if (entry === undefined) return Promise.resolve()
+    const task = this.buildListing(entry)
+      .then((listing) => {
+        // 加载期间 sync 会重建条目：结果落到完成时的当前条目，账号已退出则丢弃。
+        const current = this.accounts.get(key)
+        if (current === undefined) return
+        current.listing = listing
+        this.commitProfiles([...this.held])
+        this.ctx.emit('llm/models-updated', key)
+      })
+      .catch((error: unknown) => {
+        this.ctx.logger.warn(`dsh-models: loading model listing for "${key}" failed: ${errMsg(error)}`)
+      })
+      .finally(() => {
+        this.listingLoads.delete(key)
+      })
+    this.listingLoads.set(key, task)
+    return task
+  }
+
+  private async buildListing(entry: AccountEntry): Promise<ListingState> {
+    const { key, provider } = entry
+    const base = provider.family.getModels()
+    const loadedAt = Date.now()
+    const listed = modelsDevModels(this.modelsDev(), provider.id)
+    if (listed === undefined || listed.length === 0) {
+      // models.dev 未收录的 Provider 只有内置目录；其余是目录不可用，暂用内置目录并带出原因。
+      if (listed === undefined && modelsDevProviderId(provider.id) === undefined)
+        return { loadedAt, models: base }
+      return {
+        loadedAt,
+        models: base,
+        degraded: {
+          code: listed === undefined ? 'catalog_unavailable' : 'catalog_empty',
+          detail: this.modelsDevError(),
+        },
+      }
+    }
+    const liveIds = await this.liveModelIds(entry)
+    let result = buildAccountModels(base, listed, liveIds)
+    // 过滤后为空说明接口结果对不上（形状变化或鉴权问题），按失败处理：不过滤。
+    if (result.models.length === 0 && liveIds !== undefined)
+      result = buildAccountModels(base, listed, undefined)
+    if (result.skipped.length > 0) {
+      this.ctx.logger.warn(
+        `dsh-models: models on "${key}" without a protocol template are skipped: ${result.skipped.join(', ')}`,
+      )
+    }
+    if (result.models.length === 0) {
+      return { loadedAt, models: base, degraded: { code: 'catalog_empty', detail: undefined } }
+    }
+    return { loadedAt, models: result.models }
+  }
+
+  /** 有模型列表接口的 Provider 用账号凭据取可用模型 id；失败只是过滤不了，不阻塞清单。 */
+  private async liveModelIds(entry: AccountEntry): Promise<ReadonlySet<string> | undefined> {
+    const { family } = entry.provider
+    if (!hasLiveFilter(entry.provider.id)) return undefined
+    try {
+      return await fetchLiveModelIds(family.baseUrl ?? '', await this.authOf(entry), {
+        headers: family.getModels()[0]?.headers,
+        fetch: this.fetcher,
+      })
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-models: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`)
+      return undefined
+    }
+  }
+
+  /** 账号的请求鉴权：oauth 账号经 pi-ai 解析（过期令牌在存储锁内刷新），zcode 账号是 PAT。 */
+  private async authOf(entry: AccountEntry): Promise<ModelAuth> {
+    if (entry.provider.kind === 'zcode') return { apiKey: await this.projectToken(entry) }
+    this.authCollection ??= this.oauthCollection()
+    const result = await this.authCollection.getAuth(entry.key)
+    if (result === undefined) {
+      throw new LlmError(`dsh-models: account "${entry.key}" has no usable credential`, 'MISSING_CREDENTIAL')
+    }
+    return result.auth
+  }
+
+  private oauthCollection(): Models {
+    const collection = this.piAi.builtinModels({ credentials: this.store, authContext: closedAuthContext })
+    collection.clearProviders()
+    for (const entry of this.accounts.values()) {
+      if (entry.provider.kind !== 'oauth') continue
+      const { piProvider } = this.profileOf(entry)
+      if (piProvider !== undefined) collection.setProvider(piProvider)
+    }
+    return collection
+  }
+
+  private async projectToken(entry: AccountEntry): Promise<string> {
+    const grant = zcodeGrantOf(entry.envelope)
+    const zcode = entry.provider.zcode
+    if (grant === undefined || zcode === undefined) {
+      throw new LlmError(`dsh-models: account "${entry.key}" is not signed in`, 'MISSING_CREDENTIAL')
+    }
+    const cached = this.pats.get(entry.key)
+    if (
+      cached?.accessToken === grant.accessToken &&
+      cached.pat !== undefined &&
+      Date.now() < cached.pat.expiresAt - PAT_REFRESH_LEAD_MS
+    ) {
+      return cached.pat.token
+    }
+    try {
+      const pat = await issueProjectToken({
+        family: zcode.family,
+        loginToken: grant.accessToken,
+        ...(cached?.accessToken === grant.accessToken ? { location: cached.pat } : {}),
+        fetch: this.fetcher,
+      })
+      this.pats.set(entry.key, { accessToken: grant.accessToken, pat })
+      return pat.token
+    } catch (error) {
+      throw new LlmError(errMsg(error), 'MISSING_CREDENTIAL', { cause: error })
+    }
+  }
+
+  private providerOf(providerId: string): AccountProvider {
+    const provider = this.providers.find((item) => item.id === providerId)
+    if (provider === undefined) throw new HttpError(404, `Provider「${providerId}」不支持账号登录`)
+    return provider
+  }
+
+  /** 为新账号选定路由键并立即开始登录；登录成功后记录出现，下一次 sync 即成为账号。 */
+  startAccount(providerId: string, label?: string): string {
+    const provider = this.providerOf(providerId)
+    if (label !== undefined && !isAccountLabel(label)) {
+      throw new HttpError(400, '账号标识只能使用小写字母、数字与连字符')
+    }
+    const routes = this.ctx.llm.listProviders().map((row) => row.id)
+    const key =
+      label === undefined
+        ? nextRouteKey(providerId, new Set([...this.accounts.keys(), ...routes]))
+        : routeKeyFor(providerId, label)
+    if (this.accounts.has(key)) throw new HttpError(409, `账号标识「${label}」已被使用`)
+    if (routes.includes(key)) throw new HttpError(409, `路由键「${key}」已被其他适配器占用`)
+    this.targets.set(key, provider)
+    this.ensureFlow(key, provider)
+    try {
+      this.begin(key)
+    } catch (error) {
+      this.releaseTarget(key)
+      throw error
+    }
+    return key
+  }
+
+  signIn(key: string): void {
+    const entry = this.accounts.get(key)
+    if (entry === undefined) throw new HttpError(404, `账号「${key}」不存在`)
+    this.ensureFlow(key, entry.provider)
+    this.begin(key)
+  }
+
+  private ensureFlow(key: string, provider: AccountProvider) {
+    if (this.flows.has(key)) return
+    this.flows.set(
+      key,
+      this.ctx.authorization.registerFlow({
+        key: recordKeyFor(key),
+        label: provider.family.name,
+        methods: [{ id: provider.kind, label: provider.loginLabel }],
+        run: (session) => this.runLogin(key, provider, session),
+      }),
+    )
+  }
+
+  private async runLogin(
+    key: string,
+    provider: AccountProvider,
+    session: AuthorizationSession,
+  ): Promise<void> {
+    if (provider.kind === 'zcode' && provider.zcode !== undefined) {
+      const grant = await zcodeLogin({
+        provider: provider.zcode.loginProvider,
+        signal: session.signal,
+        notify: (notice) => session.notify(notice),
+        fetch: this.fetcher,
+      })
+      const payload: AccountEnvelope = { v: 1, kind: 'zcode', provider: provider.id, credential: grant }
+      await session.commit({ kind: 'grant', payload })
+      return
+    }
+    // 只装被登录 Provider 的独立集合：登录不服务请求，凭据经共享存储落盘。
+    const collection = this.piAi.builtinModels({ credentials: this.store, authContext: closedAuthContext })
+    collection.clearProviders()
+    collection.setProvider({ ...provider.family, id: key })
+    await collection.login(key, 'oauth', {
+      signal: session.signal,
+      notify: (event) => notifyPiAiEvent(event, session),
+      prompt: (prompt) => session.prompt(restatePiAiPrompt(prompt)),
+    })
+  }
+
+  // begin 的尝试直到结束才确定结果（用户需在浏览器完成授权），先返回再由事件流接管；
+  // 预检已覆盖「已有登录进行中」，异步失败以 outcome 事件抵达面板。
+  private begin(key: string) {
+    if (this.attempt?.relay.running) throw new HttpError(409, '已有登录进行中；请先完成或取消')
+    if (this.ctx.authorization.describe(recordKeyFor(key))?.inFlight) {
+      throw new HttpError(409, '该账号的登录已在其他入口进行中')
+    }
+    const relay = new AuthAttemptRelay()
+    this.attempt = { key, relay }
+    void this.ctx.authorization
+      .begin({ key: recordKeyFor(key), interaction: relay })
+      .then(
+        (outcome) => relay.settle(outcome.status),
+        (error: unknown) => relay.settle('failed', errMsg(error)),
+      )
+      .then(() => this.releaseTarget(key))
+  }
+
+  /** 没留下记录的尝试（取消 / 失败）释放它预订的路由键与登录流程；记录出现后 sync 会重新登记。 */
+  private releaseTarget(key: string) {
+    if (this.accounts.has(key)) return
+    this.targets.delete(key)
+    this.flows.get(key)?.()
+    this.flows.delete(key)
+  }
+
+  attemptKey(): string | undefined {
+    return this.attempt?.relay.running ? this.attempt.key : undefined
+  }
+
+  eventsAfter(after: number): { events: readonly AuthSequencedEvent[]; running: boolean } {
+    return this.attempt?.relay.eventsAfter(after) ?? { events: [], running: false }
+  }
+
+  /** 应答挂起的登录问题；没有挂起的问题时返回 false（调用方给显式 409）。 */
+  answer(answer: { value: string } | { declined: true }): boolean {
+    const relay = this.attempt?.relay
+    if (relay === undefined) return false
+    return 'declined' in answer ? relay.decline() : relay.answer(answer.value)
+  }
+
+  cancel() {
+    const key = this.attemptKey()
+    if (key !== undefined) this.ctx.authorization.cancel(recordKeyFor(key))
+  }
+
+  async signOut(key: string): Promise<void> {
+    if (this.attemptKey() === key || this.ctx.authorization.describe(recordKeyFor(key))?.inFlight) {
+      throw new HttpError(409, '该账号的登录正在进行中；请先完成或取消')
+    }
+    if (!this.accounts.has(key)) throw new HttpError(404, `账号「${key}」不存在`)
+    await this.ctx.credentials.deleteRecord(recordKeyFor(key))
+    // 记录事件也会触发 sync；这里同步等待，调用方返回时路由已释放。
+    await this.sync()
+  }
+
+  /** 用量等旁路读取账号凭据；只留在 host half，绝不下发 client。 */
+  envelopeOf(key: string): AccountEnvelope | undefined {
+    return this.accounts.get(key)?.envelope
+  }
+
+  oauthCredential(key: string): Promise<ModelAuth> {
+    const entry = this.accounts.get(key)
+    if (entry === undefined || entry.provider.kind !== 'oauth') {
+      return Promise.reject(
+        new LlmError(`dsh-models: account "${key}" is not an OAuth account`, 'MISSING_CREDENTIAL'),
+      )
+    }
+    return this.authOf(entry)
+  }
+
+  /** 智谱账号的 PAT 与登录态，供用量接口使用。 */
+  async zhipuCredential(key: string): Promise<{ family: ZhipuFamily; pat: string; loginToken: string }> {
+    const entry = this.accounts.get(key)
+    const grant = zcodeGrantOf(entry?.envelope)
+    if (entry === undefined || entry.provider.zcode === undefined || grant === undefined) {
+      throw new LlmError(`dsh-models: account "${key}" is not a Zhipu account`, 'MISSING_CREDENTIAL')
+    }
+    return {
+      family: entry.provider.zcode.family,
+      pat: await this.projectToken(entry),
+      loginToken: grant.accessToken,
+    }
+  }
+
+  dispose() {
+    this.cancel()
+    for (const dispose of this.flows.values()) dispose()
+    this.flows.clear()
+    this.registration?.()
+  }
+}

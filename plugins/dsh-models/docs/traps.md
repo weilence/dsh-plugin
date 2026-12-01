@@ -4,27 +4,44 @@
 
 ## 实证事实（行为的背后成因）
 
-- 官方 `llm-pi-ai` 把全部内置 provider 声明进可配置目录，但真正注册的 route 只有配置里存在的——所以面板行列表 = 已配置 route，未配置的内置 provider 只进「新建 Provider」下拉。
-- 官方 `discoverModels` 对带 `provider` 且安装目录有模型的 route **直接以注册表回答、不访问 endpoint**，且安装目录随 pi-ai 包发布、滞后于 models.dev——所以目录 route 的「获取模型」改从 models.dev 拉整份清单，而不是问 Endpoint。
-- 混协议目录 provider 的目录外模型无法写入，成因在官方配置面：没有模型级 `api`，route 级 `api` 会覆盖全部目录模型，目录共用协议又不存在；pi-ai 运行层本就按 `model.api` 逐模型分发，缺口只在声明面。
-- 官方 GUI 没有任何触发 `ctx.authorization` 登录流的入口——订阅登录全靠本插件的接口驱动。
-- 宿主为每个 pi-ai provider 都注册登录，但 api-key 型的「登录」只是交互式问密钥（面板的 API Key 字段已是其等价物）——订阅型的判定是 **flow 带 `oauth` 方法**，不是「有 flow」。
-- models.dev 改名只会让匹配静默降级到 ②③ 层，不报错。
+- 官方 `ctx.llm.registerAdapter` 允许任意非空路由键，第三方插件注册的路由与官方 `llm-pi-ai` 的手填 Provider 同列于 `listProviders()`；路由集全有或全无（`DUPLICATE_ADAPTER`），`replace` 与首次注册一样发 `llm/adapters-updated`，且注册那一刻就调用 `adapter.providerInfo()` 读显示名——所以 profiles 必须先于注册并入。
+- 官方 `PiAiAdapter` 每次操作都重新读 `profiles()`，按对象身份判断配置是否变化：重建一份内容相同的 profiles 也会换一轮集合；不变化就不重建，否则每次令牌刷新都会重发 `llm/adapters-updated`。
+- 官方 `PiAiAdapter.stream` 走 pi-ai 的 `Models.streamSimple`，发请求前先经 `resolveProviderAuth` 解析鉴权；`resolveApiKey` 只在官方适配器自己的 `listModels` / `streamWithSnapshot` 里被调用——智谱账号的 PAT 必须同时作为 pi-ai 的 `apiKey` 选项传入，否则 pi-ai 读不到凭据就报 `Provider is not configured`。
+- 官方 authorization seam 靠监听 `credentials/record-updated` 确认 flow 的提交（flow 必须在尝试内经 `session.commit` 写记录），没提交就以 `NOT_COMMITTED` 拒绝；通知对象原样透传给 interaction，所以 wire 上的 `hint` 能穿过 seam。
+- 官方 seam 把「prompt 以 `AuthorizationDeclinedError` 拒绝」结算成 `cancelled`，其他拒绝一律 `failed`；signal 撤回时 `begin` 立即返回 `cancelled`，flow 在后台继续跑完（其后的提交不再被承认）。
+- pi-ai 的 `Models.login` 自己写凭据：`credentials.modify(providerId, () => credential)`——Provider 对象的 `id` 就是凭据键，多账号靠克隆 Provider 对象换 id 实现；集合按模型的 `provider` 字段匹配，所以路由键要替换掉内置目录的 Provider id。
+- pi-ai 的 `resolveProviderAuth` 对已存凭据「谁先到谁拥有 Provider」：有存储凭据就不再回退环境变量；没有存储凭据时走 `authContext.env`——账号路由必须用关闭的 auth context，否则环境变量里的同名 Key 会让已退出的账号继续可用。
+- 凭据记录键 `<scope>/<id>` 两段都必须匹配 `^[a-z][a-z0-9-]*$`（`credentialKey` 抛错），这决定了路由键与账号标识的字符集。
+- `import.meta.resolve` 的双参形式在没有 `--experimental-import-meta-resolve` 时被忽略；pi-ai 的 exports 只有 `import` 条件，`createRequire().resolve` 解析不到——定位宿主那份 pi-ai 只能走 `findPackageJSON` + 读 exports 映射。宿主用标准 Node 解析加载插件，发布安装里两份 pi-ai（宿主的与插件自带的）并存是常态。
+- ZCode 的登录是轮询式：`POST /api/v1/oauth/cli/init` 带随机 poll_token 换 `flow_id` / 授权地址 / 服务端时钟，随后 `GET /api/v1/oauth/cli/poll/<flow_id>` 用同一个 poll_token 轮询到 `ready`；flow 寿命 300 秒，过期以服务端 `code 3004` 为准；响应体携带凭据，错误消息不能带正文。
+- 智谱业务接口：`getCustomerInfo` 要裸 `Authorization: <token>`（带 `Bearer` 会被判登录失效），`api_keys` 列表在 bigmodel 域用裸令牌、在 zai 域用 `Bearer`，`access_tokens` 一律 `Bearer`；成功码有 `200` / `0` / `'200'` / `'0'` 四种写法；三步的载荷都在 envelope 的 `data` 里。
+- 智谱两个 coding 端点都存在 OpenAI 兼容的 `GET /models`（未鉴权探测返回 401 而非 404），响应形状以真实账号验收为准。
+- models.dev 不是 pi-ai 内置目录的超集，两者各有独有模型：按快照比对，Copilot 一侧 models.dev 多 9 个（mai-code-2、gpt-6.2-* 等）少 12 个（gpt-5.5、claude-opus-5、gemini-3.5~3.7-flash 等），智谱 coding plan 少 glm-4.6v、glm-5.3-highspeed；两者都有的模型推理档位也不一致（pi-ai 按端点把个别档位显式置 `null`：Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max；models.dev 给的是厂商口径）——所以清单以 models.dev 定成员，模型定义以 pi-ai 为先。
+- pi-ai 的档位表约定：`getSupportedThinkingLevels` 把显式 `null` 当不支持，`xhigh` / `max` 必须显式映射才算支持，其余档位缺省（未写）即支持；`off` 的映射值是线上值（`none`）。宿主 `dsh-llm-pi-ai` 自带同一函数的副本，用它算模型选择器的档位，且 `reasoning: false` 的模型整个推理控件都没有——这就是按模板合成、写死 `reasoning: false` 的模型没有推理强度的原因。`MODEL_THINKING_LEVELS` 常量没有从包入口导出，本地表只能按 `keyof ThinkingLevelMap` 校验。
+- pi-ai `openai-completions` 的 `thinkingFormat: 'zai'` 只在 `compat.supportsReasoningEffort` 为真时才把映射后的档位放进 `reasoning_effort`：模板带 `supportsReasoningEffort: false` 时给合成模型编档位表只会得到一个无效控件。
+- models.dev 混有非对话模型（xAI 的 grok-imagine 图像 / 视频、OpenAI 的 embedding / image）：`type` 缺省即对话模型，显式类型里只有 `chat` 可用；输出模态必须只有 `text`。
+- 官方 `discoverModels` 对带 `provider` 且安装目录有模型的 route 直接以注册表回答、不访问 endpoint——所以账号路由的清单只能由本插件自己拉取并经 `piProvider.getModels()` 注入。
 
 ## 易错点
 
-- `ROUTE_PROVIDER_ALIASES` 与 `PREFERENCES` 都是快照事实（pi-ai 1.3.0 ↔ models.dev 2026-11）——升级任一侧须复核两张表。
-- `MIXED_PROTOCOL_PROVIDERS` 是 pi-ai 1.3.0 快照，复核方法见 types.ts 表注释——判据是 chat 目录模型横跨协议，非 chat 子面不算。
-- `reasoningEfforts` 六条官方规则的 client 保存前校验与 host half `resolveModelReasoning()` 一一对应——改一侧必须同步另一侧。
-- 订阅登录 decline 必须用官方 `AuthorizationDeclinedError`——seam 靠它把「人拒绝」判定为 cancelled；prompt 自带 signal 的撤回必须以普通 Error 拒绝。
-- **空字符串是合法应答**：prompt 契约没有必填标记，copilot flow 的「Enterprise URL，空 = github.com」靠空提交推进——卡片提交按钮不得因空输入禁用。
-- `src/auth.ts` dispose 必须撤回仍在进行的尝试——悬空的 interaction 会让 flow 持有的 key 挂起直到进程结束。
-- 本插件 `cordis.patch.yml` 禁用官方 `ui-settings-models` 行带 name 守卫：id 不再指向官方包时跳过并告警，避免误禁其他行。
+- 订阅登录 decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝（否则后续真实失败会被误读成人的拒绝）；中继 `settle` 清理挂起问题时记 `withdrawn` 而不是 `answered`。
+- **空字符串是合法应答**：prompt 契约没有必填标记，copilot flow 的「Enterprise URL，空 = github.com」靠空提交推进——登录对话框提交按钮不得因空输入禁用，`/answer` 只在缺 `value` 字段时才算形状错误。
+- 账号集合以记录为准：`sync()` 期间条目会被重建，异步结果（清单加载）必须在完成时按 key 找当前条目写入，不能持有发起时的条目对象。
+- 镜像快照晚于账号注册到达时清单停在 pi-ai 内置目录：`onChange` 必须 `reloadListings()`，且要等在途的加载结束再重跑，否则并入的是旧快照的结果。
+- `/models` 过滤后为空不是「账号没有模型」而是接口结果对不上（形状变化、鉴权问题）：必须回退不过滤，否则账号会凭空失去全部模型。
+- 路由冲突要按账号记账并在成功注册时清掉；只记不清会让释放路由键后的账号一直显示冲突。
+- 没有留下记录的登录尝试（取消 / 失败）要释放它预订的路由键与登录流程，否则 `ctx.authorization` 里会积累不存在账号的 flow。
+- `startAccount` 带标识时键固定为 `<providerId>-<label>`（不再自动选空闲键），不带标识时才避开已有账号与其他适配器占用的键——两种语义不能混。
+- 面板的操作反馈（退出失败等）与「目录不可达」共用一个错误区：目录加载成功只能清掉后者，否则操作失败的原因会被随后的目录刷新立刻抹掉。
+- Host 补的登录提示只有宿主语言：必须带 `hint` 让 client 按词典渲染；Provider 自带的说明（英文）原样展示。
+- `@earendil-works/pi-ai` 的版本须与宿主 catalog 对齐，两份 pi-ai 的内置目录可能不同；`PiAiProvidersModule` 只在运行时用到 `builtinModels`。
+- 智谱 PAT 缓存以登录令牌为键：令牌更换（重新登录）后不复用旧位置；`AUTH` 失败要立即作废缓存；距过期不足 120 秒即重新签发。
 - Codex 用量实现耦合 pi-ai 的私有凭据记录格式与 OAuth 刷新契约——升级宿主时须复核。
 
 ## 禁止事项
 
-- provider 匹配不用 normalize 之类的模糊归一——只做精确比较 + 静态别名表（机制见 spec「目录与模型匹配」）。
-- 不将原始 grant 或令牌传给浏览器；面板不读取、不缓存、不回显 API Key（契约见 spec「路由与 wire 契约」）。
+- 不将原始 grant 或令牌传给浏览器；面板不读取、不缓存、不回显 API Key / PAT / 登录令牌；Host 错误消息不含上游响应正文。
+- 路由冲突不得静默改名或抢占其他适配器的路由键。
+- pi-ai 认识的模型不得用 models.dev 的推理档位 / 容量覆盖 pi-ai 的定义（协议参数按端点调过）；只凭 `/models` 接口出现、目录里没有的模型不进清单（没有元数据，无从合成档位）；合成模型的档位只能按 models.dev 的 effort 值推导，不得从模板外推。
 - Copilot 企业域名不能默认为 github.com，必须明确不支持。
-- 未公开接口（Codex / Copilot）响应变化时，禁止退回账单数据或猜额度——面板明确报告错误（行为见 spec「用量适配与展示语义」）。
+- 未公开接口（Codex / Copilot / ZCode 登录 / 智谱业务接口）响应变化时，禁止退回猜测数据——面板明确报告错误。

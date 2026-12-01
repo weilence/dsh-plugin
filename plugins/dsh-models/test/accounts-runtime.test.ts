@@ -1,0 +1,786 @@
+import { AuthorizationDeclinedError } from '@deepseek-ai/dsh-authorization'
+import type { AuthorizationNotice, AuthorizationSession } from '@deepseek-ai/dsh-authorization'
+import { credentialKey } from '@deepseek-ai/dsh-credentials'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { HttpError } from '@dsh-plugins/shared/http'
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
+import type { AssistantMessage, OAuthAuth } from '@earendil-works/pi-ai'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { notifyPiAiEvent, restatePiAiPrompt } from '../src/accounts/flows'
+import { accountProvidersOf, type AccountRuntime } from '../src/accounts/runtime'
+import type {
+  ModelsDevCatalog,
+  ModelsDevModel,
+  ModelsDevProvider,
+  ModelsDevReasoningOption,
+} from '../src/catalog/types'
+import { issueProjectToken } from '../src/zhipu/project-token'
+import { zcodeLogin } from '../src/zhipu/zcode-login'
+import {
+  createRuntime,
+  fakeHost,
+  fakeModel,
+  fakeOAuth,
+  fakeProvider,
+  fakeZcodeProvider,
+  jsonResponse,
+  oauthRecord,
+  zcodeRecord,
+} from './accounts-harness'
+import type { FakeHost } from './accounts-harness'
+
+vi.mock('../src/zhipu/zcode-login', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/zhipu/zcode-login')>()),
+  zcodeLogin: vi.fn(),
+}))
+
+vi.mock('../src/zhipu/project-token', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/zhipu/project-token')>()),
+  issueProjectToken: vi.fn(),
+}))
+
+const CONFLICT = '路由键已被其他适配器占用（如同名的手填 Provider），请先删除或改名'
+
+/** 永不完成的登录：让尝试停在「进行中」，由测试决定何时取消。 */
+const hang: OAuthAuth['login'] = () => new Promise<never>(() => {})
+
+async function listed(runtime: AccountRuntime, key: string) {
+  await vi.waitFor(() => {
+    expect(runtime.directory().accounts.find((account) => account.key === key)?.models).toBeDefined()
+  })
+}
+
+/** 等当前登录尝试结束，返回全部事件。 */
+async function settled(runtime: AccountRuntime) {
+  await vi.waitFor(() => expect(runtime.attemptKey()).toBeUndefined())
+  return runtime.eventsAfter(0).events
+}
+
+async function prompted(runtime: AccountRuntime) {
+  await vi.waitFor(() => expect(runtime.eventsAfter(0).events.at(-1)?.kind).toBe('prompt'))
+}
+
+const adaptersUpdated = (host: FakeHost) =>
+  host.emitted.filter((name) => name === 'llm/adapters-updated').length
+
+beforeEach(() => {
+  vi.mocked(zcodeLogin).mockReset()
+  vi.mocked(issueProjectToken).mockReset()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('accountProvidersOf', () => {
+  it('收录自带 OAuth 的 Provider 与智谱两个登录 Provider，跳过纯 API Key 的', () => {
+    const apiKey = { name: 'API Key', resolve: async () => undefined }
+    const providers = accountProvidersOf([
+      fakeProvider('github-copilot'),
+      fakeProvider('zai-coding-cn', { auth: { apiKey } }),
+      fakeProvider('zai'),
+      fakeProvider('deepseek', { auth: { apiKey } }),
+    ])
+    expect(providers.map((provider) => [provider.id, provider.kind, provider.loginLabel])).toEqual([
+      ['github-copilot', 'oauth', 'Sign in'],
+      ['zai-coding-cn', 'zcode', 'Name zai-coding-cn'],
+      ['zai', 'zcode', 'Name zai'],
+    ])
+    expect(providers[1]?.zcode).toEqual({ loginProvider: 'bigmodel', family: 'bigmodel' })
+    expect(providers[2]?.zcode).toEqual({ loginProvider: 'zai', family: 'zai' })
+  })
+
+  it('OAuth 登录方式名缺省时取 auth 名称', () => {
+    const [provider] = accountProvidersOf([
+      fakeProvider('x', { auth: { oauth: fakeOAuth({ loginLabel: undefined }) } }),
+    ])
+    expect(provider?.loginLabel).toBe('Test OAuth')
+  })
+})
+
+describe('AccountRuntime 路由', () => {
+  it('sync 只按本插件的凭据记录注册路由：显示名带账号标识，模型归属路由键', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    host.putAccount('github-copilot-work', oauthRecord('github-copilot'))
+    host.putRecord('llm-pi-ai', 'anthropic', { kind: 'api-key', key: 'sk-' })
+    host.putAccount('ghost', oauthRecord('no-such-provider'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    expect(host.llm.listProviders()).toEqual([
+      { id: 'github-copilot', name: 'Name github-copilot' },
+      { id: 'github-copilot-work', name: 'Name github-copilot (work)' },
+    ])
+    expect(host.flows.get(credentialKey('dsh-models', 'github-copilot-work'))).toMatchObject({
+      label: 'Name github-copilot',
+      methods: [{ id: 'oauth', label: 'Sign in' }],
+    })
+    expect(host.flows.has(credentialKey('dsh-models', 'ghost'))).toBe(false)
+    await listed(runtime, 'github-copilot')
+    const modelWire = (id: string) => ({
+      id,
+      name: id.toUpperCase(),
+      contextWindow: 200_000,
+      maxTokens: 8_192,
+      input: ['text'],
+      levels: [],
+    })
+    const account = {
+      provider: 'github-copilot',
+      error: undefined,
+      models: [modelWire('github-copilot-m1'), modelWire('github-copilot-m2')],
+      // 目录未就绪（测试没有 models.dev）：已映射的 Provider 暂用内置目录。
+      degraded: { code: 'catalog_unavailable', detail: undefined },
+      profile: undefined,
+    }
+    expect(runtime.directory()).toEqual({
+      runtime: { ok: true },
+      providers: [{ id: 'github-copilot', kind: 'oauth', loginLabel: 'Sign in' }],
+      accounts: [
+        { key: 'github-copilot', label: undefined, ...account },
+        { key: 'github-copilot-work', label: 'work', ...account },
+      ],
+      attempt: null,
+    })
+    expect(await host.registered?.listModels('github-copilot-work')).toEqual([
+      {
+        provider: 'github-copilot-work',
+        id: 'github-copilot-m1',
+        name: 'GITHUB-COPILOT-M1',
+        inputModalities: ['text'],
+      },
+      {
+        provider: 'github-copilot-work',
+        id: 'github-copilot-m2',
+        name: 'GITHUB-COPILOT-M2',
+        inputModalities: ['text'],
+      },
+    ])
+  })
+
+  it('路由键被其他适配器占用时该账号标为冲突：不注册、不拉清单，键释放后重试即注册', async () => {
+    const host = fakeHost()
+    host.claim('github-copilot')
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    host.putAccount('github-copilot-work', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    // 其他适配器占用的路由仍在宿主的列表里；本插件没有提交它，名字仍是占用方写的。
+    expect(host.llm.listProviders()).toEqual([
+      { id: 'github-copilot', name: 'github-copilot' },
+      { id: 'github-copilot-work', name: 'Name github-copilot (work)' },
+    ])
+    expect(runtime.directory().accounts[0]).toMatchObject({ key: 'github-copilot', error: CONFLICT })
+    await listed(runtime, 'github-copilot-work')
+    expect(runtime.directory().accounts[0]?.models).toBeUndefined()
+    // 仍被占用：重试不产生新的注册提交。
+    const updates = adaptersUpdated(host)
+    runtime.retryConflicts()
+    expect(adaptersUpdated(host)).toBe(updates)
+    host.release('github-copilot')
+    runtime.retryConflicts()
+    expect(host.llm.listProviders().map((row) => row.id)).toEqual(['github-copilot-work', 'github-copilot'])
+    expect(runtime.directory().accounts[0]?.error).toBeUndefined()
+    await listed(runtime, 'github-copilot')
+  })
+
+  it('记录删除（退出登录）后路由随之释放', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    await runtime.signOut('github-copilot')
+    expect(host.records.has('dsh-models/github-copilot')).toBe(false)
+    expect(host.llm.listProviders()).toEqual([])
+    await runtime.sync()
+    expect(runtime.directory().accounts).toEqual([])
+  })
+
+  it('没有变化的 sync 不重建路由集合', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    const updates = adaptersUpdated(host)
+    await runtime.sync()
+    await runtime.sync()
+    expect(adaptersUpdated(host)).toBe(updates)
+  })
+
+  it('读记录失败只记日志不抛出；dispose 注销登录流程与路由注册', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    vi.spyOn(host.ctx.credentials, 'listRecords').mockRejectedValueOnce(new Error('disk'))
+    await expect(runtime.sync()).resolves.toBeUndefined()
+    expect(host.logger.warn).toHaveBeenCalledWith('dsh-models: reading account records failed: disk')
+    await runtime.sync()
+    expect(host.flows.size).toBe(1)
+    runtime.dispose()
+    expect(host.flows.size).toBe(0)
+    expect(host.llm.listProviders()).toEqual([])
+  })
+})
+
+describe('登录流程', () => {
+  it('OAuth 登录：Provider 事件转成通知，凭据经共享存储写成账号信封，sync 后成为路由', async () => {
+    const host = fakeHost()
+    const runtime = createRuntime(host, [fakeProvider('anthropic')])
+    await runtime.sync()
+    expect(runtime.startAccount('anthropic')).toBe('anthropic')
+    expect(runtime.directory().attempt).toEqual({ key: 'anthropic', provider: 'anthropic' })
+    expect(await settled(runtime)).toEqual([
+      {
+        kind: 'notice',
+        message: '打开此页面完成登录',
+        url: 'https://example.test/auth',
+        hint: 'openLink',
+        seq: 1,
+      },
+      { kind: 'outcome', status: 'authorized', seq: 2 },
+    ])
+    expect(host.records.get('dsh-models/anthropic')).toEqual({
+      kind: 'grant',
+      payload: {
+        v: 1,
+        kind: 'oauth',
+        provider: 'anthropic',
+        credential: { type: 'oauth', access: 'access-1', refresh: 'refresh-1', expires: expect.any(Number) },
+      },
+    })
+    await runtime.sync()
+    expect(runtime.directory().attempt).toBeNull()
+    expect(host.llm.listProviders()).toEqual([{ id: 'anthropic', name: 'Name anthropic' }])
+    expect(host.flows.has(credentialKey('dsh-models', 'anthropic'))).toBe(true)
+  })
+
+  it('问题经 answer 送达流程（空字符串也是应答）；没有挂起问题时 answer 返回 false', async () => {
+    const host = fakeHost()
+    const login = vi.fn<OAuthAuth['login']>(async (interaction) => {
+      const code = await interaction.prompt({
+        type: 'manual_code',
+        message: '粘贴授权码',
+        placeholder: 'code',
+      })
+      return { type: 'oauth', access: code, refresh: 'r', expires: Date.now() + 3_600_000 }
+    })
+    const runtime = createRuntime(host, [
+      fakeProvider('anthropic', { auth: { oauth: fakeOAuth({ login }) } }),
+    ])
+    runtime.startAccount('anthropic')
+    await prompted(runtime)
+    expect(runtime.eventsAfter(0).events.at(-1)).toEqual({
+      kind: 'prompt',
+      promptId: 1,
+      prompt: { kind: 'text', message: '粘贴授权码', placeholder: 'code' },
+      seq: 1,
+    })
+    expect(runtime.answer({ value: '' })).toBe(true)
+    expect(runtime.answer({ value: 'again' })).toBe(false)
+    expect((await settled(runtime)).map((event) => event.kind)).toEqual(['prompt', 'answered', 'outcome'])
+    expect(host.records.get('dsh-models/anthropic')).toMatchObject({
+      payload: { credential: { access: '' } },
+    })
+  })
+
+  it('拒绝问题以 AuthorizationDeclinedError 退回流程：尝试结算为 cancelled，不落记录，流程随之注销', async () => {
+    const host = fakeHost()
+    const login = vi.fn<OAuthAuth['login']>(async (interaction) => {
+      await interaction.prompt({ type: 'select', message: '选账号', options: [{ id: 'a', label: 'A' }] })
+      throw new Error('unreachable')
+    })
+    const runtime = createRuntime(host, [
+      fakeProvider('anthropic', { auth: { oauth: fakeOAuth({ login }) } }),
+    ])
+    runtime.startAccount('anthropic')
+    await prompted(runtime)
+    expect(runtime.eventsAfter(0).events.at(-1)).toMatchObject({
+      kind: 'prompt',
+      prompt: { kind: 'select', message: '选账号', options: [{ id: 'a', label: 'A' }] },
+    })
+    expect(runtime.answer({ declined: true })).toBe(true)
+    await expect(login.mock.results[0]?.value).rejects.toBeInstanceOf(AuthorizationDeclinedError)
+    expect((await settled(runtime)).at(-1)).toMatchObject({ kind: 'outcome', status: 'cancelled' })
+    expect(host.records.size).toBe(0)
+    expect(host.flows.size).toBe(0)
+    expect(runtime.directory()).toMatchObject({ accounts: [], attempt: null })
+  })
+
+  it('同一时刻只允许一个登录尝试，登录进行中不允许退出登录；取消结算为 cancelled', async () => {
+    const host = fakeHost()
+    const oauth = fakeOAuth({ login: hang })
+    const runtime = createRuntime(host, [
+      fakeProvider('anthropic', { auth: { oauth } }),
+      fakeProvider('openai', { auth: { oauth } }),
+    ])
+    await runtime.sync()
+    runtime.startAccount('anthropic')
+    expect(() => runtime.startAccount('openai')).toThrow('已有登录进行中')
+    expect(host.flows.size).toBe(1)
+    await expect(runtime.signOut('anthropic')).rejects.toThrow('该账号的登录正在进行中')
+    runtime.cancel()
+    expect((await settled(runtime)).at(-1)).toEqual({ kind: 'outcome', status: 'cancelled', seq: 1 })
+    expect(host.flows.size).toBe(0)
+    // 上一次取消后可以立即再次发起。
+    runtime.startAccount('openai')
+    expect(runtime.attemptKey()).toBe('openai')
+    runtime.cancel()
+    await settled(runtime)
+  })
+
+  it('路由键：无标识时避开已占用的键，有标识时用 <provider>-<标识>；重复标识与被占用的键 409，标识不合法 400，未知 Provider 404', async () => {
+    const host = fakeHost()
+    host.claim('openai-2', 'xai-team')
+    const oauth = fakeOAuth({ login: hang })
+    const runtime = createRuntime(host, [
+      fakeProvider('anthropic', { auth: { oauth } }),
+      fakeProvider('openai', { auth: { oauth } }),
+      fakeProvider('xai', { auth: { oauth } }),
+    ])
+    await runtime.sync()
+    expect(() => runtime.startAccount('nope')).toThrow(new HttpError(404, 'Provider「nope」不支持账号登录'))
+    expect(() => runtime.startAccount('anthropic', 'Work!')).toThrow('账号标识只能使用小写字母、数字与连字符')
+    expect(() => runtime.startAccount('xai', 'team')).toThrow('路由键「xai-team」已被其他适配器占用')
+    expect(host.flows.size).toBe(0)
+    expect(runtime.startAccount('anthropic', 'work')).toBe('anthropic-work')
+    runtime.cancel()
+    await settled(runtime)
+    host.putAccount('openai', oauthRecord('openai'))
+    await runtime.sync()
+    expect(() => runtime.startAccount('openai', '2')).toThrow('路由键「openai-2」已被其他适配器占用')
+    expect(runtime.startAccount('openai')).toBe('openai-3')
+    runtime.cancel()
+    await settled(runtime)
+    host.putAccount('openai-work', oauthRecord('openai'))
+    await runtime.sync()
+    expect(() => runtime.startAccount('openai', 'work')).toThrow('账号标识「work」已被使用')
+    expect(host.flows.size).toBe(2)
+    // 已有账号的登录流程不随取消注销。
+    runtime.signIn('openai')
+    runtime.cancel()
+    await settled(runtime)
+    expect(host.flows.has(credentialKey('dsh-models', 'openai'))).toBe(true)
+  })
+
+  it('已有账号的登录在别处进行中时拒绝再次发起', async () => {
+    const host = fakeHost()
+    host.putAccount('anthropic', oauthRecord('anthropic'))
+    const runtime = createRuntime(host, [
+      fakeProvider('anthropic', { auth: { oauth: fakeOAuth({ login: hang }) } }),
+    ])
+    await runtime.sync()
+    runtime.signIn('anthropic')
+    expect(() => runtime.signIn('anthropic')).toThrow('已有登录进行中')
+    runtime.cancel()
+    await settled(runtime)
+  })
+})
+
+describe('智谱账号', () => {
+  const key = 'zai-coding-cn'
+  const pat = {
+    token: 'pat-1',
+    expiresAt: Date.now() + 3_600_000,
+    organizationId: 'o',
+    projectId: 'p',
+    apiKeyId: 'k',
+  }
+  const effort = (...values: string[]): ModelsDevReasoningOption => ({ type: 'effort', values })
+  const devModel = (id: string, extra: Partial<ModelsDevModel> = {}): ModelsDevModel => ({
+    id,
+    name: `dev ${id}`,
+    type: undefined,
+    status: undefined,
+    reasoning: false,
+    reasoningOptions: [],
+    modalities: { input: ['text'], output: ['text'] },
+    limit: { context: undefined, output: undefined },
+    ...extra,
+  })
+  const devCatalog = (id: string, models: ModelsDevModel[]): ModelsDevCatalog => {
+    const provider = { id, name: id, models }
+    return { providers: [provider], providerById: new Map([[id, provider]]) }
+  }
+
+  function setup(overrides: Partial<Parameters<typeof fakeZcodeProvider>[1]> = {}) {
+    const host = fakeHost()
+    const listing = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ data: [{ id: 'glm-5.3' }, { id: 'glm-5.4' }, { id: 'glm-live' }] }),
+    )
+    const catalog = devCatalog('zhipuai-coding-plan', [
+      devModel('glm-5.3'),
+      devModel('glm-5.4', {
+        name: 'GLM-5.4',
+        reasoning: true,
+        reasoningOptions: [effort('low', 'high', 'max')],
+        limit: { context: 1_000_000, output: 131_072 },
+      }),
+      devModel('glm-5.2', { status: 'deprecated' }),
+    ])
+    const provider = fakeZcodeProvider(key, {
+      getModels: () => [
+        fakeModel('glm-5.3', {
+          reasoning: true,
+          compat: { supportsReasoningEffort: true, thinkingFormat: 'zai' },
+          thinkingLevelMap: { low: 'low', high: 'high' },
+        }),
+        fakeModel('glm-4.6v'),
+      ],
+      ...overrides,
+    })
+    const runtime = createRuntime(host, [provider], { fetch: listing, modelsDev: () => catalog })
+    host.putAccount(key, zcodeRecord(key))
+    return { host, listing, runtime }
+  }
+
+  it('浏览器授权的结果经 session.commit 写成 zcode 信封，账号目录给出用户名', async () => {
+    const host = fakeHost()
+    const runtime = createRuntime(host, [fakeZcodeProvider(key)])
+    vi.mocked(zcodeLogin).mockImplementationOnce(async ({ notify }) => {
+      notify({ message: '打开此页面完成智谱授权', url: 'https://zcode.z.ai/oauth/authorize?state=s' })
+      return { accessToken: 'zcode-jwt', refreshToken: 'r', profile: { name: '张三' } }
+    })
+    expect(runtime.startAccount(key)).toBe(key)
+    expect(vi.mocked(zcodeLogin).mock.calls[0]?.[0]).toMatchObject({ provider: 'bigmodel' })
+    expect(await settled(runtime)).toEqual([
+      {
+        kind: 'notice',
+        message: '打开此页面完成智谱授权',
+        url: 'https://zcode.z.ai/oauth/authorize?state=s',
+        seq: 1,
+      },
+      { kind: 'outcome', status: 'authorized', seq: 2 },
+    ])
+    expect(host.records.get(`dsh-models/${key}`)).toEqual({
+      kind: 'grant',
+      payload: {
+        v: 1,
+        kind: 'zcode',
+        provider: key,
+        credential: { accessToken: 'zcode-jwt', refreshToken: 'r', profile: { name: '张三' } },
+      },
+    })
+    await runtime.sync()
+    expect(runtime.directory().accounts[0]).toMatchObject({ key, provider: key, profile: { name: '张三' } })
+  })
+
+  it('清单 = models.dev 的对话模型经 /models 过滤：pi-ai 认识的沿用其定义，不认识的按同族合成并带推理档位', async () => {
+    vi.mocked(issueProjectToken).mockResolvedValue(pat)
+    const { host, listing, runtime } = setup()
+    await runtime.sync()
+    await listed(runtime, key)
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledWith({
+      family: 'bigmodel',
+      loginToken: 'zcode-token',
+      fetch: listing,
+    })
+    expect(listing.mock.calls[0]?.[0]).toBe('https://open.bigmodel.cn/api/coding/paas/v4/models')
+    expect(new Headers(listing.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer pat-1')
+    const account = runtime.directory().accounts[0]
+    expect(account?.degraded).toBeUndefined()
+    // glm-5.2 是 deprecated 不进清单；glm-live 只在接口里、目录没有，不进清单；glm-4.6v 只有内置目录有，不进清单。
+    expect(account?.models?.map((model) => [model.id, model.levels])).toEqual([
+      ['glm-5.3', ['off', 'minimal', 'low', 'medium', 'high']],
+      ['glm-5.4', ['low', 'high', 'max']],
+    ])
+    expect(host.emitted).toContain('llm/models-updated')
+    expect(await host.registered?.listModels(key)).toEqual([
+      { provider: key, id: 'glm-5.3', name: 'GLM-5.3', inputModalities: ['text'] },
+      { provider: key, id: 'glm-5.4', name: 'GLM-5.4', inputModalities: ['text'] },
+    ])
+    // 合成模型的档位表抵达宿主的模型选择器。
+    expect(await host.registered?.resolveModel(key, 'glm-5.4')).toMatchObject({
+      context: { contextWindow: 1_000_000 },
+      reasoning: { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
+    })
+    expect(await runtime.zhipuCredential(key)).toEqual({
+      family: 'bigmodel',
+      pat: 'pat-1',
+      loginToken: 'zcode-token',
+    })
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(1)
+  })
+
+  it('PAT 临近过期时带原位置重新签发；登录令牌更换后不复用旧位置', async () => {
+    vi.mocked(issueProjectToken).mockResolvedValue({ ...pat, expiresAt: Date.now() + 200_000 })
+    const { host, runtime } = setup()
+    await runtime.sync()
+    await listed(runtime, key)
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(1)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 100_000)
+    await runtime.zhipuCredential(key)
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(issueProjectToken).mock.calls[1]?.[0]).toMatchObject({
+      location: { organizationId: 'o', projectId: 'p', apiKeyId: 'k' },
+    })
+    host.putAccount(key, zcodeRecord(key, { accessToken: 'zcode-jwt-2', profile: { name: '' } }))
+    await runtime.sync()
+    await runtime.zhipuCredential(key)
+    expect(vi.mocked(issueProjectToken).mock.calls.at(-1)?.[0]).toMatchObject({ loginToken: 'zcode-jwt-2' })
+    expect(vi.mocked(issueProjectToken).mock.calls.at(-1)?.[0]).not.toHaveProperty('location')
+  })
+
+  it('模型请求以 AUTH 失败结束时作废缓存的 PAT，下一次取凭据重新签发', async () => {
+    vi.mocked(issueProjectToken).mockResolvedValue(pat)
+    const rejected: AssistantMessage = {
+      role: 'assistant',
+      content: [],
+      api: 'openai-completions',
+      provider: key,
+      model: 'glm-5.3',
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'error',
+      errorMessage: '401 {"error":{"message":"invalid api key"}}',
+      timestamp: Date.now(),
+    }
+    const { host, runtime } = setup({
+      streamSimple: () => {
+        const stream = new AssistantMessageEventStream()
+        stream.push({ type: 'error', reason: 'error', error: rejected })
+        return stream
+      },
+    })
+    await runtime.sync()
+    await listed(runtime, key)
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(1)
+    const adapter = host.registered
+    if (adapter === undefined) throw new Error('适配器未注册')
+    const chunks = []
+    for await (const chunk of adapter.stream({
+      provider: key,
+      model: 'glm-5.3',
+      messages: [
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } },
+      ],
+    } as unknown as GenerateOptions)) {
+      chunks.push(chunk)
+    }
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: 'AUTH' } },
+    })
+    await runtime.zhipuCredential(key)
+    expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('模型清单降级与刷新', () => {
+  const devModel = (id: string, extra: Partial<ModelsDevModel> = {}): ModelsDevModel => ({
+    id,
+    name: `dev ${id}`,
+    type: undefined,
+    status: undefined,
+    reasoning: false,
+    reasoningOptions: [],
+    modalities: { input: ['text'], output: ['text'] },
+    limit: { context: 4096, output: 1024 },
+    ...extra,
+  })
+  const devCatalog = (id: string, models: ModelsDevModel[]): ModelsDevCatalog => {
+    const provider: ModelsDevProvider = { id, name: id, models }
+    return { providers: [provider], providerById: new Map([[id, provider]]) }
+  }
+  const openrouter = () => devCatalog('openrouter', [devModel('openrouter-m3', { name: 'OR Extra' })])
+  const failing = vi.fn<typeof fetch>(async () => jsonResponse({ error: 'down' }, 503))
+  const accountOf = (runtime: AccountRuntime, key: string) =>
+    runtime.directory().accounts.find((account) => account.key === key)
+
+  beforeEach(() => {
+    failing.mockClear()
+  })
+
+  it('目录未就绪：已映射的 Provider 暂用内置目录并带镜像原因，不发过滤请求；未映射的 Provider 本就只有内置目录', async () => {
+    const host = fakeHost()
+    host.putAccount('openrouter', oauthRecord('openrouter'))
+    host.putAccount('openai-codex', oauthRecord('openai-codex'))
+    const runtime = createRuntime(host, [fakeProvider('openrouter'), fakeProvider('openai-codex')], {
+      modelsDevError: () => 'models.dev 返回 HTTP 503',
+      fetch: failing,
+    })
+    await runtime.sync()
+    await listed(runtime, 'openrouter')
+    await listed(runtime, 'openai-codex')
+    expect(failing).not.toHaveBeenCalled()
+    expect(accountOf(runtime, 'openrouter')).toMatchObject({
+      degraded: { code: 'catalog_unavailable', detail: 'models.dev 返回 HTTP 503' },
+      models: [{ id: 'openrouter-m1' }, { id: 'openrouter-m2' }],
+    })
+    expect(accountOf(runtime, 'openai-codex')?.degraded).toBeUndefined()
+    expect(accountOf(runtime, 'openai-codex')?.models?.map((model) => model.id)).toEqual([
+      'openai-codex-m1',
+      'openai-codex-m2',
+    ])
+  })
+
+  it('目录里没有可选的对话模型：暂用内置目录并带 catalog_empty', async () => {
+    const host = fakeHost()
+    host.putAccount('xai', oauthRecord('xai'))
+    const runtime = createRuntime(host, [fakeProvider('xai')], {
+      modelsDev: () =>
+        devCatalog('xai', [
+          devModel('grok-imagine-image', {
+            type: 'image',
+            modalities: { input: ['text'], output: ['image'] },
+          }),
+          devModel('grok-4.1', { status: 'deprecated' }),
+        ]),
+    })
+    await runtime.sync()
+    await listed(runtime, 'xai')
+    expect(accountOf(runtime, 'xai')).toMatchObject({
+      degraded: { code: 'catalog_empty', detail: undefined },
+      models: [{ id: 'xai-m1' }, { id: 'xai-m2' }],
+    })
+  })
+
+  it('过滤接口失败只是不过滤：清单仍取目录、不标降级；过滤后为空也按失败处理', async () => {
+    const host = fakeHost()
+    host.putAccount('openrouter', oauthRecord('openrouter'))
+    const runtime = createRuntime(host, [fakeProvider('openrouter')], {
+      modelsDev: () => openrouter(),
+      fetch: failing,
+    })
+    await runtime.sync()
+    await listed(runtime, 'openrouter')
+    // OAuth 账号的过滤请求带 Provider 的访问令牌。
+    expect(failing.mock.calls[0]?.[0]).toBe('https://openrouter.test/v1/models')
+    expect(new Headers(failing.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer stored')
+    expect(host.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('model list filter for "openrouter" is skipped'),
+    )
+    expect(accountOf(runtime, 'openrouter')?.degraded).toBeUndefined()
+    expect(accountOf(runtime, 'openrouter')?.models?.map((model) => [model.id, model.name])).toEqual([
+      ['openrouter-m3', 'OR Extra'],
+    ])
+
+    const bare = fakeHost()
+    bare.putAccount('openrouter', oauthRecord('openrouter'))
+    const mismatched = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ data: [{ id: 'nothing-in-the-catalog' }] }),
+    )
+    const unfiltered = createRuntime(bare, [fakeProvider('openrouter')], {
+      modelsDev: () => openrouter(),
+      fetch: mismatched,
+    })
+    await unfiltered.sync()
+    await listed(unfiltered, 'openrouter')
+    expect(accountOf(unfiltered, 'openrouter')?.degraded).toBeUndefined()
+    expect(accountOf(unfiltered, 'openrouter')?.models?.map((model) => model.id)).toEqual(['openrouter-m3'])
+  })
+
+  it('Copilot 的过滤请求带 Provider 内置模型的请求头', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const listing = vi.fn<typeof fetch>(async () => jsonResponse({ data: [{ id: 'github-copilot-m1' }] }))
+    const runtime = createRuntime(
+      host,
+      [
+        fakeProvider('github-copilot', {
+          getModels: () => [
+            fakeModel('github-copilot-m1', { headers: { 'Editor-Version': 'vscode/1.107.0' } }),
+          ],
+        }),
+      ],
+      {
+        modelsDev: () =>
+          devCatalog('github-copilot', [devModel('github-copilot-m1'), devModel('github-copilot-m2')]),
+        fetch: listing,
+      },
+    )
+    await runtime.sync()
+    await listed(runtime, 'github-copilot')
+    const headers = new Headers(listing.mock.calls[0]?.[1]?.headers)
+    expect(headers.get('authorization')).toBe('Bearer stored')
+    expect(headers.get('editor-version')).toBe('vscode/1.107.0')
+    expect(accountOf(runtime, 'github-copilot')?.models?.map((model) => model.id)).toEqual([
+      'github-copilot-m1',
+    ])
+  })
+
+  it('目录快照变化后 reloadListings 重建清单并广播', async () => {
+    let current: ModelsDevCatalog | null = null
+    const host = fakeHost()
+    host.putAccount('xai', oauthRecord('xai'))
+    const runtime = createRuntime(host, [fakeProvider('xai')], { modelsDev: () => current })
+    await runtime.sync()
+    await listed(runtime, 'xai')
+    expect(accountOf(runtime, 'xai')?.degraded).toMatchObject({ code: 'catalog_unavailable' })
+    current = devCatalog('xai', [devModel('xai-m3')])
+    const updates = () => host.emitted.filter((name) => name === 'llm/models-updated').length
+    const before = updates()
+    await runtime.reloadListings()
+    expect(accountOf(runtime, 'xai')).toMatchObject({
+      degraded: undefined,
+      models: [{ id: 'xai-m3', name: 'dev xai-m3' }],
+    })
+    expect(updates()).toBe(before + 1)
+  })
+
+  it('refreshListing 重新过滤，未知账号 404；清单超过保质期后下一次请求前自动重拉', async () => {
+    const listing = vi.fn<typeof fetch>(async () => jsonResponse({ data: [{ id: 'openrouter-m3' }] }))
+    const host = fakeHost()
+    host.putAccount('openrouter', oauthRecord('openrouter'))
+    const runtime = createRuntime(host, [fakeProvider('openrouter')], {
+      modelsDev: () => openrouter(),
+      fetch: listing,
+    })
+    await runtime.sync()
+    await listed(runtime, 'openrouter')
+    expect(listing).toHaveBeenCalledTimes(1)
+    await runtime.refreshListing('openrouter')
+    expect(listing).toHaveBeenCalledTimes(2)
+    await expect(runtime.refreshListing('nope')).rejects.toMatchObject({ status: 404 })
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000)
+    await host.registered?.listModels('openrouter')
+    await vi.waitFor(() => expect(listing).toHaveBeenCalledTimes(3))
+  })
+})
+
+describe('pi-ai 登录事件转写', () => {
+  it('auth_url 没有说明时带 openLink 提示，有说明原样展示；device_code 带 enterCode 提示', () => {
+    const notices: AuthorizationNotice[] = []
+    const session = {
+      notify: (notice: AuthorizationNotice) => notices.push(notice),
+    } satisfies Pick<AuthorizationSession, 'notify'>
+    notifyPiAiEvent({ type: 'auth_url', url: 'https://a.test' }, session)
+    notifyPiAiEvent({ type: 'auth_url', url: 'https://a.test', instructions: 'Open A' }, session)
+    notifyPiAiEvent(
+      { type: 'device_code', userCode: 'ABCD', verificationUri: 'https://d.test', intervalSeconds: 5 },
+      session,
+    )
+    notifyPiAiEvent({ type: 'info', message: 'hi', links: [{ url: 'https://l.test', label: 'L' }] }, session)
+    notifyPiAiEvent({ type: 'progress', message: 'half' }, session)
+    expect(notices).toEqual([
+      { message: '打开此页面完成登录', url: 'https://a.test', hint: 'openLink' },
+      { message: 'Open A', url: 'https://a.test' },
+      { message: '在验证页面输入此设备码完成登录', url: 'https://d.test', code: 'ABCD', hint: 'enterCode' },
+      { message: 'hi', url: 'https://l.test' },
+      { message: 'half' },
+    ])
+  })
+
+  it('问题转交保留 signal 与选项，manual_code 归为 text', () => {
+    const controller = new AbortController()
+    expect(
+      restatePiAiPrompt({
+        type: 'select',
+        message: '?',
+        options: [{ id: 'a', label: 'A' }],
+        signal: controller.signal,
+      }),
+    ).toEqual({ signal: controller.signal, kind: 'select', message: '?', options: [{ id: 'a', label: 'A' }] })
+    expect(restatePiAiPrompt({ type: 'manual_code', message: 'paste', placeholder: 'x' })).toEqual({
+      kind: 'text',
+      message: 'paste',
+      placeholder: 'x',
+    })
+    expect(restatePiAiPrompt({ type: 'secret', message: 's' })).toEqual({ kind: 'secret', message: 's' })
+  })
+})

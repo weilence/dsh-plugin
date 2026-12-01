@@ -1,18 +1,21 @@
 # @weilence/dsh-models
 
-设置页「模型目录」插件：浏览 models.dev、把 Provider / 模型写入宿主 `llm-pi-ai` 用户层；host 侧提供支持 ETag 的目录镜像、只读生效能力接口与订阅登录接口（openai-codex 等订阅型 Provider 的 OAuth 登录入口）。
+订阅账号插件：用户经网页登录订阅型 Provider（pi-ai 自带 OAuth，或智谱的 ZCode 浏览器授权），host half 在运行期把账号注册为 `ctx.llm` 路由并注入模型清单；client half 提供设置页「订阅账号」面板与会话输入框的用量胶囊。本插件不写任何 `llm-pi-ai` 设置，官方「模型」设置页原样并存（手填 Provider 在那里配置）。
 
 ## 实现约束
 
-- host half 不解释 models.dev 业务字段：解析、筛选、协议映射、能力编辑、写入全在 client half。
-- `reasoningEfforts` 六条官方规则的 client 保存前校验与 host half `resolveModelReasoning()` 一一对应——改一侧必须同步另一侧。
-- 凭据绝不下发浏览器：API Key 与订阅令牌只留在 host，用量 / 登录接口只返回展示数据。
-- `ROUTE_PROVIDER_ALIASES` / `PREFERENCES` / `MIXED_PROTOCOL_PROVIDERS` 都是版本快照事实——升级 pi-ai 或 models.dev 任一侧必须复核。
-- 订阅登录应答契约：decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝；空字符串是合法应答（提交按钮不得因空输入禁用）。
+- 凭据绝不下发浏览器：API Key、PAT、订阅令牌只留在 host；账号目录与登录事件流只含展示数据，Host 错误消息不含响应正文与令牌。
+- 账号 = 一条凭据记录 `dsh-models/<routeKey>`，载荷是 `AccountEnvelope`（`accounts/credential-store.ts`）；账号集合以记录为准——任何变更经 `credentials/record-updated` → `sync()` 重建，不在内存里另存账号状态。
+- 路由键 `<providerId>` 或 `<providerId>-<label>`，两段都必须满足凭据记录 id 的语法；路由冲突（`DUPLICATE_ADAPTER`）按账号报告原因，禁止静默改名。
+- 登录一律走官方 `ctx.authorization`（`registerFlow` + `begin`）：decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝；空字符串是合法应答（提交按钮不得因空输入禁用）。
+- 智谱账号的请求鉴权是项目 PAT（`zhipu/project-token.ts`）：同时供给官方适配器的 `resolveApiKey` 与 pi-ai 的 `apiKey` 选项（缺任一侧请求都会判「未配置」）；PAT 只缓存在内存，鉴权失败（`AUTH`）即作废。
+- 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型），有模型列表接口的 Provider 再经 `/models` 过滤——接口只做过滤、失败或过滤后为空即不过滤；pi-ai 认识的模型沿用 pi-ai 的协议定义与档位表，不认识的按同族内置模型为模板合成，档位只按 models.dev 的 effort 值、以 pi-ai 的档位表约定推导。
+- 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与 catalog 对齐。
+- Host↔client 传语义不传文案：Host 补的登录提示带 `hint`（`openLink` / `enterCode`）由 client 按词典渲染，Provider 自带的说明原样展示，Host 原因用 `{text}` 原样展示。
 
 ## 文档
 
-- [docs/spec.md](docs/spec.md)：功能与行为规格——插件定位、结构导览、路由与 wire 契约、目录与模型匹配、写入语义、用量适配与展示语义，文末「取舍」节记录已拍板决策与理由。
+- [docs/spec.md](docs/spec.md)：功能与行为规格——插件定位、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板决策与理由。
 - [docs/traps.md](docs/traps.md)：陷阱——实证事实（行为的背后成因）、易错点、禁止事项。
 - [docs/tests.md](docs/tests.md)：测试地图——每块测试覆盖什么、如何运行。
 - [README.md](README.md)：面向用户的功能说明与安装步骤（只读，不承载内部规格）。

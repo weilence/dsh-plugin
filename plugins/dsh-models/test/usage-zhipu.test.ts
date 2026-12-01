@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createUsageService, parseQuota, type QuotaWireBody } from '../src/usage/zhipu'
+import { describe, expect, it, vi } from 'vitest'
+import { fetchZhipuQuota, parseQuota, type QuotaWireBody } from '../src/usage/zhipu'
 
 function okBody(): QuotaWireBody {
   return {
@@ -15,12 +15,8 @@ function okBody(): QuotaWireBody {
 }
 
 function jsonResponse(body: QuotaWireBody): Response {
-  return { text: async () => JSON.stringify(body) } as unknown as Response
+  return Response.json(body)
 }
-
-afterEach(() => {
-  vi.unstubAllGlobals()
-})
 
 describe('parseQuota', () => {
   it('正常三窗口：标签、已用百分比、重置时间', () => {
@@ -73,67 +69,43 @@ describe('parseQuota', () => {
   })
 })
 
-describe('createUsageService', () => {
-  it('未配置凭证：ok:false 携带 not_configured 码，不发起请求', async () => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    const usage = createUsageService(null)
-    const res = await usage.fetchUsage(false)
-    expect(res.ok).toBe(false)
-    if (!res.ok) expect(res.code).toBe('not_configured')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('成功结果缓存：TTL 内二次调用不重新请求', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(okBody()))
-    vi.stubGlobal('fetch', fetchMock)
-    const usage = createUsageService('test-key')
-    const first = await usage.fetchUsage(false)
-    const second = await usage.fetchUsage(false)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(second).toBe(first)
-  })
-
-  it('force 绕过缓存重新请求', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(okBody()))
-    vi.stubGlobal('fetch', fetchMock)
-    const usage = createUsageService('test-key')
-    await usage.fetchUsage(false)
-    await usage.fetchUsage(true)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('并发调用 inflight 去重为一次请求', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(okBody()))
-    vi.stubGlobal('fetch', fetchMock)
-    const usage = createUsageService('test-key')
-    const [a, b] = await Promise.all([usage.fetchUsage(false), usage.fetchUsage(false)])
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(a).toBe(b)
-  })
-
-  it('失败结果也缓存：TTL 内不重试', async () => {
-    const fetchMock = vi.fn(() => Promise.reject(new Error('网络中断')))
-    vi.stubGlobal('fetch', fetchMock)
-    const usage = createUsageService('test-key')
-    const first = await usage.fetchUsage(false)
-    expect(first.ok).toBe(false)
-    const second = await usage.fetchUsage(false)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(second).toBe(first)
-  })
-
-  it('HTTP 成功但业务失败（success:false）透传 msg 并归 unknown', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => jsonResponse({ success: false, msg: '限流' })),
-    )
-    const usage = createUsageService('test-key')
-    const res = await usage.fetchUsage(false)
-    expect(res.ok).toBe(false)
-    if (!res.ok) {
-      expect(res.code).toBe('unknown')
-      expect(res.error).toBe('限流')
+describe('fetchZhipuQuota', () => {
+  it('请求额度接口并携带裸 token，成功返回窗口与查询时间', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(okBody()))
+    const res = await fetchZhipuQuota('test-key', { fetch: fetchMock })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('https://open.bigmodel.cn/api/monitor/usage/quota/limit')
+    expect(init).toMatchObject({ method: 'GET' })
+    const headers = new Headers(init?.headers)
+    expect(headers.get('authorization')).toBe('test-key')
+    expect(headers.get('accept')).toBe('application/json')
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.windows.map((w) => w.id)).toEqual(['TOKENS_LIMIT#3', 'TOKENS_LIMIT#6', 'TIME_LIMIT#5'])
+      expect(typeof res.queriedAt).toBe('number')
     }
+  })
+
+  it('非 2xx 归为 unknown 失败并携带状态码', async () => {
+    const fetchMock = vi.fn(async () => new Response('no', { status: 401 }))
+    const res = await fetchZhipuQuota('test-key', { fetch: fetchMock })
+    expect(res).toMatchObject({ ok: false, code: 'unknown' })
+    if (!res.ok) expect(res.error).toContain('401')
+  })
+
+  it('业务失败（success:false）透传 msg 并归 unknown', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ success: false, msg: '限流' }))
+    const res = await fetchZhipuQuota('test-key', { fetch: fetchMock })
+    expect(res).toMatchObject({ ok: false, code: 'unknown', error: '限流' })
+  })
+
+  it('网络错误归为 unknown', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new Error('网络中断')
+    })
+    const res = await fetchZhipuQuota('test-key', { fetch: fetchMock })
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error).toContain('网络中断')
   })
 })
