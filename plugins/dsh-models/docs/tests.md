@@ -6,21 +6,22 @@
 
 - 单测：`pnpm --filter @weilence/dsh-models test`；本包 `test/` 为扁平单测层，未拆 `test/unit` / `test/integration`。
 - 集成测试：本包无集成测试层；全仓集成测试手动执行 `pnpm -r test:integration`（重要改动与发版前应跑一遍）。
-- 真实账号验收（单测用假 fetch / 假宿主服务替代，覆盖不到）：各 Provider 的 OAuth 登录、智谱 `/models` 响应形状与 PAT 在配额接口上的接受情况、PAT 签发行为、Copilot `/models` 的响应形状与所需请求头、合成模型（mai-code-2、glm-5.4 等）的推理档位在真实端点上的接受情况。
+- 真实账号验收（单测用假 fetch / 假宿主服务替代，覆盖不到）：各 Provider 的 OAuth 登录、智谱 `/models` 响应形状与 PAT 在配额接口上的接受情况、PAT 签发行为、Copilot `/models` 的响应形状与所需请求头、合成模型（mai-code-2、glm-5.4 等）的推理档位在真实端点上的接受情况、切换界面语言后模型选择器里的路由名随之更换。
 
 ## 夹具
 
-- `test/accounts-harness.ts`：宿主三个服务（credentials / authorization / llm）的内存替身——凭据写入与路由提交都经同一条事件总线发事件，authorization 替身按官方 seam 的语义结算（监听 `credentials/record-updated` 确认提交、`AuthorizationDeclinedError` → `cancelled`、信号撤回 → `cancelled`），llm 替身按官方 `registerAdapter` 的规则校验路由键（全有或全无）并在注册那一刻读 `providerInfo`；另含假 pi-ai Provider / 模型 / OAuth 方法与 `createRuntime`（注入真实的 pi-ai `createModels` 与官方 `PiAiAdapter`，可注入 models.dev 目录读取器、镜像错误与假 fetch）。
+- `test/accounts-harness.ts`：宿主三个服务（credentials / authorization / llm）的内存替身——凭据写入与路由提交都经同一条事件总线发事件，authorization 替身按官方 seam 的语义结算（监听 `credentials/record-updated` 确认提交、`AuthorizationDeclinedError` → `cancelled`、信号撤回 → `cancelled`），llm 替身按官方 `registerAdapter` 的规则校验路由键（全有或全无）并在注册那一刻读 `providerInfo`；另含假 pi-ai Provider / 模型 / OAuth 方法与 `createRuntime`（注入真实的 pi-ai `createModels` 与官方 `PiAiAdapter`，可注入 models.dev 目录读取器、镜像错误、起始界面语言与假 fetch）。
 - `test/i18n.ts` 的 `makeT`：单测取词（含 common 词条快照）——机制见[根 docs/i18n.md](../../../docs/i18n.md)「多语言约定」节。
 
 ## 覆盖（块 → 测试文件）
 
 - 智谱登录与 PAT：`test/zcode-login.test.ts`（init / 轮询 / 超时 / 各类失败的协议细节，注入时钟与 sleep）、`test/project-token.test.ts`（定位项目 / 复用与创建 Key / 签发 PAT / 错误映射，假 fetch）。
-- 账号基础：`test/accounts-basics.test.ts`——路由键与标识、信封解析与 pi-ai 凭据存储适配（含 `jsonImage` 取像与关闭的 auth context）、登录中继（通知 / 问题 / 应答 / 拒绝 / 撤回 / 结算）、清单来源（Provider → models.dev 目录映射、只留文本输出的非 deprecated 对话模型、pi-ai 认识的沿用 / 不认识的按同族模板合成、档位表按 effort 推导、`/models` 过滤请求与解析）。
+- 账号基础：`test/accounts-basics.test.ts`——路由键（键后缀、自动编号、路由名拼装）、Provider 界面语言名（语言标签归并、智谱国内 / 国际两个品牌）、信封解析与 pi-ai 凭据存储适配（含 `jsonImage` 取像与关闭的 auth context）、登录中继（通知 / 问题 / 应答 / 拒绝 / 撤回 / 结算）、清单来源（Provider → models.dev 目录映射、只留文本输出的非 deprecated 对话模型、pi-ai 认识的沿用 / 不认识的按同族模板合成、档位表按 effort 推导、`/models` 过滤请求与解析）。
 - models.dev 解析：`test/catalog-parse.test.ts`——线上形状 → 类型字段（类型 / 状态 / 推理选项 / 模态 / 容量）与排序。
-- 账号运行时：`test/accounts-runtime.test.ts`——按记录注册路由与显示名、冲突记账与释放后重试、退出释放路由、不变不重建、登录尝试（OAuth 经真实 pi-ai `login` 写信封、问题应答 / 拒绝 / 取消、互斥与路由键选取）、智谱账号（zcode 信封、清单经 models.dev + `/models` 过滤且合成模型的档位抵达宿主选择器、PAT 缓存与重新签发、`AUTH` 失败作废 PAT 经真实 `PiAiAdapter.stream`）、清单降级（目录未就绪 / 无可用模型 / 过滤失败 / 过滤后为空 / Copilot 请求头）与刷新（`reloadListings`、保质期）、pi-ai 事件转写。
-- 插件装配与 HTTP 面（假 `ctx` / `webServer` + fake req/res 桩走完整请求-响应链路，范本见[根 docs/testing.md](../../../docs/testing.md)「测试约定」节）：`test/accounts-host.test.ts`——Host / 跨站 / 方法守卫、请求形状 400、依赖缺席 503、运行时就绪后的 Provider 目录、记录事件触发同步、镜像快照变化触发清单重建、`llm/adapters-updated` 自动重试冲突、登录尝试经 HTTP 驱动、用量接口、停用注销。
+- 账号运行时：`test/accounts-runtime.test.ts`——按记录注册路由与显示名（名字表、未收录回退 pi-ai 名、登录用户名优先 / 键后缀兜底、进行中登录的路由名）、重新登录换账号后换名重注册（仅令牌轮换不重建）、界面语言切换换名重注册、冲突记账与释放后重试、退出释放路由、不变不重建、登录尝试（OAuth 经真实 pi-ai `login` 写信封、问题应答 / 拒绝 / 取消、互斥、路由键避开已有账号与其他适配器占用的键）、智谱账号（zcode 信封、清单经 models.dev + `/models` 过滤且合成模型的档位抵达宿主选择器、PAT 缓存与重新签发、`AUTH` 失败作废 PAT 经真实 `PiAiAdapter.stream`）、清单降级（目录未就绪 / 无可用模型 / 过滤失败 / 过滤后为空 / Copilot 请求头）与刷新（`reloadListings`、保质期）、pi-ai 事件转写。
+- 插件装配与 HTTP 面（假 `ctx` / `webServer` + fake req/res 桩走完整请求-响应链路，范本见[根 docs/testing.md](../../../docs/testing.md)「测试约定」节）：`test/accounts-host.test.ts`——Host / 跨站 / 方法守卫、请求形状 400、依赖缺席 503、运行时就绪后的 Provider 目录、语言上报接口（守卫、标签形状 400、运行时未就绪照常记下、就绪后按它取名、语言变化换名）、记录事件触发同步、镜像快照变化触发清单重建、`llm/adapters-updated` 自动重试冲突、登录尝试经 HTTP 驱动、用量接口、停用注销。
 - 用量：各 Provider 适配器 `test/usage-zhipu.test.ts`、`test/usage-codex.test.ts`、`test/usage-copilot.test.ts`；账号服务层（分型分派、窗口映射、缓存 TTL、并发合并、`invalidate` 代次隔离）`test/usage-service.test.ts`；展示语义 `test/usage-view.test.tsx`；胶囊可见性 `test/usage-chip.test.tsx`。
-- client 状态：`test/accounts-store.test.ts`——目录加载与宿主事件订阅、目录不可达、采纳 Host 进行中的登录并轮询到结局（成功 / 失败 / 取消 / 无结局）、通知里的名字取刷新后的目录、退出 / 刷新的 busy 与失败反馈、展示名、应答失败。
-- client 视图（`renderToStaticMarkup` + 原语 / 共享套件替身；交互用 `react-test-renderer`）：`test/accounts-panel.test.tsx`——面板各状态与账号行（无来源标签、降级警示胶囊）、账号行展开 / 收起与展开状态在目录刷新后保持、登录对话框（zcode / OAuth / `hint` 提示 / 三种问题输入）、添加账号对话框、`activePromptOf` / `selectValueOf`、词典取词。
+- client 状态：`test/accounts-store.test.ts`——目录加载与宿主事件订阅、目录不可达、采纳 Host 进行中的登录并轮询到结局（成功 / 失败 / 取消 / 无结局）、通知里的名字取刷新后的目录、退出 / 刷新的 busy 与失败反馈、展示名取 Host 下发的路由名、应答失败。
+- 界面语言上报：`test/language.test.ts`——启动即上报、同一语言不重复、并发切换按顺序、失败不记为已上报、连接重建重新上报、停用后不再响应。
+- client 视图（`renderToStaticMarkup` + 原语 / 共享套件替身；交互用 `react-test-renderer`）：`test/accounts-panel.test.tsx`——面板各状态与账号行（路由名取 Host 下发：带登录用户名或键后缀，不再单独渲染登录身份；无来源标签、降级警示胶囊）、账号行展开 / 收起与展开状态在目录刷新后保持、登录对话框（zcode / OAuth / `hint` 提示 / 三种问题输入）、添加账号对话框（只选 Provider、不起名，Provider 选项取 Host 下发的名字）、`activePromptOf` / `selectValueOf`、词典取词。
 - mirror（退避 / ETag / 持久化 / `onChange` 触发时机）：`test/mirror.test.ts`。

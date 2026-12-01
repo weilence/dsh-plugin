@@ -6,7 +6,7 @@ import shared from '@dsh-plugins/client-ui/styles'
 import type { AccountWire, ListingDegradedCode } from '../accounts/wire'
 import { AddAccountDialog } from './AddAccountDialog'
 import type { AccountsSectionProps } from './contract'
-import { messageText, providerName } from './locales'
+import { messageText } from './locales'
 import type { ModelsKey, ModelsT } from './locales'
 import { SignInDialog } from './SignInDialog'
 import local from './AccountsSection.module.css'
@@ -46,7 +46,7 @@ function tableRowsOf(account: AccountWire): ModelTableRowData[] {
 }
 
 export function AccountsSection(props: AccountsSectionProps) {
-  const { t, store, locale } = props
+  const { t, store } = props
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const [addOpen, setAddOpen] = useState(false)
   const [signOutKey, setSignOutKey] = useState<string | null>(null)
@@ -58,15 +58,13 @@ export function AccountsSection(props: AccountsSectionProps) {
       if (!next.delete(key)) next.add(key)
       return next
     })
-  const active = locale.getLocale().active
   // 同一时刻只驱动一个登录尝试：进行中时其余账号的登录类操作禁用。
   const signingIn = state.attempt?.running === true
   const unavailable = state.runtime.ok === false ? state.runtime.reason : undefined
   const rowOf = (account: AccountWire): ExpandableCardProps => ({
     open: expanded.has(account.key),
     onToggle: () => toggle(account.key),
-    title: store.displayNameOf(account.key, active) ?? account.key,
-    meta: account.profile === undefined ? undefined : t('account.signedInAs', { name: account.profile.name }),
+    title: account.displayName,
     pills: accountPills(account, t),
     error: account.error,
     actions: (
@@ -141,15 +139,14 @@ export function AccountsSection(props: AccountsSectionProps) {
       {addOpen ? (
         <AddAccountDialog
           providers={state.providers}
-          active={active}
           t={t}
-          onAdd={(provider, label) => store.addAccount(provider, label)}
+          onAdd={(provider) => store.addAccount(provider)}
           onClose={() => setAddOpen(false)}
         />
       ) : null}
       {signOutKey !== null ? (
         <ConfirmDialog
-          title={`${t('account.signOut')} · ${store.displayNameOf(signOutKey, active) ?? signOutKey}`}
+          title={`${t('account.signOut')} · ${store.displayNameOf(signOutKey) ?? signOutKey}`}
           body={t('account.signOutConfirm')}
           confirmLabel={t('account.signOut')}
           cancelLabel={t('cancel')}
@@ -167,15 +164,7 @@ export function AccountsSection(props: AccountsSectionProps) {
         <SignInDialog
           attempt={state.attempt}
           provider={state.providers.find((entry) => entry.id === state.attempt?.provider)}
-          name={
-            store.displayNameOf(state.attempt.key, active) ??
-            providerName(
-              state.attempt.provider,
-              state.providers.find((entry) => entry.id === state.attempt?.provider)?.loginLabel ??
-                state.attempt.provider,
-              active,
-            )
-          }
+          name={state.attempt.name}
           t={t}
           onAnswer={(value) => void store.answer(value)}
           onDecline={() => void store.decline()}

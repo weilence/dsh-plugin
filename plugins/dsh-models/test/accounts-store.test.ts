@@ -5,11 +5,12 @@ import { AccountStore } from '../src/client/store'
 import type { StoreContext } from '../src/client/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const PROVIDER = { id: 'github-copilot', kind: 'oauth', loginLabel: 'Sign in to GitHub Copilot' } as const
+const PROVIDER = { id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' } as const
 const ACCOUNT: AccountWire = {
   key: 'github-copilot',
   provider: 'github-copilot',
-  label: undefined,
+  displayName: 'GitHub Copilot',
+  suffix: undefined,
   error: undefined,
   models: [
     {
@@ -22,9 +23,8 @@ const ACCOUNT: AccountWire = {
     },
   ],
   degraded: undefined,
-  profile: undefined,
 }
-const ATTEMPT = { key: 'github-copilot', provider: 'github-copilot' }
+const ATTEMPT = { key: 'github-copilot', provider: 'github-copilot', name: 'GitHub Copilot' }
 const DIRECTORY: AccountsDirectoryWire = {
   runtime: { ok: true },
   providers: [PROVIDER],
@@ -43,6 +43,7 @@ const AUTHORIZED: AuthSequencedEvent = { kind: 'outcome', status: 'authorized', 
 function fakeOperations(overrides: Partial<AccountsOperations> = {}): AccountsOperations {
   return {
     directory: vi.fn(async () => DIRECTORY),
+    reportLanguage: vi.fn(async () => ({ changed: false })),
     startAccount: vi.fn(async () => ({ key: ATTEMPT.key })),
     signIn: vi.fn(async () => {}),
     signOut: vi.fn(async () => {}),
@@ -75,9 +76,9 @@ function noticesOf(store: AccountStore) {
   return notices
 }
 
-async function start(operations: AccountsOperations, activeLanguage = () => 'zh') {
+async function start(operations: AccountsOperations) {
   const { ctx, listeners } = fakeContext()
-  const store = new AccountStore({ ctx, operations }, activeLanguage)
+  const store = new AccountStore({ ctx, operations })
   const dispose = store.start()
   await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
   const emit = (name: string) => [...(listeners.get(name) ?? [])].forEach((listener) => listener())
@@ -120,10 +121,10 @@ describe('AccountStore', () => {
     vi.useFakeTimers()
     const directory = vi.fn<AccountsOperations['directory']>()
     directory.mockRejectedValueOnce(new Error('bridge closed')).mockResolvedValue(DIRECTORY)
-    const store = new AccountStore(
-      { ctx: fakeContext().ctx, operations: fakeOperations({ directory }) },
-      () => 'zh',
-    )
+    const store = new AccountStore({
+      ctx: fakeContext().ctx,
+      operations: fakeOperations({ directory }),
+    })
     store.start()
     await vi.waitFor(() =>
       expect(store.getSnapshot()).toMatchObject({ status: 'error', error: { text: 'bridge closed' } }),
@@ -165,7 +166,7 @@ describe('AccountStore', () => {
       })
     const { store } = await start(fakeOperations({ directory, events }))
     const notices = noticesOf(store)
-    expect(await store.addAccount('github-copilot', 'work')).toBe(true)
+    expect(await store.addAccount('github-copilot')).toBe(true)
     await vi.waitFor(() =>
       expect(store.getSnapshot().attempt).toMatchObject({ ...ATTEMPT, events: [NOTICE], running: true }),
     )
@@ -311,24 +312,19 @@ describe('AccountStore', () => {
     })
   })
 
-  it('多账号的展示名带标识后缀，未收录的 Provider 回退 Host 给的名称', async () => {
+  it('展示名取 Host 下发的路由名：多账号有后缀，未知账号没有', async () => {
     vi.useFakeTimers()
     const directory = vi.fn(async (): Promise<AccountsDirectoryWire> => ({
       ...DIRECTORY,
-      providers: [PROVIDER, { id: 'mystery', kind: 'oauth', loginLabel: 'Mystery Login' }],
       accounts: [
         ACCOUNT,
-        { ...ACCOUNT, key: 'github-copilot-work', label: 'work' },
-        { ...ACCOUNT, key: 'mystery', provider: 'mystery' },
+        { ...ACCOUNT, key: 'github-copilot-2', suffix: '2', displayName: 'GitHub Copilot (2)' },
       ],
     }))
-    const { store } = await start(fakeOperations({ directory }), () => 'en')
-    expect(store.providerOf('github-copilot-work')).toEqual(PROVIDER)
-    expect(store.providerOf('nope')).toBeUndefined()
-    expect(store.displayNameOf('github-copilot', 'en')).toBe('GitHub Copilot')
-    expect(store.displayNameOf('github-copilot-work', 'zh')).toBe('GitHub Copilot · work')
-    expect(store.displayNameOf('mystery', 'en')).toBe('Mystery Login')
-    expect(store.displayNameOf('nope', 'en')).toBeUndefined()
+    const { store } = await start(fakeOperations({ directory }))
+    expect(store.displayNameOf('github-copilot')).toBe('GitHub Copilot')
+    expect(store.displayNameOf('github-copilot-2')).toBe('GitHub Copilot (2)')
+    expect(store.displayNameOf('nope')).toBeUndefined()
   })
 
   it('应答 / 拒绝 / 取消的失败只写入错误区，不抛出', async () => {

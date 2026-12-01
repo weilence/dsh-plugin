@@ -3,9 +3,9 @@ import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { isExpectedHost } from '@dsh-plugins/shared/http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index'
-import { ACCOUNTS_PATH, USAGE_PATH } from '../src/accounts/wire'
+import { ACCOUNTS_PATH, LOCALE_PATH, USAGE_PATH } from '../src/accounts/wire'
 import type { AccountsDirectoryWire } from '../src/accounts/wire'
-import { fakeHost, oauthRecord } from './accounts-harness'
+import { fakeHost, oauthRecord, zcodeRecord } from './accounts-harness'
 import type { FakeHost } from './accounts-harness'
 
 // 镜像替身：快照与 onChange 由测试驱动，验证「快照变化 → 清单重建」的装配。
@@ -137,6 +137,9 @@ describe('账号 HTTP 面', () => {
       ['POST', `${ACCOUNTS_PATH}/sign-in`, { crossSite: true, body: { key: 'x' } }],
       ['DELETE', ACCOUNTS_PATH, {}],
       ['POST', `${ACCOUNTS_PATH}/events`, { body: {} }],
+      ['GET', LOCALE_PATH, {}],
+      ['POST', LOCALE_PATH, { host: 'example.com', body: { language: 'zh' } }],
+      ['POST', LOCALE_PATH, { crossSite: true, body: { language: 'zh' } }],
     ] as const) {
       expect(await request(method, url, options)).toMatchObject({ status: 403, body: { error: 'forbidden' } })
     }
@@ -148,10 +151,6 @@ describe('账号 HTTP 面', () => {
       status: 400,
       body: { error: '缺少 provider' },
     })
-    expect(await request('POST', ACCOUNTS_PATH, { body: { provider: 'x', label: 1 } })).toMatchObject({
-      status: 400,
-      body: { error: 'label 必须是字符串' },
-    })
     expect(await request('POST', `${ACCOUNTS_PATH}/sign-in`, { body: {} })).toMatchObject({
       status: 400,
       body: { error: '缺少 key' },
@@ -162,6 +161,12 @@ describe('账号 HTTP 面', () => {
     })
     expect(await request('GET', `${USAGE_PATH}`)).toMatchObject({ status: 400, body: { error: '缺少 key' } })
     expect(await request('POST', ACCOUNTS_PATH)).toMatchObject({ status: 400 })
+    for (const body of [{}, { language: 1 }, { language: 'zh; drop' }]) {
+      expect(await request('POST', LOCALE_PATH, { body })).toMatchObject({
+        status: 400,
+        body: { error: 'language 必须是语言标签（如 zh、en）' },
+      })
+    }
   })
 
   it('宿主缺少依赖服务时各接口给出 503 与原因，不抛未捕获异常', async () => {
@@ -179,6 +184,11 @@ describe('账号 HTTP 面', () => {
     expect(await request('GET', `${USAGE_PATH}?key=x`)).toMatchObject({
       status: 503,
       body: { error: '账号运行时尚未就绪' },
+    })
+    // 界面语言上报不依赖运行时：照常记下，留给运行时就绪时生效。
+    expect(await request('POST', LOCALE_PATH, { body: { language: 'zh' } })).toEqual({
+      status: 200,
+      body: { ok: true, changed: true },
     })
   })
 })
@@ -218,6 +228,45 @@ describe('插件装配', () => {
     const before = host.logger.warn.mock.calls.length
     await host.ctx.emit('credentials/record-updated', credentialKey('llm-pi-ai', 'anthropic'))
     expect(host.logger.warn.mock.calls.length).toBe(before)
+  })
+
+  it('界面语言上报：运行时就绪前先记下、就绪后按它取名；语言变化时已注册的路由换名', async () => {
+    const { host, request } = setup()
+    expect(await request('POST', LOCALE_PATH, { body: { language: 'zh' } })).toEqual({
+      status: 200,
+      body: { ok: true, changed: true },
+    })
+    // zh-CN 与 zh 是同一种取名语言：不重复通知换名。
+    expect(await request('POST', LOCALE_PATH, { body: { language: 'zh-CN' } })).toEqual({
+      status: 200,
+      body: { ok: true, changed: false },
+    })
+    await ready(request)
+    // 智谱账号的路由名带登录用户名，随界面语言一起换。
+    host.putAccount(
+      'zai-coding-cn',
+      zcodeRecord('zai-coding-cn', { accessToken: 't', profile: { name: '张三' } }),
+    )
+    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-models', 'zai-coding-cn'))
+    await vi.waitFor(() =>
+      expect(host.llm.listProviders()).toEqual([
+        { id: 'zai-coding-cn', name: '智谱 GLM Coding Plan (张三)' },
+      ]),
+    )
+    expect(await request('POST', LOCALE_PATH, { body: { language: 'en' } })).toEqual({
+      status: 200,
+      body: { ok: true, changed: true },
+    })
+    await vi.waitFor(() =>
+      expect(host.llm.listProviders()).toEqual([
+        { id: 'zai-coding-cn', name: 'Zhipu GLM Coding Plan (张三)' },
+      ]),
+    )
+    expect(await request('GET', ACCOUNTS_PATH)).toMatchObject({
+      body: {
+        accounts: [{ key: 'zai-coding-cn', displayName: 'Zhipu GLM Coding Plan (张三)', suffix: '张三' }],
+      },
+    })
   })
 
   it('models.dev 快照变化后，已注册账号的清单按新快照重建', async () => {
@@ -287,15 +336,16 @@ describe('插件装配', () => {
     )
     const { host, request } = setup()
     await ready(request)
-    const started = await request('POST', ACCOUNTS_PATH, {
-      body: { provider: 'github-copilot', label: 'work' },
-    })
-    expect(started).toMatchObject({ status: 200, body: { key: 'github-copilot-work' } })
+    const started = await request('POST', ACCOUNTS_PATH, { body: { provider: 'github-copilot' } })
+    expect(started).toEqual({ status: 200, body: { key: 'github-copilot' } })
     expect(await request('GET', ACCOUNTS_PATH)).toMatchObject({
-      body: { attempt: { key: 'github-copilot-work', provider: 'github-copilot' }, accounts: [] },
+      body: {
+        attempt: { key: 'github-copilot', provider: 'github-copilot', name: 'GitHub Copilot' },
+        accounts: [],
+      },
     })
     expect(
-      await request('POST', `${ACCOUNTS_PATH}/sign-out`, { body: { key: 'github-copilot-work' } }),
+      await request('POST', `${ACCOUNTS_PATH}/sign-out`, { body: { key: 'github-copilot' } }),
     ).toMatchObject({
       status: 409,
       body: { error: '该账号的登录正在进行中；请先完成或取消' },

@@ -1,4 +1,3 @@
-import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +6,7 @@ import { AddAccountDialog } from '../src/client/AddAccountDialog'
 import { AccountsSection } from '../src/client/AccountsSection'
 import type { AccountsSectionProps } from '../src/client/contract'
 import { activePromptOf, selectValueOf } from '../src/client/contract'
-import { messageText, providerName, type PanelMessage } from '../src/client/locales'
+import { messageText, type PanelMessage } from '../src/client/locales'
 import { SignInDialog } from '../src/client/SignInDialog'
 import type { AccountStore, AccountsState } from '../src/client/store'
 import { makeT } from './i18n'
@@ -149,12 +148,12 @@ vi.mock('@dsh-plugins/client-ui', () => ({
   fieldInputCls: () => '',
 }))
 
-const COPILOT: AccountProviderWire = {
-  id: 'github-copilot',
-  kind: 'oauth',
-  loginLabel: 'Sign in to GitHub Copilot',
+const COPILOT: AccountProviderWire = { id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' }
+const ZHIPU: AccountProviderWire = {
+  id: 'zai-coding-cn',
+  kind: 'zcode',
+  name: '智谱 GLM Coding Plan',
 }
-const ZHIPU: AccountProviderWire = { id: 'zai-coding-cn', kind: 'zcode', loginLabel: 'Z.AI Coding CN' }
 
 const MODEL = {
   id: 'mai-code-2',
@@ -178,11 +177,11 @@ function account(overrides: Partial<AccountWire> = {}): AccountWire {
   return {
     key: 'github-copilot',
     provider: 'github-copilot',
-    label: undefined,
+    displayName: 'GitHub Copilot',
+    suffix: undefined,
     error: undefined,
     models: [MODEL, PLAIN_MODEL],
     degraded: undefined,
-    profile: undefined,
     ...overrides,
   }
 }
@@ -198,16 +197,10 @@ const READY: AccountsState = {
 }
 
 function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): AccountsSectionProps {
-  const names = new Map(
-    state.accounts.map((entry) => [
-      entry.key,
-      entry.label === undefined ? 'GitHub Copilot' : `GitHub Copilot · ${entry.label}`,
-    ]),
-  )
   const store = {
     subscribe: () => () => {},
     getSnapshot: () => state,
-    displayNameOf: (key: string) => names.get(key),
+    displayNameOf: (key: string) => state.accounts.find((entry) => entry.key === key)?.displayName,
     signIn: vi.fn(),
     refreshModels: vi.fn(),
     addAccount: vi.fn(),
@@ -216,11 +209,7 @@ function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): Account
     decline: vi.fn(),
     cancelSignIn: vi.fn(),
   } as unknown as AccountStore
-  return {
-    t: makeT(active),
-    store,
-    locale: { getLocale: () => ({ active }) } as unknown as LocaleRuntime,
-  } as AccountsSectionProps
+  return { t: makeT(active), store } as AccountsSectionProps
 }
 
 function section(state: AccountsState, active: 'zh' | 'en' = 'zh') {
@@ -234,7 +223,13 @@ function signIn(
 ) {
   return renderToStaticMarkup(
     <SignInDialog
-      attempt={{ key: 'github-copilot', provider: provider?.id ?? '', events, running: true }}
+      attempt={{
+        key: 'github-copilot',
+        provider: provider?.id ?? '',
+        name: 'GitHub Copilot',
+        events,
+        running: true,
+      }}
       provider={provider}
       name="GitHub Copilot"
       t={makeT(active)}
@@ -263,24 +258,35 @@ describe('AccountsSection', () => {
     expect(section({ ...READY, runtime: { ok: false, reason: '' } })).toContain('账号运行时不可用</div>')
   })
 
-  it('账号行：展示名、登录身份、模型数、冲突原因和三个操作；正常状态没有来源标签', () => {
+  it('账号行：路由名带登录用户名或键后缀、模型数、冲突原因和三个操作；正常状态没有来源标签', () => {
     const html = section({
       ...READY,
       accounts: [
-        account({ profile: { name: '张三' } }),
-        account({ key: 'github-copilot-work', label: 'work', models: undefined }),
+        account(),
+        account({
+          key: 'github-copilot-2',
+          displayName: 'GitHub Copilot (2)',
+          suffix: '2',
+          models: undefined,
+        }),
         account({ key: 'openrouter', provider: 'openrouter', models: [MODEL, PLAIN_MODEL, MODEL] }),
         account({
           key: 'zai-coding-cn',
           provider: 'zai-coding-cn',
+          displayName: '智谱 GLM Coding Plan (张三)',
+          suffix: '张三',
           error: '路由键已被其他适配器占用（如同名的手填 Provider），请先删除或改名',
         }),
       ],
     })
     expect(html).toContain('<h4><button type="button" data-toggle="">GitHub Copilot</button></h4>')
-    expect(html).toContain('已登录：张三')
+    expect(html).toContain(
+      '<h4><button type="button" data-toggle="">智谱 GLM Coding Plan (张三)</button></h4>',
+    )
+    // 登录身份已经在路由名里，不再单独渲染一行。
+    expect(html).not.toContain('已登录')
     expect(html).toContain('<span>2 个模型</span>')
-    expect(html).toContain('<h4><button type="button" data-toggle="">GitHub Copilot · work</button></h4>')
+    expect(html).toContain('<h4><button type="button" data-toggle="">GitHub Copilot (2)</button></h4>')
     expect(html).toContain('<span>正在加载模型…</span>')
     expect(html).toContain('<span>3 个模型</span>')
     expect(html).toContain('路由键已被其他适配器占用（如同名的手填 Provider），请先删除或改名')
@@ -358,7 +364,15 @@ describe('AccountsSection', () => {
     it('各账号的展开状态互相独立，目录刷新后保持；清单未加载的展开体是加载提示', () => {
       const state: AccountsState = {
         ...READY,
-        accounts: [account(), account({ key: 'github-copilot-work', label: 'work', models: undefined })],
+        accounts: [
+          account(),
+          account({
+            key: 'github-copilot-2',
+            displayName: 'GitHub Copilot (2)',
+            suffix: '2',
+            models: undefined,
+          }),
+        ],
       }
       act(() => {
         renderer = create(<AccountsSection {...sectionProps(state)} />)
@@ -370,7 +384,7 @@ describe('AccountsSection', () => {
           ?.findAllByType('div')
           .map((div) => div.props.children),
       ).toEqual(['正在加载模型…'])
-      // 刷新目录后行序颠倒：work 仍展开，首个账号仍收起。
+      // 刷新目录后行序颠倒：第二个账号仍展开，首个账号仍收起。
       act(() => {
         renderer?.update(
           <AccountsSection
@@ -380,7 +394,7 @@ describe('AccountsSection', () => {
       })
       expect(articles().map((article) => article.props['data-open'])).toEqual(['true', 'false'])
       expect(toggles().map((button) => button.props.children)).toEqual([
-        'GitHub Copilot · work',
+        'GitHub Copilot (2)',
         'GitHub Copilot',
       ])
     })
@@ -486,22 +500,22 @@ describe('SignInDialog', () => {
 })
 
 describe('AddAccountDialog', () => {
-  it('Provider 名称按宿主语言，登录说明按账号来源', () => {
-    const render = (active: 'zh' | 'en') =>
+  it('只选 Provider、不起名；Provider 名称取 Host 下发的界面语言名，登录说明按账号来源', () => {
+    const render = (active: 'zh' | 'en', zhipu: string) =>
       renderToStaticMarkup(
         <AddAccountDialog
-          providers={[ZHIPU, COPILOT]}
-          active={active}
+          providers={[{ ...ZHIPU, name: zhipu }, COPILOT]}
           t={makeT(active)}
           onAdd={vi.fn()}
           onClose={vi.fn()}
         />,
       )
-    const zh = render('zh')
+    const zh = render('zh', '智谱 GLM Coding Plan')
+    expect(zh).not.toContain('账号标识')
     expect(zh).toContain('智谱 GLM Coding Plan')
     expect(zh).toContain('GitHub Copilot')
     expect(zh).toContain('将打开浏览器完成智谱授权，授权后自动回到这里。')
-    expect(render('en')).toContain('Zhipu GLM Coding Plan')
+    expect(render('en', 'Zhipu GLM Coding Plan')).toContain('Zhipu GLM Coding Plan')
   })
 })
 
@@ -535,12 +549,6 @@ describe('contract', () => {
 })
 
 describe('词典', () => {
-  it('Provider 展示名：已收录的按宿主语言，其余回退 Host 给的名称', () => {
-    expect(providerName('zai-coding-cn', 'fallback', 'ZH')).toBe('智谱 GLM Coding Plan')
-    expect(providerName('anthropic', 'fallback', 'en')).toBe('Claude Pro/Max')
-    expect(providerName('nope', 'Fallback', 'zh')).toBe('Fallback')
-  })
-
   it('消息描述子：key 走词典插值，text 原样', () => {
     const t = makeT('zh')
     const keyed: PanelMessage = { key: 'notice.modelsRefreshed', params: { name: 'Copilot' } }

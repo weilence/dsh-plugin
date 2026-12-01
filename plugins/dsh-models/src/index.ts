@@ -9,6 +9,7 @@ import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { registerAccountRoutes } from './accounts/bridge'
 import { RECORD_SCOPE } from './accounts/keys'
+import type { UiLanguage } from './accounts/names'
 import { loadPiAi } from './accounts/pi-ai'
 import { AccountRuntime, accountProvidersOf } from './accounts/runtime'
 import { parseCatalogWire } from './catalog/parse'
@@ -46,6 +47,8 @@ function apply(ctx: Context) {
   let readUsage: (key: string, force: boolean) => Promise<ProviderUsage> = () =>
     Promise.reject(new HttpError(503, '账号运行时尚未就绪'))
   let onRecordUpdated: (key: string) => void = () => {}
+  // 模型选择器里的路由名在注册那一刻定死：界面语言由 client 上报，运行时就绪前的上报留到构造时生效。
+  let language: UiLanguage = 'en'
 
   const mirror = new CatalogMirror({
     cacheDir: dshHomePath('cache', 'dsh-models'),
@@ -68,6 +71,15 @@ function apply(ctx: Context) {
         ctx,
         () => runtime(),
         (key, force) => readUsage(key, force),
+        (next) => {
+          if (next === language) return false
+          language = next
+          void runtime().then(
+            (instance) => instance.setLanguage(next),
+            () => {},
+          )
+          return true
+        },
       ),
     'dsh-models: accounts bridge',
   )
@@ -81,6 +93,7 @@ function apply(ctx: Context) {
           providers: accountProvidersOf(piAi.builtinProviders()),
           modelsDev: modelsDevReader(mirror, (message) => scoped.logger.warn(`dsh-models: ${message}`)),
           modelsDevError: () => mirror.snapshot().lastError ?? undefined,
+          language,
         }),
     )
     runtime = () => ready

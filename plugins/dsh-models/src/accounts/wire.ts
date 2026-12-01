@@ -1,5 +1,7 @@
 export const ACCOUNTS_PATH = '/dsh-models/accounts'
 export const USAGE_PATH = '/dsh-models/accounts/usage'
+/** 界面语言上报改的是模型选择器里的路由名，不只服务账号目录，所以不挂在 ACCOUNTS_PATH 下。 */
+export const LOCALE_PATH = '/dsh-models/locale'
 
 /** 账号凭据的来源：oauth = pi-ai 自带的 Provider 登录；zcode = 智谱的 ZCode 轮询登录。 */
 export type AccountKind = 'oauth' | 'zcode'
@@ -7,7 +9,8 @@ export type AccountKind = 'oauth' | 'zcode'
 export interface AccountProviderWire {
   id: string
   kind: AccountKind
-  loginLabel: string
+  /** 界面语言下的 Provider 名。 */
+  name: string
 }
 
 /** models.dev 给不出清单、暂用 pi-ai 内置目录的原因：目录未就绪 / 未收录该 Provider，或没有可选的对话模型。 */
@@ -26,23 +29,24 @@ export interface AccountModelWire {
 export interface AccountWire {
   key: string
   provider: string
-  /** 同一 Provider 第 2 个起账号的标识后缀；首个账号没有。 */
-  label: string | undefined
+  /** 模型选择器里的路由名：Provider 名，多账号时带后缀。 */
+  displayName: string
+  /** 路由名括号里的后缀：有用户名用用户名，否则用路由键去掉 Provider 前缀的部分；没有则为空。 */
+  suffix: string | undefined
   /** 路由未能注册到 ctx.llm 的原因（如路由键已被其他适配器占用）。 */
   error: string | undefined
   /** 清单尚未加载时缺省。 */
   models: readonly AccountModelWire[] | undefined
   /** 暂用 pi-ai 内置目录时带原因；正常加载没有。 */
   degraded: { code: ListingDegradedCode; detail: string | undefined } | undefined
-  profile: { name: string } | undefined
 }
 
 export interface AccountsDirectoryWire {
   runtime: { ok: true } | { ok: false; reason: string }
   providers: AccountProviderWire[]
   accounts: AccountWire[]
-  /** 本插件发起、仍在进行的登录；页面刷新后据此重挂事件流。 */
-  attempt: { key: string; provider: string } | null
+  /** 本插件发起、仍在进行的登录；页面刷新后据此重挂事件流。name 为登录成功后将用的路由名。 */
+  attempt: { key: string; provider: string; name: string } | null
 }
 
 export interface AuthPromptWire {

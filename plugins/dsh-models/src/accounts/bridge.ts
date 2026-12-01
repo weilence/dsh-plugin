@@ -2,14 +2,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+import { uiLanguageOf } from './names'
+import type { UiLanguage } from './names'
 import type { AccountRuntime } from './runtime'
-import { ACCOUNTS_PATH, USAGE_PATH } from './wire'
+import { ACCOUNTS_PATH, LOCALE_PATH, USAGE_PATH } from './wire'
 import type { ProviderUsage } from '../usage/types'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 type Route = { kind: 'exact'; path: string; handler: Handler }
 type RuntimeGetter = () => Promise<AccountRuntime>
 type UsageReader = (key: string, force: boolean) => Promise<ProviderUsage>
+
+/** 记下界面语言并转交运行时；返回它是否较此前不同。 */
+type LanguageSetter = (language: UiLanguage) => boolean
 
 function guard(req: IncomingMessage, host: string, method: 'GET' | 'POST', res: ServerResponse): boolean {
   if (!isExpectedHost(req, host) || req.method !== method || (method === 'POST' && !isTrustedFetch(req))) {
@@ -25,6 +30,16 @@ function keyOf(body: Record<string, unknown>): string {
   return key
 }
 
+const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/i
+
+function languageOf(body: Record<string, unknown>): UiLanguage {
+  const language = body['language']
+  if (typeof language !== 'string' || !LANGUAGE_TAG.test(language)) {
+    throw new HttpError(400, 'language 必须是语言标签（如 zh、en）')
+  }
+  return uiLanguageOf(language)
+}
+
 async function handle(res: ServerResponse, run: () => unknown | Promise<unknown>, status = 200) {
   try {
     writeJson(res, status, (await run()) as object)
@@ -38,6 +53,7 @@ export function registerAccountRoutes(
   ctx: Pick<Context, 'webServer'>,
   runtime: RuntimeGetter,
   usage: UsageReader,
+  setLanguage: LanguageSetter,
 ): () => void {
   const host = ctx.webServer.host
   const routes: Route[] = [
@@ -55,13 +71,7 @@ export function registerAccountRoutes(
           const body = await readJsonBody(req)
           const provider = body['provider']
           if (typeof provider !== 'string' || provider.length === 0) throw new HttpError(400, '缺少 provider')
-          const label = body['label']
-          if (label !== undefined && typeof label !== 'string') throw new HttpError(400, 'label 必须是字符串')
-          const key = (await runtime()).startAccount(
-            provider,
-            label === undefined || label === '' ? undefined : label,
-          )
-          return { key }
+          return { key: (await runtime()).startAccount(provider) }
         })
       },
     },
@@ -158,6 +168,17 @@ export function registerAccountRoutes(
           if (!key) throw new HttpError(400, '缺少 key')
           return usage(key, url.searchParams.get('force') === '1')
         })
+      },
+    },
+    {
+      kind: 'exact',
+      path: LOCALE_PATH,
+      handler: async (req, res) => {
+        if (!guard(req, host, 'POST', res)) return
+        await handle(res, async () => ({
+          ok: true,
+          changed: setLanguage(languageOf(await readJsonBody(req))),
+        }))
       },
     },
   ]

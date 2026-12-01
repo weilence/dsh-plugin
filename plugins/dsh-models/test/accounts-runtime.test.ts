@@ -99,7 +99,7 @@ describe('accountProvidersOf', () => {
 })
 
 describe('AccountRuntime 路由', () => {
-  it('sync 只按本插件的凭据记录注册路由：显示名带账号标识，模型归属路由键', async () => {
+  it('sync 只按本插件的凭据记录注册路由：没有登录身份的多账号用键后缀区分，模型归属路由键', async () => {
     const host = fakeHost()
     host.putAccount('github-copilot', oauthRecord('github-copilot'))
     host.putAccount('github-copilot-work', oauthRecord('github-copilot'))
@@ -108,8 +108,8 @@ describe('AccountRuntime 路由', () => {
     const runtime = createRuntime(host, [fakeProvider('github-copilot')])
     await runtime.sync()
     expect(host.llm.listProviders()).toEqual([
-      { id: 'github-copilot', name: 'Name github-copilot' },
-      { id: 'github-copilot-work', name: 'Name github-copilot (work)' },
+      { id: 'github-copilot', name: 'GitHub Copilot' },
+      { id: 'github-copilot-work', name: 'GitHub Copilot (work)' },
     ])
     expect(host.flows.get(credentialKey('dsh-models', 'github-copilot-work'))).toMatchObject({
       label: 'Name github-copilot',
@@ -131,14 +131,13 @@ describe('AccountRuntime 路由', () => {
       models: [modelWire('github-copilot-m1'), modelWire('github-copilot-m2')],
       // 目录未就绪（测试没有 models.dev）：已映射的 Provider 暂用内置目录。
       degraded: { code: 'catalog_unavailable', detail: undefined },
-      profile: undefined,
     }
     expect(runtime.directory()).toEqual({
       runtime: { ok: true },
-      providers: [{ id: 'github-copilot', kind: 'oauth', loginLabel: 'Sign in' }],
+      providers: [{ id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' }],
       accounts: [
-        { key: 'github-copilot', label: undefined, ...account },
-        { key: 'github-copilot-work', label: 'work', ...account },
+        { key: 'github-copilot', displayName: 'GitHub Copilot', suffix: undefined, ...account },
+        { key: 'github-copilot-work', displayName: 'GitHub Copilot (work)', suffix: 'work', ...account },
       ],
       attempt: null,
     })
@@ -168,7 +167,7 @@ describe('AccountRuntime 路由', () => {
     // 其他适配器占用的路由仍在宿主的列表里；本插件没有提交它，名字仍是占用方写的。
     expect(host.llm.listProviders()).toEqual([
       { id: 'github-copilot', name: 'github-copilot' },
-      { id: 'github-copilot-work', name: 'Name github-copilot (work)' },
+      { id: 'github-copilot-work', name: 'GitHub Copilot (work)' },
     ])
     expect(runtime.directory().accounts[0]).toMatchObject({ key: 'github-copilot', error: CONFLICT })
     await listed(runtime, 'github-copilot-work')
@@ -207,6 +206,88 @@ describe('AccountRuntime 路由', () => {
     expect(adaptersUpdated(host)).toBe(updates)
   })
 
+  it('界面语言切换后已注册的路由换名重注册，目录同名；语言不变不触发注册提交', async () => {
+    const host = fakeHost()
+    host.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    // 第二个账号：记录 id 是自动编号的路由键，信封里的 provider 仍是 pi-ai 的 Provider。
+    host.putAccount(
+      'zai-coding-cn-2',
+      zcodeRecord('zai-coding-cn', { accessToken: 't2', profile: { name: '李四' } }),
+    )
+    const runtime = createRuntime(host, [fakeZcodeProvider('zai-coding-cn')], { language: 'zh' })
+    await runtime.sync()
+    expect(host.llm.listProviders()).toEqual([
+      { id: 'zai-coding-cn', name: '智谱 GLM Coding Plan (user@example.com)' },
+      { id: 'zai-coding-cn-2', name: '智谱 GLM Coding Plan (李四)' },
+    ])
+    expect(runtime.directory()).toMatchObject({
+      providers: [{ id: 'zai-coding-cn', name: '智谱 GLM Coding Plan' }],
+      accounts: [
+        { displayName: '智谱 GLM Coding Plan (user@example.com)', suffix: 'user@example.com' },
+        { displayName: '智谱 GLM Coding Plan (李四)', suffix: '李四' },
+      ],
+    })
+    const updates = adaptersUpdated(host)
+    runtime.setLanguage('zh')
+    expect(adaptersUpdated(host)).toBe(updates)
+    runtime.setLanguage('en')
+    expect(adaptersUpdated(host)).toBe(updates + 1)
+    expect(host.llm.listProviders()).toEqual([
+      { id: 'zai-coding-cn', name: 'Zhipu GLM Coding Plan (user@example.com)' },
+      { id: 'zai-coding-cn-2', name: 'Zhipu GLM Coding Plan (李四)' },
+    ])
+    expect(runtime.directory().accounts.map((account) => account.displayName)).toEqual([
+      'Zhipu GLM Coding Plan (user@example.com)',
+      'Zhipu GLM Coding Plan (李四)',
+    ])
+  })
+
+  it('重新登录换成别的账号后，已注册的路由换名重注册；仅令牌变化不重建', async () => {
+    const host = fakeHost()
+    host.putAccount(
+      'zai-coding-cn',
+      zcodeRecord('zai-coding-cn', { accessToken: 't1', profile: { name: '张三' } }),
+    )
+    const runtime = createRuntime(host, [fakeZcodeProvider('zai-coding-cn')], { language: 'zh' })
+    await runtime.sync()
+    expect(host.llm.listProviders()).toEqual([{ id: 'zai-coding-cn', name: '智谱 GLM Coding Plan (张三)' }])
+    const updates = adaptersUpdated(host)
+    // 同一账号的令牌轮换：路由集合不变。
+    host.putAccount(
+      'zai-coding-cn',
+      zcodeRecord('zai-coding-cn', { accessToken: 't1b', profile: { name: '张三' } }),
+    )
+    await runtime.sync()
+    expect(adaptersUpdated(host)).toBe(updates)
+    // 换成另一个账号登录：路由名跟着换。
+    host.putAccount(
+      'zai-coding-cn',
+      zcodeRecord('zai-coding-cn', { accessToken: 't2', profile: { name: '李四' } }),
+    )
+    await runtime.sync()
+    expect(adaptersUpdated(host)).toBe(updates + 1)
+    expect(host.llm.listProviders()).toEqual([{ id: 'zai-coding-cn', name: '智谱 GLM Coding Plan (李四)' }])
+    expect(runtime.directory().accounts[0]).toMatchObject({
+      displayName: '智谱 GLM Coding Plan (李四)',
+      suffix: '李四',
+    })
+  })
+
+  it('名字表未收录的 Provider 回退 pi-ai 的 Provider 名；进行中的登录在目录里带上将用的路由名', async () => {
+    const host = fakeHost()
+    const runtime = createRuntime(host, [fakeProvider('mystery')], { language: 'zh' })
+    await runtime.sync()
+    const updates = adaptersUpdated(host)
+    // 没有已注册的路由：换语言只改名，不触发注册提交。
+    runtime.setLanguage('en')
+    expect(adaptersUpdated(host)).toBe(updates)
+    runtime.startAccount('mystery')
+    expect(runtime.directory()).toMatchObject({
+      providers: [{ id: 'mystery', name: 'Name mystery' }],
+      attempt: { key: 'mystery', provider: 'mystery', name: 'Name mystery' },
+    })
+  })
+
   it('读记录失败只记日志不抛出；dispose 注销登录流程与路由注册', async () => {
     const host = fakeHost()
     host.putAccount('github-copilot', oauthRecord('github-copilot'))
@@ -228,7 +309,11 @@ describe('登录流程', () => {
     const runtime = createRuntime(host, [fakeProvider('anthropic')])
     await runtime.sync()
     expect(runtime.startAccount('anthropic')).toBe('anthropic')
-    expect(runtime.directory().attempt).toEqual({ key: 'anthropic', provider: 'anthropic' })
+    expect(runtime.directory().attempt).toEqual({
+      key: 'anthropic',
+      provider: 'anthropic',
+      name: 'Claude Pro/Max',
+    })
     expect(await settled(runtime)).toEqual([
       {
         kind: 'notice',
@@ -250,7 +335,7 @@ describe('登录流程', () => {
     })
     await runtime.sync()
     expect(runtime.directory().attempt).toBeNull()
-    expect(host.llm.listProviders()).toEqual([{ id: 'anthropic', name: 'Name anthropic' }])
+    expect(host.llm.listProviders()).toEqual([{ id: 'anthropic', name: 'Claude Pro/Max' }])
     expect(host.flows.has(credentialKey('dsh-models', 'anthropic'))).toBe(true)
   })
 
@@ -328,33 +413,28 @@ describe('登录流程', () => {
     await settled(runtime)
   })
 
-  it('路由键：无标识时避开已占用的键，有标识时用 <provider>-<标识>；重复标识与被占用的键 409，标识不合法 400，未知 Provider 404', async () => {
+  it('路由键：避开已有账号与其他适配器占用的键，依次取 <provider>、-2、-3…；未知 Provider 404', async () => {
     const host = fakeHost()
-    host.claim('openai-2', 'xai-team')
+    host.claim('openai-2')
     const oauth = fakeOAuth({ login: hang })
     const runtime = createRuntime(host, [
       fakeProvider('anthropic', { auth: { oauth } }),
       fakeProvider('openai', { auth: { oauth } }),
-      fakeProvider('xai', { auth: { oauth } }),
     ])
     await runtime.sync()
     expect(() => runtime.startAccount('nope')).toThrow(new HttpError(404, 'Provider「nope」不支持账号登录'))
-    expect(() => runtime.startAccount('anthropic', 'Work!')).toThrow('账号标识只能使用小写字母、数字与连字符')
-    expect(() => runtime.startAccount('xai', 'team')).toThrow('路由键「xai-team」已被其他适配器占用')
     expect(host.flows.size).toBe(0)
-    expect(runtime.startAccount('anthropic', 'work')).toBe('anthropic-work')
+    expect(runtime.startAccount('anthropic')).toBe('anthropic')
     runtime.cancel()
     await settled(runtime)
+    expect(host.flows.size).toBe(0)
     host.putAccount('openai', oauthRecord('openai'))
     await runtime.sync()
-    expect(() => runtime.startAccount('openai', '2')).toThrow('路由键「openai-2」已被其他适配器占用')
+    // openai-2 被其他适配器占用：跳到 openai-3。
     expect(runtime.startAccount('openai')).toBe('openai-3')
     runtime.cancel()
     await settled(runtime)
-    host.putAccount('openai-work', oauthRecord('openai'))
-    await runtime.sync()
-    expect(() => runtime.startAccount('openai', 'work')).toThrow('账号标识「work」已被使用')
-    expect(host.flows.size).toBe(2)
+    expect(host.flows.size).toBe(1)
     // 已有账号的登录流程不随取消注销。
     runtime.signIn('openai')
     runtime.cancel()
@@ -461,7 +541,12 @@ describe('智谱账号', () => {
       },
     })
     await runtime.sync()
-    expect(runtime.directory().accounts[0]).toMatchObject({ key, provider: key, profile: { name: '张三' } })
+    expect(runtime.directory().accounts[0]).toMatchObject({
+      key,
+      provider: key,
+      displayName: 'Zhipu GLM Coding Plan (张三)',
+      suffix: '张三',
+    })
   })
 
   it('清单 = models.dev 的对话模型经 /models 过滤：pi-ai 认识的沿用其定义，不认识的按同族合成并带推理档位', async () => {

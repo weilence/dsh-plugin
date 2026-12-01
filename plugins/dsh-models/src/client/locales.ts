@@ -20,7 +20,6 @@ export const zh = {
   'account.add': '添加账号',
   'account.models': '{count} 个模型',
   'account.modelsLoading': '正在加载模型…',
-  'account.signedInAs': '已登录：{name}',
   'account.relogin': '重新登录',
   'account.signOut': '退出登录',
   'account.refresh': '刷新模型',
@@ -30,9 +29,6 @@ export const zh = {
 
   'add.title': '添加账号',
   'add.provider': 'Provider',
-  'add.label': '账号标识（可选）',
-  'add.labelHint': '同一 Provider 的第二个账号起用来区分；小写字母、数字与连字符，如 work',
-  'add.labelInvalid': '只能使用小写字母、数字与连字符',
   'add.note.zcode': '将打开浏览器完成智谱授权，授权后自动回到这里。',
   'add.note.oauth': '按 Provider 的登录流程打开浏览器或输入设备码。',
   'add.submit': '登录',
@@ -94,7 +90,6 @@ export const en: { [Key in ModelsKey]: string } = {
   'account.add': 'Add account',
   'account.models': '{count} models',
   'account.modelsLoading': 'Loading models…',
-  'account.signedInAs': 'Signed in as {name}',
   'account.relogin': 'Sign in again',
   'account.signOut': 'Sign out',
   'account.refresh': 'Refresh models',
@@ -104,10 +99,6 @@ export const en: { [Key in ModelsKey]: string } = {
 
   'add.title': 'Add account',
   'add.provider': 'Provider',
-  'add.label': 'Account label (optional)',
-  'add.labelHint':
-    'Tells apart multiple accounts of the same provider; lowercase letters, digits and hyphens, e.g. work',
-  'add.labelInvalid': 'Use lowercase letters, digits and hyphens only',
   'add.note.zcode': 'A browser window opens for Zhipu authorization; come back here once done.',
   'add.note.oauth': "Follows the provider's sign-in flow in your browser or with a device code.",
   'add.submit': 'Sign in',
@@ -160,25 +151,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     'dsh-models': ModelsKey
   }
-}
-
-/** Provider 的展示名按宿主语言取；未收录的 id 回退 Host 下发的名称。 */
-const PROVIDER_NAMES: Record<string, { zh: string; en: string }> = {
-  'zai-coding-cn': { zh: '智谱 GLM Coding Plan', en: 'Zhipu GLM Coding Plan' },
-  zai: { zh: 'Z.ai GLM Coding Plan', en: 'Z.ai GLM Coding Plan' },
-  'openai-codex': { zh: 'ChatGPT（Codex）', en: 'ChatGPT (Codex)' },
-  openai: { zh: 'ChatGPT', en: 'ChatGPT' },
-  'github-copilot': { zh: 'GitHub Copilot', en: 'GitHub Copilot' },
-  anthropic: { zh: 'Claude Pro/Max', en: 'Claude Pro/Max' },
-  openrouter: { zh: 'OpenRouter', en: 'OpenRouter' },
-  'kimi-coding': { zh: 'Kimi Code', en: 'Kimi Code' },
-  xai: { zh: 'xAI（SuperGrok / X Premium）', en: 'xAI (SuperGrok / X Premium)' },
-}
-
-export function providerName(provider: string, fallback: string, active: string): string {
-  const names = PROVIDER_NAMES[provider]
-  if (names === undefined) return fallback
-  return active.toLowerCase() === 'zh' ? names.zh : names.en
 }
 
 /** 消息描述子 → 展示文本：key 走词典插值，text 是不翻译的事实原样。 */

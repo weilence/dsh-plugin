@@ -1,4 +1,3 @@
-import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AuthPromptWire, AuthSequencedEvent } from '../accounts/wire'
@@ -26,8 +25,6 @@ export function selectValueOf(prompt: AuthPromptWire, draft: string): string {
 /** 注册方注入面（client/index.ts 装配，slot inject 回调提供）。 */
 export interface AccountsSectionInjected {
   store: AccountStore
-  /** 展示语言在渲染期读取：账号名按宿主语言取。 */
-  locale: LocaleRuntime
 }
 
 /** 完整组件 props：运行时份额 + locale 标准 seat + 注入面。 */

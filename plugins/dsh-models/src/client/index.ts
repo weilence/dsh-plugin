@@ -9,6 +9,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { AccountsSection } from './AccountsSection'
 import type { AccountsSectionInjected } from './contract'
 import { AccountsNoticesToast, type AccountsNoticesInjected } from './AccountsNoticesToast'
+import { reportUiLanguage } from './language'
 import { NS, en, zh } from './locales'
 import { createOperations } from './operations'
 import { AccountStore } from './store'
@@ -28,8 +29,21 @@ export function apply(ctx: ClientContext) {
   // locale 命名空间获得框架标准 seat——每个语言切换换新函数引用，memo 组件
   // 靠浅比较自动刷新。
   const t = ctx.locale.bind(NS)
-  const store = new AccountStore({ ctx, operations: createOperations() }, () => ctx.locale.getLocale().active)
+  const operations = createOperations()
+  const store = new AccountStore({ ctx, operations })
   ctx.effect(() => store.start(), 'dsh-models: accounts panel')
+  // 模型选择器里的路由名是 Host 在注册那一刻定下的字符串：界面语言一变就上报，Host 换名后再刷目录。
+  ctx.effect(
+    () =>
+      reportUiLanguage({
+        active: () => ctx.locale.getLocale().active,
+        subscribe: (listener) => ctx.locale.subscribe(listener),
+        onReset: (listener) => ctx.on('connection/reset', listener),
+        report: operations.reportLanguage,
+        onChanged: () => void store.refresh(),
+      }),
+    'dsh-models: report UI language',
+  )
   ctx.slots.inject('conversation.input.right', () =>
     ctx.slots.register(
       {
@@ -55,7 +69,7 @@ export function apply(ctx: ClientContext) {
         order: 12,
         label: () => t('section.label'),
         locale: NS,
-        inject: (): AccountsSectionInjected => ({ store, locale: ctx.locale }),
+        inject: (): AccountsSectionInjected => ({ store }),
       },
       AccountsSection,
     ),

@@ -9,7 +9,6 @@ import type {
 import { errMsg } from '@dsh-plugins/shared'
 // 纯通道子路径：不拖入依赖宿主原语的视图模块（store half 的测试不换 env）
 import { NoticeRelay } from '@dsh-plugins/client-ui/notice-relay'
-import { providerName } from './locales'
 import type { PanelMessage } from './locales'
 import type { AccountsOperations } from './operations'
 
@@ -17,6 +16,8 @@ export interface AccountAttemptState {
   key: string
   /** 登录目标的 Provider；新建账号在记录出现前只能从这里得知来源。 */
   provider: string
+  /** 登录成功后模型选择器里将显示的路由名。 */
+  name: string
   events: readonly AuthSequencedEvent[]
   running: boolean
 }
@@ -62,11 +63,7 @@ export class AccountStore {
   /** 串行化刷新，避免并发刷新互相覆盖。 */
   private refreshTail: Promise<void> = Promise.resolve()
 
-  constructor(
-    options: { ctx: StoreContext; operations: AccountsOperations },
-    /** 宿主当前语言：一次性通知允许在事件时间取词。 */
-    private readonly activeLanguage: () => string,
-  ) {
+  constructor(options: { ctx: StoreContext; operations: AccountsOperations }) {
     this.ctx = options.ctx
     this.operations = options.operations
   }
@@ -132,28 +129,20 @@ export class AccountStore {
         ? this.snapshot.attempt
         : adopted === null
           ? null
-          : { key: adopted.key, provider: adopted.provider, events: [], running: true },
+          : { key: adopted.key, provider: adopted.provider, name: adopted.name, events: [], running: true },
     })
     // 采纳 Host 报告的进行中登录时启动轮询——必须在 set 之后：循环读的是新快照。
     if (!running && adopted !== null) this.startAuthPoll()
   }
 
-  providerOf(key: string): AccountProviderWire | undefined {
-    const provider = this.snapshot.accounts.find((account) => account.key === key)?.provider
-    return this.snapshot.providers.find((entry) => entry.id === provider)
-  }
-
-  /** 模型选择器同款路由名：Provider 展示名，多账号时带标识后缀。 */
-  displayNameOf(key: string, active: string): string | undefined {
-    const account = this.snapshot.accounts.find((entry) => entry.key === key)
-    if (account === undefined) return undefined
-    const name = providerName(account.provider, this.providerOf(key)?.loginLabel ?? account.provider, active)
-    return account.label === undefined ? name : `${name} · ${account.label}`
+  /** 模型选择器同款路由名：Host 按界面语言取定，带标识的账号有后缀。 */
+  displayNameOf(key: string): string | undefined {
+    return this.snapshot.accounts.find((entry) => entry.key === key)?.displayName
   }
 
   /** 添加账号：Host 选定路由键并开始登录；失败返回 false（原因已写入错误区）。 */
-  async addAccount(provider: string, label?: string): Promise<boolean> {
-    return this.begin(() => this.operations.startAccount(provider, label))
+  async addAccount(provider: string): Promise<boolean> {
+    return this.begin(() => this.operations.startAccount(provider))
   }
 
   async signIn(key: string): Promise<boolean> {
@@ -199,9 +188,9 @@ export class AccountStore {
     await this.refresh()
   }
 
-  // 通知里的账号名在事件时间按宿主语言取定（一次性反馈允许事件时间取词）。
+  // 通知里的账号名取事件时间的目录快照（一次性反馈允许事件时间取词）。
   private nameOf(key: string): string {
-    return this.displayNameOf(key, this.activeLanguage()) ?? key
+    return this.displayNameOf(key) ?? key
   }
 
   // 轮询循环是 attempt 状态的唯一写者：新事件追加进快照，结束时清除整段过程。

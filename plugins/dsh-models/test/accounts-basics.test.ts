@@ -12,7 +12,7 @@ import {
   recordKeyFor,
 } from '../src/accounts/credential-store'
 import type { AccountEnvelope, LoginTargetResolver } from '../src/accounts/credential-store'
-import { isAccountLabel, labelOf, nextRouteKey, routeDisplayName, routeKeyFor } from '../src/accounts/keys'
+import { nextRouteKey, routeDisplayName, suffixOf } from '../src/accounts/keys'
 import {
   buildAccountModels,
   fetchLiveModelIds,
@@ -20,24 +20,29 @@ import {
   modelsDevModels,
   modelsDevProviderId,
 } from '../src/accounts/listing'
+import { providerNameOf, uiLanguageOf } from '../src/accounts/names'
 import { AuthAttemptRelay } from '../src/accounts/relay'
 import type { ModelsDevCatalog, ModelsDevModel, ModelsDevReasoningOption } from '../src/catalog/types'
 
+describe('Provider 界面语言名', () => {
+  it('zh 系语言取中文名，宿主其余语言回退英文名', () => {
+    for (const locale of ['zh', 'zh-CN', 'ZH']) expect(uiLanguageOf(locale)).toBe('zh')
+    for (const locale of ['en', 'ja', 'pt-BR']) expect(uiLanguageOf(locale)).toBe('en')
+  })
+
+  it('智谱国内与国际计划是两个品牌；名字表未收录的 Provider 交给调用方回退', () => {
+    expect(providerNameOf('zai-coding-cn', 'zh')).toBe('智谱 GLM Coding Plan')
+    expect(providerNameOf('zai-coding-cn', 'en')).toBe('Zhipu GLM Coding Plan')
+    expect(providerNameOf('zai', 'zh')).toBe('Z.ai GLM Coding Plan')
+    expect(providerNameOf('zai', 'en')).toBe('Z.ai GLM Coding Plan')
+    expect(providerNameOf('nope', 'zh')).toBeUndefined()
+  })
+})
+
 describe('账号路由键', () => {
-  it('isAccountLabel 只接受小写字母数字开头的连字符标识', () => {
-    for (const value of ['work', 'team-2', '2fa']) expect(isAccountLabel(value)).toBe(true)
-    for (const value of ['Work', '-x', '', 'a_b', 'a b']) expect(isAccountLabel(value)).toBe(false)
-  })
-
-  it('routeKeyFor 把标识并入路由键，空标识等价于不传', () => {
-    expect(routeKeyFor('github-copilot')).toBe('github-copilot')
-    expect(routeKeyFor('github-copilot', 'work')).toBe('github-copilot-work')
-    expect(routeKeyFor('github-copilot', '')).toBe('github-copilot')
-  })
-
-  it('labelOf 从路由键还原标识，裸 Provider 键没有标识', () => {
-    expect(labelOf('github-copilot', 'github-copilot')).toBeUndefined()
-    expect(labelOf('github-copilot-work', 'github-copilot')).toBe('work')
+  it('suffixOf 取路由键去掉 Provider 前缀的部分，裸 Provider 键没有后缀', () => {
+    expect(suffixOf('github-copilot', 'github-copilot')).toBeUndefined()
+    expect(suffixOf('github-copilot-2', 'github-copilot')).toBe('2')
   })
 
   it('nextRouteKey 取首个空闲的顺序键', () => {
@@ -48,9 +53,9 @@ describe('账号路由键', () => {
     )
   })
 
-  it('routeDisplayName 多账号时带标识后缀', () => {
+  it('routeDisplayName 多账号时带后缀', () => {
     expect(routeDisplayName('Copilot', undefined)).toBe('Copilot')
-    expect(routeDisplayName('Copilot', 'work')).toBe('Copilot (work)')
+    expect(routeDisplayName('Copilot', '2')).toBe('Copilot (2)')
   })
 
   it('recordKeyFor 生成凭据键 dsh-models/<路由键>', () => {

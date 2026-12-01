@@ -24,7 +24,7 @@ import { zcodeLogin } from '../zhipu/zcode-login'
 import { accountCredentialStore, closedAuthContext, envelopeOf, recordKeyFor } from './credential-store'
 import type { AccountEnvelope } from './credential-store'
 import { notifyPiAiEvent, restatePiAiPrompt } from './flows'
-import { isAccountLabel, labelOf, nextRouteKey, RECORD_SCOPE, routeDisplayName, routeKeyFor } from './keys'
+import { nextRouteKey, RECORD_SCOPE, routeDisplayName, suffixOf } from './keys'
 import {
   buildAccountModels,
   fetchLiveModelIds,
@@ -32,6 +32,8 @@ import {
   modelsDevModels,
   modelsDevProviderId,
 } from './listing'
+import { providerNameOf } from './names'
+import type { UiLanguage } from './names'
 import type { PiAiProvidersModule } from './pi-ai'
 import { AuthAttemptRelay } from './relay'
 import type {
@@ -47,6 +49,7 @@ import type {
 export interface AccountProvider {
   id: string
   kind: AccountKind
+  /** pi-ai 给这种登录起的名字：官方授权面登记登录流程时用。 */
   loginLabel: string
   /** pi-ai 的内置 Provider：端点、协议与静态目录都取自它。 */
   family: Provider
@@ -118,6 +121,8 @@ export interface RuntimeOptions {
   modelsDev: () => ModelsDevCatalog | null
   /** 镜像最近一次失败的原因，目录不可用时随清单下发。 */
   modelsDevError?: () => string | undefined
+  /** 起始界面语言：浏览器连上来上报之前的名字用它取，缺省 en。 */
+  language?: UiLanguage
   fetch?: typeof fetch
 }
 
@@ -142,6 +147,13 @@ function zcodeGrantOf(envelope: AccountEnvelope | undefined): ZcodeGrant | undef
     refreshToken: grant.refreshToken,
     profile: grant.profile ?? { name: '' },
   }
+}
+
+/** 智谱账号的登录用户名；OAuth 账号的凭据里没有可读的账号身份，返回 undefined。 */
+function profileNameOf(envelope: AccountEnvelope | undefined): string | undefined {
+  if (envelope?.kind !== 'zcode') return undefined
+  const name = (envelope.credential as Partial<ZcodeGrant> | null)?.profile?.name
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : undefined
 }
 
 async function* rejectOnAuthFailure(
@@ -206,6 +218,7 @@ export class AccountRuntime {
   private readonly modelsDev: () => ModelsDevCatalog | null
   private readonly modelsDevError: () => string | undefined
   private readonly fetcher: typeof fetch
+  private language: UiLanguage
   private readonly store: CredentialStore
   private readonly adapter: AccountAdapter
   private providers: readonly AccountProvider[]
@@ -232,6 +245,7 @@ export class AccountRuntime {
     this.modelsDev = options.modelsDev
     this.modelsDevError = options.modelsDevError ?? (() => undefined)
     this.fetcher = options.fetch ?? fetch
+    this.language = options.language ?? 'en'
     this.store = accountCredentialStore(options.ctx, (key) => {
       const provider = this.targets.get(key) ?? this.accounts.get(key)?.provider
       return provider === undefined ? undefined : { kind: provider.kind, id: provider.id }
@@ -277,28 +291,41 @@ export class AccountRuntime {
     const providers: AccountProviderWire[] = this.providers.map((provider) => ({
       id: provider.id,
       kind: provider.kind,
-      loginLabel: provider.loginLabel,
+      name: this.nameOf(provider),
     }))
     const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => ({
       key: entry.key,
       provider: entry.provider.id,
-      label: labelOf(entry.key, entry.provider.id),
+      displayName: this.displayNameOf(entry.key, entry.provider),
+      suffix: this.accountSuffix(entry.key, entry.provider),
       error: this.conflicts.get(entry.key),
       models: entry.listing?.models.map(modelWireOf),
       degraded: entry.listing?.degraded,
-      profile: zcodeGrantOf(entry.envelope)?.profile,
     }))
     const attempt = this.attemptKey()
-    const account = attempt === undefined ? undefined : this.accounts.get(attempt)
+    const target = attempt === undefined ? undefined : this.accountOrTarget(attempt)
     return {
       runtime: { ok: true },
       providers,
       accounts,
       attempt:
-        attempt === undefined
+        attempt === undefined || target === undefined
           ? null
-          : { key: attempt, provider: account?.provider.id ?? this.targets.get(attempt)?.id ?? '' },
+          : {
+              key: attempt,
+              provider: target.id,
+              name: this.displayNameOf(attempt, target),
+            },
     }
+  }
+
+  /** 界面语言变化：注册表只在注册那一刻读显示名，已注册的路由换名后要重注册一遍。 */
+  setLanguage(language: UiLanguage): void {
+    if (language === this.language) return
+    this.language = language
+    if (this.held.size === 0) return
+    this.commitProfiles([...this.held])
+    this.registration?.replace([...this.held])
   }
 
   /** 从凭据记录重建账号集合；多次并发调用合并为「当前这次 + 至多一次补拉」。 */
@@ -379,7 +406,25 @@ export class AccountRuntime {
       changed = true
     }
     // profiles 是适配器快照的身份：没变化就不重建，免得每次令牌刷新都换一轮集合。
-    if (changed) this.commitProfiles([...this.held])
+    if (changed) {
+      this.commitProfiles([...this.held])
+      return
+    }
+    // 重新登录可能换了账号：路由名跟着变，已注册的路由要换名重注册。
+    if (this.routesRenamed()) {
+      this.commitProfiles([...this.held])
+      this.registration?.replace([...this.held])
+    }
+  }
+
+  private routesRenamed(): boolean {
+    return [...this.held].some((key) => {
+      const entry = this.accounts.get(key)
+      return (
+        entry !== undefined &&
+        this.profiles.get(key)?.displayName !== this.displayNameOf(entry.key, entry.provider)
+      )
+    })
   }
 
   private commitProfiles(keys: readonly string[]) {
@@ -393,7 +438,7 @@ export class AccountRuntime {
 
   private profileOf(entry: AccountEntry): ResolvedPiAiProviderProfile {
     const { key, provider } = entry
-    const displayName = routeDisplayName(provider.family.name, labelOf(key, provider.id))
+    const displayName = this.displayNameOf(key, provider)
     // 集合按 provider 字段匹配模型，路由键替换掉内置目录的 Provider id。
     const models = (entry.listing?.models ?? provider.family.getModels()).map((model) => ({
       ...model,
@@ -566,19 +611,33 @@ export class AccountRuntime {
     return provider
   }
 
+  private nameOf(provider: AccountProvider): string {
+    return providerNameOf(provider.id, this.language) ?? provider.family.name
+  }
+
+  /** 模型选择器、账号行与登录弹窗共用的路由名：Provider 名，多账号时带后缀。 */
+  private displayNameOf(key: string, provider: AccountProvider): string {
+    return routeDisplayName(this.nameOf(provider), this.accountSuffix(key, provider))
+  }
+
+  /** 路由名括号里的后缀：登录用户名优先，没有的用路由键去掉 Provider 前缀的部分。 */
+  private accountSuffix(key: string, provider: AccountProvider): string | undefined {
+    return profileNameOf(this.accounts.get(key)?.envelope) ?? suffixOf(key, provider.id)
+  }
+
+  /** 进行中登录的目标：已有账号取账号，新账号取登录开始前登记的目标。 */
+  private accountOrTarget(key: string): AccountProvider | undefined {
+    return this.accounts.get(key)?.provider ?? this.targets.get(key)
+  }
+
   /** 为新账号选定路由键并立即开始登录；登录成功后记录出现，下一次 sync 即成为账号。 */
-  startAccount(providerId: string, label?: string): string {
+  startAccount(providerId: string): string {
     const provider = this.providerOf(providerId)
-    if (label !== undefined && !isAccountLabel(label)) {
-      throw new HttpError(400, '账号标识只能使用小写字母、数字与连字符')
-    }
-    const routes = this.ctx.llm.listProviders().map((row) => row.id)
-    const key =
-      label === undefined
-        ? nextRouteKey(providerId, new Set([...this.accounts.keys(), ...routes]))
-        : routeKeyFor(providerId, label)
-    if (this.accounts.has(key)) throw new HttpError(409, `账号标识「${label}」已被使用`)
-    if (routes.includes(key)) throw new HttpError(409, `路由键「${key}」已被其他适配器占用`)
+    // 其他适配器占用的路由键也要避开：撞上会被注册表判为 DUPLICATE_ADAPTER。
+    const key = nextRouteKey(
+      providerId,
+      new Set([...this.accounts.keys(), ...this.ctx.llm.listProviders().map((row) => row.id)]),
+    )
     this.targets.set(key, provider)
     this.ensureFlow(key, provider)
     try {

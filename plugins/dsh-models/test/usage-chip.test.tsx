@@ -19,15 +19,15 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   useDismissOnOutsidePointer: () => {},
 }))
 
-function account(key: string, provider: string, label?: string): AccountWire {
+function account(key: string, provider: string, suffix?: string): AccountWire {
   return {
     key,
     provider,
-    label,
+    displayName: provider,
+    suffix,
     error: undefined,
     models: [],
     degraded: undefined,
-    profile: undefined,
   }
 }
 
@@ -58,7 +58,7 @@ describe('ProviderUsageChip 可见性', () => {
     providers: [],
     accounts: [
       account('zai-coding-cn', 'zai-coding-cn'),
-      account('github-copilot-work', 'github-copilot', 'work'),
+      account('zai-coding-cn-2', 'zai-coding-cn', '李四'),
     ],
     attempt: null,
     busyKey: null,
@@ -73,8 +73,8 @@ describe('ProviderUsageChip 可见性', () => {
     expect(chip({ ...ready, runtime: { ok: false, reason: 'x' }, accounts: [] }, 'zai-coding-cn')).toBe('')
   })
 
-  it('标签用 Provider 短名，多账号带标识后缀；用量按路由键查询', () => {
+  it('标签用 Provider 短名，多账号带路由名里的后缀；用量按路由键查询', () => {
     expect(chip(ready, 'zai-coding-cn')).toContain('aria-label="智谱用量加载中"')
-    expect(chip(ready, 'github-copilot-work')).toContain('aria-label="Copilot · work用量加载中"')
+    expect(chip(ready, 'zai-coding-cn-2')).toContain('aria-label="智谱 · 李四用量加载中"')
   })
 })

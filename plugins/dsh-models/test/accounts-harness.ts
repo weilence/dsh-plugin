@@ -19,6 +19,7 @@ import { createModels, envApiKeyAuth } from '@earendil-works/pi-ai'
 import type { Credential, Model, OAuthAuth, Provider, ProviderAuthInteraction } from '@earendil-works/pi-ai'
 import { vi } from 'vitest'
 import type { ModelsDevCatalog } from '../src/catalog/types'
+import type { UiLanguage } from '../src/accounts/names'
 import type { PiAiProvidersModule } from '../src/accounts/pi-ai'
 import { AccountRuntime, accountProvidersOf } from '../src/accounts/runtime'
 import { RECORD_SCOPE } from '../src/accounts/keys'
@@ -297,6 +298,7 @@ export function createRuntime(
   options: {
     modelsDev?: () => ModelsDevCatalog | null
     modelsDevError?: () => string | undefined
+    language?: UiLanguage
     fetch?: typeof fetch
   } = {},
 ): AccountRuntime {
@@ -306,6 +308,7 @@ export function createRuntime(
     providers: accountProvidersOf(providers),
     modelsDev: options.modelsDev ?? (() => null),
     ...(options.modelsDevError === undefined ? {} : { modelsDevError: options.modelsDevError }),
+    ...(options.language === undefined ? {} : { language: options.language }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   })
 }

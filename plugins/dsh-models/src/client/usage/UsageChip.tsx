@@ -335,8 +335,8 @@ export function ProviderUsageChip({ sessionId, directories, locale, store, t }: 
   const active = locale.getLocale().active
   const account = route === null ? undefined : accounts.accounts.find((entry) => entry.key === route)
   if (route === null || account === undefined || accounts.status !== 'ready') return null
-  // 胶囊空间有限：用量用 Provider 短名，多账号时带标识后缀。
+  // 胶囊空间有限：用量用 Provider 短名，多账号时带路由名里的后缀。
   const family = providerName(account.provider, active)
-  const label = account.label === undefined ? family : `${family} · ${account.label}`
+  const label = account.suffix === undefined ? family : `${family} · ${account.suffix}`
   return <UsagePill key={route} accountKey={route} label={label} locale={locale} t={t} />
 }
