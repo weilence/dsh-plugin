@@ -1,6 +1,6 @@
 # docs/spec.md——功能与行为规格
 
-本文件承载 dsh-models 的功能与行为规格：插件定位、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
+本文件承载 dsh-models 的功能与行为规格：插件定位、实现约束、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
 
 ## 定位
 
@@ -9,6 +9,18 @@
 - 同一 Provider 支持多个账号：路由键自动编号（`<providerId>`、`<providerId>-2`、`-3`…），添加时不给账号起名；账号靠登录身份区分——智谱账号的路由名带登录用户名，没有用户名的 OAuth 账号用序号。
 - 官方「模型」设置页（`ui-settings-models`）原样并存：API Key 型 Provider 在那里手填；路由键与官方手填 Provider 同名时本插件的账号报冲突，不改名、不抢占。
 - 职责边界：host half 拥有全部凭据与协议（登录、PAT 签发、清单拉取、用量查询）；client half 只做展示与交互。
+
+## 实现约束
+
+- 凭据绝不下发浏览器：API Key、PAT、订阅令牌只留在 host；账号目录与登录事件流只含展示数据，Host 错误消息不含响应正文与令牌。
+- 账号 = 一条凭据记录 `dsh-models/<routeKey>`，载荷是 `AccountEnvelope`（`accounts/credential-store.ts`）；账号集合以记录为准——任何变更经 `credentials/record-updated` → `sync()` 重建，不在内存里另存账号状态。
+- 路由键自动编号（`<providerId>`、`-2`、`-3`…）：添加账号不让用户起名，凭据键不按用户名生成（键在登录开始前必须确定，且字符集放不下用户名）；路由名 = Provider 的界面语言名 + 括号后缀（登录用户名优先，没有则键后缀）；路由冲突（`DUPLICATE_ADAPTER`）按账号报告原因，禁止静默改名。
+- 登录一律走官方 `ctx.authorization`（`registerFlow` + `begin`）：decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝；空字符串是合法应答（提交按钮不得因空输入禁用）。
+- 智谱账号的请求鉴权是项目 PAT（`zhipu/project-token.ts`）：同时供给官方适配器的 `resolveApiKey` 与 pi-ai 的 `apiKey` 选项（缺任一侧请求都会判「未配置」）；PAT 只缓存在内存，鉴权失败（`AUTH`）即作废。
+- 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型），有模型列表接口的 Provider 再经 `/models` 过滤——接口只做过滤、失败或过滤后为空即不过滤；pi-ai 认识的模型沿用 pi-ai 的协议定义与档位表，不认识的按同族内置模型为模板合成，档位只按 models.dev 的 effort 值、以 pi-ai 的档位表约定推导。
+- 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与 catalog 对齐。
+- 路由显示名以 Host 为唯一来源并随界面语言：名字表在 `accounts/names.ts`，client 启动 / 语言切换 / 连接重建时上报界面语言，Host 换名后 `replace` 重注册（重新登录换成别的账号时同样）；client 不自带 Provider 名词典，账号行与登录弹窗只显示 Host 下发的字符串。
+- Host↔client 传语义不传文案：Host 补的登录提示带 `hint`（`openLink` / `enterCode`）由 client 按词典渲染，Provider 自带的说明原样展示，Host 原因用 `{text}` 原样展示。
 
 ## 结构导览（每文件一行）
 

@@ -8,6 +8,13 @@
 - 插件不代管凭据：站点只存根地址，认证走用户自己的 glab 登录态（keyring / 配置文件 / 用户自己的 `GITLAB_TOKEN` 环境变量均可）；执行时 env 只注入 `GITLAB_HOST` 选站。
 - HTTP 层走 `@dsh-plugins/shared/http` 的同源请求约束（回环 Host 校验、`sec-fetch-site` 跨站拒绝、请求体上限）；读取走 `@dsh-plugins/shared` 的 errMsg，host↔client wire 类型集中在 `src/shared.ts`。
 
+## 实现约束
+
+- 单工具架构是定稿需求：新增能力优先扩展工具描述里的速查或依赖 glab 子命令，不拆语义工具；确需第二个工具时先回到方案层（理由见 [decisions.md](decisions.md)）。
+- `runGlab` 是唯一的 spawn 出口：新调用路径（面板探测、连接测试等）必须走它，超时 / 取消 / 有界捕获不得绕过。
+- 超时与取消语义分离：`timeoutSec` 到点返回已捕获产物（`timedOut: true`），调用方 `exec.signal` 取消必须原样抛 `signal.reason`——包成普通 Error 会破坏宿主管道的 ABORTED 语义。
+- 测试注入 seam 只有两个：`ApplyOptions.runGlab`（spawn 替身）与 `ApplyOptions.glab`（二进制探测结果）；不要为测试增加环境分支。
+
 ## 结构导览
 
 - `src/index.ts`：apply 装配。`inject: ['tools', 'webServer', 'configEditor']`（三项都是核心依赖，缺席即整行不激活）。先 `sites.refresh()` 建快照，再注册工具与五条面板路由（sites / cwd 桥 / save / delete / test）；`ApplyOptions`（runGlab / glab）是测试注入 seam。`testSite` 是连接测试的实现（`glab api user --hostname <host>`，探测失败是 200 + ok/reason 的结论而不是异常）。

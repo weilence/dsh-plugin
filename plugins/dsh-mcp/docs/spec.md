@@ -9,6 +9,15 @@
 - HTTP 层走与 dsh-skills 同一套同源请求约束：回环 Host 校验（拒绝 DNS-rebinding）、`sec-fetch-site` 跨站拒绝、2 MiB 请求体上限，统一经 `@dsh-plugins/shared/http`（机制见根 `docs/architecture.md`）；写操作仅作用于两份 `.mcp.json`，tmp+mv 原子落盘。
 - 双 half 架构、生效边界、多语言词典、面板原语等全仓约定见根 `docs/architecture.md` / `docs/i18n.md` / `docs/panel.md`；本文只记插件特有事实与偏离。
 
+## 实现约束
+
+- 只动自己 `mcpx-` 前缀条目：行 id 被其他插件占用时跳过并告警，不劫持；patch 行与其他插件的 MCP 行一律不读取、不展示、不修改。
+- 写请求一律携带读取时的 revision（内容哈希），冲突即 409 提示刷新，不得盲目覆盖。
+- 挂载 diff（create / update / remove）全走 `ctx.loader` 运行时 API 当场生效，无 HMR、无重启依赖，不写 patch。
+- `.mcp.json` 写回保留键集与键序（含未知键与顶层额外键），无效条目原样保留、不代改。
+- `loader.create` 必须带稳定 id 传入（运行时原样保留，类型上做一次收窄），diff 依赖它。
+- stdio 探测 spawn 用 cross-spawn（与官方 StdioClientTransport 同源），禁用 `node:child_process` + `shell: true`。
+
 ## 结构导览
 
 - `src/index.ts`：host half，六个 HTTP 路由（list / cwd / save / check / set-enabled / delete）+ 启动重放、文件 watcher、工作区档 cwd 跟随。

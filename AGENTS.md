@@ -1,8 +1,8 @@
 # dsh-plugins
 
-面向在本仓库工作的 coding agent。面向用户的文档（各插件的功能与安装）见根与插件 README；仓库与插件内部文档按渐进式发现组织：AGENTS.md 只留关键约束与文档索引，细节在 docs/——仓库级见下方文档索引，插件级在 `plugins/<name>/docs/`；**修改 `plugins/<name>/` 下的代码前，先读该目录的 AGENTS.md，行为细节按其索引读 docs/**。
+面向在本仓库工作的 coding agent。面向用户的文档（各插件的功能与安装）见根与插件 README；仓库与插件内部文档按渐进式发现组织：AGENTS.md 只留关键约束与文档索引，细节在 docs/——仓库级见下方文档索引，插件级在 `plugins/<name>/docs/`；**修改 `plugins/<name>/` 下的代码前，先读该目录的 `docs/spec.md`，行为细节按其索引读 docs/**。
 
-**AGENTS.md 的修改合并为一次写回**：需要改动任何 AGENTS.md（根文件或各插件的）时，先把文件复制到临时目录，在副本上完成全部修改，再一次性复制回原路径——每次改动都会把整份文件重新加载进上下文，多轮零散编辑会重复消耗；单次回写只触发一次加载。
+**AGENTS.md 的修改合并为一次写回**：需要改动本文件时，先把文件复制到临时目录，在副本上完成全部修改，再一次性复制回原路径——每次改动都会把整份文件重新加载进上下文，多轮零散编辑会重复消耗；单次回写只触发一次加载。
 
 ## 仓库布局
 
@@ -35,4 +35,4 @@
 - [docs/release.md](docs/release.md)：版本与发布陷阱（engines / catalog 规则背景、发布流程）。
 - [docs/testing.md](docs/testing.md)：测试约定（单测 / 集成分层、运行方式）。
 - [docs/code-style.md](docs/code-style.md)：结构、类型、注释、措辞、格式、提交与验证规范——必须遵循。
-- 插件：`plugins/<name>/AGENTS.md`（插件关键约束与文档索引）+ `plugins/<name>/docs/`（按插件内容组织的行为规格、约束背景与测试地图等）。
+- 插件：`plugins/<name>/docs/spec.md`（插件定位、关键约束与文档索引）+ 同目录其余文档（按插件内容组织的行为细节、约束背景与测试地图等）。

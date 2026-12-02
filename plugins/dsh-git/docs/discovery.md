@@ -21,7 +21,7 @@
 ## 仓库判定与扫描
 
 - 三类判定：目录含 `.git` 目录（standard）；含 `.git` 文件（linked，按 `gitdir:` 指针解析真实 git 目录，相对 / 绝对路径均可）；目录直接含 HEAD + objects + refs（bare）。
-- 分支解析 `HEAD`（`ref: refs/heads/` 前缀剥离；detached 40 位十六进制给短提交号）；远端解析 `config` 的 `[remote "origin"]` url；扫描发现链路全部读文件、不 spawn git（见 [AGENTS.md](../AGENTS.md)「数据链路分界」）。
+- 分支解析 `HEAD`（`ref: refs/heads/` 前缀剥离；detached 40 位十六进制给短提交号）；远端解析 `config` 的 `[remote "origin"]` url；扫描发现链路全部读文件、不 spawn git（见 [spec.md](spec.md)「数据链路分界」）。
 - 扫描语义：发现仓库后继续下探工作树（能发现嵌套仓库与子模块），但不进入 `.git` 内部、剪枝目录（`node_modules` 等，`scan.ts` 的 `PRUNED_DIRS`）与裸仓库内部；符号链接目录不跟随（dirent 判定天然如此）。
 - 深度 / 目录 / 仓库三上限（默认 6 / 20 000 / 500）超限置 `truncated`；深度之外未访问不算截断。
 - `relPath` 是 wire / 展示字段，统一 `/` 分隔：`path.relative` 结果 `split(sep).join('/')`（Windows 产出 `\` 须规范化，为何不可替换字面反斜杠见下方「陷阱」）。
@@ -56,7 +56,7 @@
 ## 陷阱
 
 - `relPath` 规范化只能 `split(sep).join('/')`，不可对字符串替换字面反斜杠——POSIX 上反斜杠是合法文件名字符，字面替换会破坏路径。
-- 扫描发现链路不得 spawn git（见 [AGENTS.md](../AGENTS.md)「数据链路分界」）。
+- 扫描发现链路不得 spawn git（见 [spec.md](spec.md)「数据链路分界」）。
 - 事件时间取词的固定点位：目录右键菜单 label、`formatTime` / `formatRelative`——取词时机写错文案会定格（机制见根 docs/i18n.md）。
 
 ## 取舍

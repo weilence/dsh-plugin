@@ -1,6 +1,6 @@
 # dsh-notify 行为与陷阱
 
-本文件承载 @weilence/dsh-notify 的行为规格与陷阱：插件定位、结构导览、事件订阅与通知投递语义、host 路由。
+本文件承载 @weilence/dsh-notify 的行为规格与陷阱：插件定位、结构导览、实现约束、事件订阅与通知投递语义、host 路由。
 
 ## 定位
 
@@ -8,6 +8,11 @@
 - 仅主代理会话的完成、提问与审批会通知，子代理不通知；通知标题为会话名。
 - 点击通知切换到对应会话并聚焦页面。
 - 设置面板为 `settings.section` 独立「完成通知」菜单页：通知权限请求、开关与测试按钮；无持久化配置，开关为运行态。
+
+## 实现约束
+
+- 提问 / 审批监听必须走 `sessionStatus` 汇聚点，直接 `$on` waterfall 事件收不到（缘由见下方「事件订阅与通知投递语义」）。
+- spawn `dsh://open` 前必须从子进程环境清掉 `ELECTRON_RUN_AS_NODE`，否则 Electron 以纯 Node 模式启动、不解析协议参数（详见下方「host 路由」）。
 
 ## 结构导览
 
@@ -32,3 +37,8 @@
 ## 陷阱
 
 - 组件 props 的 `t` 用本插件窄类型 `NotifyT`（`TranslateNS<'dsh-notify'>`），不要用宽域 `Translate`（缘由见根 [docs/i18n.md](../../../docs/i18n.md)）；单测取词用 `test/i18n.ts` 的 `makeT`。
+
+## 文档索引
+
+- [docs/tests.md](tests.md)：测试地图——每个测试文件覆盖什么、如何运行。
+- [README.md](../README.md)：面向用户的功能、安装与使用说明。

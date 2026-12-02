@@ -1,11 +1,23 @@
 # 功能与行为规格（@weilence/dsh-skills）
 
-本文件承载插件的功能与行为规格（是什么 / 怎么表现）：插件定位、结构导览、扫描 / 校验 / frontmatter round-trip / Git 安装更新链路、面板行为语义；易错点见 [traps.md](traps.md)，决策理由见 [decisions.md](decisions.md)，测试见 [tests.md](tests.md)。
+本文件承载插件的功能与行为规格（是什么 / 怎么表现）：插件定位、心智模型、实现约束、结构导览、扫描 / 校验 / frontmatter round-trip / Git 安装更新链路、面板行为语义；易错点见 [traps.md](traps.md)，决策理由见 [decisions.md](decisions.md)，测试见 [tests.md](tests.md)。
 
 ## 插件定位
 
 - 侧栏「Skills 管理」全局面板插件：直接扫描四个标准技能根（与官方 skill-filesystem provider 同一套发现与校验规则）再合并全局注册表的只读来源；对可写根新建 / 编辑 / 删除，Git 仓库技能安装与更新跟踪。
 - 根与可写性（README「管理范围与安全边界」表，内部规格）：可写——`<项目根>/.dsh/skills`（rank 100）、`<项目根>/.agents/skills`（200）、`~/.dsh/skills`（400）、`~/.agents/skills`（500）；只读——`customSkillDirs`（300）、内置技能目录 bundled（600）。
+
+## 心智模型
+
+- 数据源：读侧以**直接扫描**为主——官方 web/desktop 组合刻意禁用 host 级 skill-filesystem（本地发现归各 agent preset 的 scoped 层），全局 `ctx.skills` 注册表默认为空，仅作只读补充（`ctx.get('skills')` 可选访问，不可用时降级）。
+- 管理范围：固定两档（用户级 / 当前工作区 + 用户级），工作区档跟随主视图会话 cwd（sessions 快照 `retainedBy.mainView > 0`），不提供任意目录选择。
+- 名称与形态：技能名锁定为文件名不可编辑，改名或单文件 ↔ 目录包互转一律删除后新建；更深嵌套路径不是官方可发现的技能实体。
+
+## 实现约束
+
+- 写文件用 node:fs 直接落盘。
+- frontmatter round-trip 只重写已知键行，未知字段 / 注释 / 空行原样保留在原位——新增可编辑键时保持行级替换性质。
+- 根归属判定保持字面 + realpath 双变体（容忍 home 重定向 / 符号链接 / 大小写差异）。
 
 ## 结构导览
 
@@ -29,7 +41,7 @@
 
 ## frontmatter round-trip
 
-- 保存做行级已知键替换：只重写已知键行，未知 frontmatter 字段（如 `license`、`metadata:` 块）、注释与空行原样保留在原位（约束见 AGENTS.md「实现约束」节，新增可编辑键的防错见 [traps.md](traps.md)）。
+- 保存做行级已知键替换：只重写已知键行，未知 frontmatter 字段（如 `license`、`metadata:` 块）、注释与空行原样保留在原位（约束见上方「实现约束」节，新增可编辑键的防错见 [traps.md](traps.md)）。
 
 ## Git 安装与更新链路
 

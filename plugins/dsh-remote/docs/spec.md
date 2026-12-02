@@ -1,4 +1,8 @@
-# dsh-remote
+# docs/spec.md — 运行模型与强制约定
+
+本文件承载 dsh-remote 的定位、运行模型与强制约定；部署、连接、同步、面板与测试的细节按文末「文档索引」读 docs/ 其余文件。
+
+## 定位
 
 侧栏「远程开发」全局面板插件（`@weilence/dsh-remote`）：经 OpenSSH 在远端机部署并管理一套完整 dsh web 实例（连接内含远端部署），提供环境同步（skills / MCP / 插件 / 系统提示词）与 dsh-sessions 使用的已连接远端传输通道。
 
@@ -18,11 +22,11 @@
 
 ## 文档索引
 
-- [docs/deploy.md](docs/deploy.md)：部署与版本治理——前置条件、部署段、systemd 单元与端口策略、就绪等待、双口径、升级与 drift、payload 打包传输。
-- [docs/connection.md](docs/connection.md)：连接与隧道——认证矩阵与口令通道、状态机与持久化、本地隧道、心跳健康、自动重连、dsh-sessions 传输通道。
-- [docs/sync.md](docs/sync.md)：环境同步——四类同步、比对判据、同步面板交互。
-- [docs/panel.md](docs/panel.md)：面板交互——连接卡片、toast 常驻显示点、连接表单与口令补录、国际化插件特有约定。
-- [docs/tests.md](docs/tests.md)：测试地图——每个测试文件覆盖什么，单测 / 集成如何运行。
-- [README.md](README.md)：面向用户的功能、前置条件与安装。
+- [docs/deploy.md](deploy.md)：部署与版本治理——前置条件、部署段、systemd 单元与端口策略、就绪等待、双口径、升级与 drift、payload 打包传输。
+- [docs/connection.md](connection.md)：连接与隧道——认证矩阵与口令通道、状态机与持久化、本地隧道、心跳健康、自动重连、dsh-sessions 传输通道。
+- [docs/sync.md](sync.md)：环境同步——四类同步、比对判据、同步面板交互。
+- [docs/panel.md](panel.md)：面板交互——连接卡片、toast 常驻显示点、连接表单与口令补录、国际化插件特有约定。
+- [docs/tests.md](tests.md)：测试地图——每个测试文件覆盖什么，单测 / 集成如何运行。
+- [README.md](../README.md)：面向用户的功能、前置条件与安装。
 
 全仓约定（双 half 架构、多语言、面板原语、测试分层等）见根 AGENTS.md 文档索引所列的根 docs/ 文档。

@@ -1,4 +1,8 @@
-# dsh-sessions
+# docs/spec.md — 定位与强制约定
+
+本文件承载 dsh-sessions 的定位与强制约定；磁盘手术、菜单与弹窗、测试的细节按文末「文档索引」读 docs/ 其余文件。
+
+## 定位
 
 侧栏会话行「…」菜单插件：跨工作区迁移与迁移 Agent 预设，弹窗统一挂在 `shell.overlay`。
 
@@ -13,9 +17,9 @@
 - 迁移 / 预设路由共用同一全局存储互斥（`src/index.ts` 的 `exclusive`），新增变更路由必须接入。
 - 菜单条目只发起请求不持有弹窗：迁移 / 预设弹窗统一由 `shell.overlay` 常驻条目分发（`src/client/dialogs.tsx`）；成功横幅由常驻条目持有并关闭弹窗，失败与校验反馈行内常驻于弹窗。
 
-## 文档
+## 文档索引
 
-- [docs/surgery.md](docs/surgery.md)：磁盘手术域——迁移到工作区 / 预设迁移的行为语义、陷阱与取舍，host 路由守卫与存储根边界。
-- [docs/menu.md](docs/menu.md)：菜单与弹窗域——菜单条目 / 闸门 / 弹窗分发的行为语义、陷阱与取舍。
-- [docs/tests.md](docs/tests.md)：测试地图——每个测试文件覆盖什么、如何运行。
-- [README.md](README.md)：面向用户的功能介绍与操作指南；内部规格以 docs/ 为准。
+- [docs/surgery.md](surgery.md)：磁盘手术域——迁移到工作区 / 预设迁移的行为语义、陷阱与取舍，host 路由守卫与存储根边界。
+- [docs/menu.md](menu.md)：菜单与弹窗域——菜单条目 / 闸门 / 弹窗分发的行为语义、陷阱与取舍。
+- [docs/tests.md](tests.md)：测试地图——每个测试文件覆盖什么、如何运行。
+- [README.md](../README.md)：面向用户的功能介绍与操作指南；内部规格以 docs/ 为准。

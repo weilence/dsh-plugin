@@ -1,12 +1,17 @@
 # docs/spec.md — 行为规格
 
-本文件承载 dsh-atlassian 的功能与行为规格：插件定位、结构导览、站点与凭据模型、工具 / 命令 / 卡片语义、生效链路。陷阱与防错见 [traps.md](traps.md)，人拍板的取舍见 [decisions.md](decisions.md)，测试覆盖见 [tests.md](tests.md)。
+本文件承载 dsh-atlassian 的功能与行为规格：插件定位、强制约定、结构导览、站点与凭据模型、工具 / 命令 / 卡片语义、生效链路。陷阱与防错见 [traps.md](traps.md)，人拍板的取舍见 [decisions.md](decisions.md)，测试覆盖见 [tests.md](tests.md)。
 
 ## 插件定位
 
 - Atlassian 集成插件：host half 直连 Jira / Confluence REST（Cloud + Server/DC 双形态），注册五个只读模型工具与 `/jira`、`/conf` 命令；client half 在插件详情页提供站点配置面板与 `tool.call.toolview` 工具卡片。
 - M1 范围只读（附件下载到本地缓存是只读链路的一部分）；写操作（评论 + 状态流转）、@ 候选、主面板工作台、事件自动化是后续里程碑，未实现。
 - 面向用户的功能介绍与安装说明见 [README.md](../README.md)。
+
+## 强制约定
+
+- 命令 handler 禁止网络调用——它是人类直达通道，不是模型代理。
+- 新增工具必须同步定义 output schema、render、presentationMeta 与卡片（kind 判别 + client 守卫），四件套缺一卡片就静默回落通用卡。
 
 ## 结构导览
 
@@ -53,7 +58,7 @@
 - `/jira <与 Jira 相关的请求>`：AI 自行构造 JQL 检索、把相关工单读全后回答，末尾附工单清单。
 - `/conf <主题或问题>`：知识库问答——AI 用 `confluence_search` 检索、把真正相关的文档逐篇读完后回答，附文档清单。
 - 命令不带站点参数：站点一律由配置自动关联（见「站点与凭据模型」）。
-- 命令 handler 不做任何网络调用（强制约定见插件 AGENTS.md，取舍理由见 [decisions.md](decisions.md)）：校验输入后组织一句提示经 `agent.steer()` 提交，查询与展示全部由模型用工具完成。
+- 命令 handler 不做任何网络调用（强制约定见上方「强制约定」，取舍理由见 [decisions.md](decisions.md)）：校验输入后组织一句提示经 `agent.steer()` 提交，查询与展示全部由模型用工具完成。
 
 ## 卡片语义
 

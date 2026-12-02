@@ -19,7 +19,7 @@
 - storage 正文里的 CDATA 被 `<[^>]+>` 剥标签正则吞掉，stripTags 前必须先解包。
 - rest 软超时与调用方取消合流时，取消要原样抛 AbortError——包成 HttpError 会破坏宿主管道的 ABORTED 语义（行为定义见 [spec.md](spec.md)「结构导览」`src/rest.ts`）。
 - `agent.steer(createUserMessage({ content, source: { kind: 'user' } }))` 是命令提交模型的唯一通道（`dsh-plan-mode` 先例）；`agent.inject` 不唤醒 agent。
-- 命令 handler 禁止网络调用（强制约定见插件 AGENTS.md，取舍理由见 [decisions.md](decisions.md)）。
+- 命令 handler 禁止网络调用（强制约定见 [spec.md](spec.md)「强制约定」，取舍理由见 [decisions.md](decisions.md)）。
 - 附件下载链路易漏点：`issue()` 的 fields 要显式带 `attachment`（同 description 的裁剪语义）；附件 id 无项目键线索，多站点时 `site` 参数要显式传（fail explicitly）。
 - 工作区关联的 cwd 依赖 Web 客户端上报，勿改成猜进程 cwd——与 dsh-mcp 工作区档同前提（客户端未连时的回落行为见 [spec.md](spec.md)「站点与凭据模型」）。
 - 「测试连接」与工具走同一 client 构造（入参已归一的 `ProductSite`），别在路由里单独拼 URL；Server / DC 两个应用的令牌不通用，别跨产品复用。
