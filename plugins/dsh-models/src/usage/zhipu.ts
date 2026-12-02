@@ -90,6 +90,17 @@ export function parseQuota(body: QuotaWireBody): QuotaWindow[] {
   return windows
 }
 
+// 传输类失败（fetch 抛 TypeError / DOMException：DNS、断连、超时）意味着没有拿到
+// 应答，原样抛出交由服务层降级；拿到应答后的失败（HTTP 状态、坏 JSON、体积超限、
+// success:false）归入 UsageResult 如实上报。导出供服务层判别与单测。
+export function isTransportError(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    error instanceof DOMException ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  )
+}
+
 /** 用账号当前的请求凭据（PAT）读套餐额度；缓存归调用方，令牌只留在 host half。 */
 export async function fetchZhipuQuota(
   token: string,
@@ -106,6 +117,7 @@ export async function fetchZhipuQuota(
     if (!res.ok) throw new Error(`智谱额度接口返回 HTTP ${res.status}`)
     return { ok: true, windows: parseQuota(JSON.parse(await readBody(res))), queriedAt }
   } catch (error) {
+    if (isTransportError(error)) throw error
     return { ok: false, code: 'unknown', error: errMsg(error) }
   }
 }

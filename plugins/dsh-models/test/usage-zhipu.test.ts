@@ -100,12 +100,25 @@ describe('fetchZhipuQuota', () => {
     expect(res).toMatchObject({ ok: false, code: 'unknown', error: '限流' })
   })
 
-  it('网络错误归为 unknown', async () => {
+  it('非传输类异常（拿到应答后的解析失败等）归为 unknown', async () => {
     const fetchMock = vi.fn(async () => {
       throw new Error('网络中断')
     })
     const res = await fetchZhipuQuota('test-key', { fetch: fetchMock })
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.error).toContain('网络中断')
+  })
+
+  it('传输类失败（断连 / 超时）原样抛出，交由服务层降级', async () => {
+    const disconnect = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    await expect(fetchZhipuQuota('test-key', { fetch: disconnect })).rejects.toThrow(TypeError)
+    const timeout = vi.fn(async () => {
+      throw new DOMException('The operation was timed out', 'TimeoutError')
+    })
+    await expect(fetchZhipuQuota('test-key', { fetch: timeout })).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
   })
 })

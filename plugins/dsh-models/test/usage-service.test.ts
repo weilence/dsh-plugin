@@ -39,16 +39,22 @@ function envelope(provider: string, credential: Record<string, unknown>): Accoun
   }
 }
 
-function setup(envelopes: Record<string, AccountEnvelope>) {
+function setup(
+  envelopes: Record<string, AccountEnvelope>,
+  options: { onWarn?: (message: string) => void } = {},
+) {
   const zhipu = vi.fn<UsageCredentials['zhipuCredential']>(async () => ({ pat: 'pat' }))
   const oauth = vi.fn<UsageCredentials['oauthCredential']>(async (): Promise<ModelAuth> => ({
     apiKey: 'access',
   }))
-  const service = createUsageService({
-    envelopeOf: (key) => envelopes[key],
-    zhipuCredential: zhipu,
-    oauthCredential: oauth,
-  })
+  const service = createUsageService(
+    {
+      envelopeOf: (key) => envelopes[key],
+      zhipuCredential: zhipu,
+      oauthCredential: oauth,
+    },
+    options,
+  )
   return { service, zhipu, oauth }
 }
 
@@ -268,5 +274,92 @@ describe('用量缓存', () => {
     // 旧结果没有落地：缓存里仍是新账号的额度。
     vi.mocked(fetchZhipuQuota).mockResolvedValue({ ok: false, code: 'unknown', error: 'should not refetch' })
     expect(await service.read('z', false)).toMatchObject({ kind: 'quota', windows: [WINDOW] })
+  })
+})
+
+describe('用量降级（传输类失败回退最近成功结果）', () => {
+  // 首次成功后固定进入传输失败状态：断连（TypeError）由智谱适配原样抛出。
+  function degraded(onWarn?: (message: string) => void) {
+    const host = setup({ z: envelope('zai-coding-cn', {}) }, onWarn ? { onWarn } : {})
+    vi.mocked(fetchZhipuQuota)
+      .mockResolvedValueOnce({ ok: true, windows: [WINDOW], queriedAt: 1 })
+      .mockRejectedValue(new TypeError('fetch failed'))
+    return host
+  }
+
+  it('传输类失败回退最近成功结果：同一对象与成功时刻，force 也降级并告警', async () => {
+    const onWarn = vi.fn()
+    const { service } = degraded(onWarn)
+    const good = await service.read('z', true)
+    expect(good).toMatchObject({ kind: 'quota', queriedAt: 1 })
+    const stale = await service.read('z', true)
+    expect(stale).toBe(good)
+    expect(fetchZhipuQuota).toHaveBeenCalledTimes(2)
+    expect(onWarn).toHaveBeenCalledOnce()
+    expect(onWarn.mock.calls[0][0]).toContain('最近成功结果')
+    expect(onWarn.mock.calls[0][0]).toContain('fetch failed')
+  })
+
+  it('降级后按 30 秒节流：期间不再打上游，过期即重试且优先于新鲜的成功缓存', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const { service } = degraded()
+    const good = await service.read('z', false)
+    await service.read('z', true)
+    expect(fetchZhipuQuota).toHaveBeenCalledTimes(2)
+    // 失败后 30 秒内的轮询直接拿旧数据，不重复请求。
+    vi.setSystemTime(10_000)
+    expect(await service.read('z', false)).toBe(good)
+    expect(fetchZhipuQuota).toHaveBeenCalledTimes(2)
+    // 节流过期即重试：尽管成功缓存（at=0）还在 4 分钟内，也不许把重试短路。
+    vi.setSystemTime(31_000)
+    expect(await service.read('z', false)).toBe(good)
+    expect(fetchZhipuQuota).toHaveBeenCalledTimes(3)
+  })
+
+  it('降级结果不落地：重试成功即恢复新数据并清除失败状态', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const { service } = degraded()
+    const good = await service.read('z', false)
+    await service.read('z', true)
+    vi.setSystemTime(31_000)
+    vi.mocked(fetchZhipuQuota).mockResolvedValueOnce({
+      ok: true,
+      windows: [{ ...WINDOW, usedPct: 50 }],
+      queriedAt: 31_000,
+    })
+    const recovered = await service.read('z', false)
+    expect(recovered).toMatchObject({ kind: 'quota', queriedAt: 31_000 })
+    expect(recovered).not.toBe(good)
+    // 失败状态已清除：再次传输失败回退的是新成功结果。
+    await service.read('z', true)
+    expect(await service.read('z', false)).toBe(recovered)
+    expect(fetchZhipuQuota).toHaveBeenCalledTimes(4)
+  })
+
+  it('业务与解析失败不降级：有历史成功时仍如实上报并覆盖缓存', async () => {
+    const { service } = degraded()
+    await service.read('z', false)
+    vi.mocked(fetchZhipuQuota).mockResolvedValue({ ok: false, code: 'unknown', error: '限流' })
+    expect(await service.read('z', true)).toEqual({
+      kind: 'unavailable',
+      key: 'z',
+      code: 'unknown',
+      detail: '限流',
+    })
+    vi.mocked(fetchZhipuQuota).mockRejectedValueOnce(new SyntaxError('Unexpected token'))
+    expect(await service.read('z', true)).toMatchObject({ code: 'unknown', detail: 'Unexpected token' })
+  })
+
+  it('没有历史成功时不降级：传输失败如实上报', async () => {
+    const { service } = setup({ z: envelope('zai-coding-cn', {}) })
+    vi.mocked(fetchZhipuQuota).mockRejectedValue(new TypeError('fetch failed'))
+    expect(await service.read('z', false)).toEqual({
+      kind: 'unavailable',
+      key: 'z',
+      code: 'unknown',
+      detail: 'fetch failed',
+    })
   })
 })

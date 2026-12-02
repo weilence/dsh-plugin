@@ -62,13 +62,18 @@ function useUsage(key: string) {
         const next = await fetchUsage(key, force)
         if (latestRequest.current === sequence) setResult(next)
       } catch (error) {
+        // 请求本身抛错（client↔host 传输失败）保留旧结果不闪红；host 明确应答的
+        // 失败（unavailable）照常覆盖。完全没有历史结果时才以 unavailable 兜底。
         if (latestRequest.current === sequence)
-          setResult({
-            kind: 'unavailable',
-            key,
-            code: 'unknown',
-            detail: error instanceof Error ? error.message : String(error),
-          })
+          setResult(
+            (prev) =>
+              prev ?? {
+                kind: 'unavailable',
+                key,
+                code: 'unknown',
+                detail: error instanceof Error ? error.message : String(error),
+              },
+          )
       } finally {
         if (latestRequest.current === sequence) setRefreshing(false)
       }

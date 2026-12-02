@@ -42,6 +42,8 @@
 - `@earendil-works/pi-ai` 的版本须与宿主 catalog 对齐，两份 pi-ai 的内置目录可能不同；`PiAiProvidersModule` 只在运行时用到 `builtinModels`。
 - 智谱 PAT 缓存以登录令牌为键：令牌更换（重新登录）后不复用旧位置；`AUTH` 失败要立即作废缓存；距过期不足 120 秒即重新签发。
 - Codex 用量实现耦合 pi-ai 的私有凭据记录格式与 OAuth 刷新契约——升级宿主时须复核。
+- 智谱用量的降级判据是传输类失败：`fetchZhipuQuota` 遇 fetch 抛 TypeError / DOMException（没拿到应答）原样抛出交服务层降级；拿到应答后的失败（JSON.parse 的 SyntaxError、响应超体积、`success:false`）归 `ok:false` 如实上报，不得回退旧数据。
+- 用量服务的缓存判断里失败节流必须优先于成功缓存（有失败记录且节流过期就重试；降级回退的对象是缓存里的旧引用，不得回写、不得刷新成功时刻）——否则失败过后新鲜的成功缓存会短路，网络恢复后最多多等一个成功 TTL（4 分钟）才重试。
 
 ## 禁止事项
 

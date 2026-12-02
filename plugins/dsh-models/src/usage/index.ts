@@ -5,7 +5,7 @@ import { CodexQuotaError, codexAccountIdOf, readCodexQuota } from './codex'
 import { copilotCredentialOf, readCopilotQuota } from './copilot'
 import { isUsageFamily, UsageError } from './types'
 import type { ProviderUsage, UsageWindowLabel } from './types'
-import { fetchZhipuQuota } from './zhipu'
+import { fetchZhipuQuota, isTransportError } from './zhipu'
 
 /** 用量服务读取账号凭据的最小面：由账号运行时提供，令牌只留在 host half。 */
 export interface UsageCredentials {
@@ -29,10 +29,20 @@ function unavailable(key: string, error: unknown): ProviderUsage {
   return { kind: 'unavailable', key, code: 'unknown', detail: errMsg(error) }
 }
 
-export function createUsageService(credentials: UsageCredentials, options: { fetch?: typeof fetch } = {}) {
+export interface UsageServiceOptions {
+  /** 请求面；测试注入 fetch 用。 */
+  fetch?: typeof fetch
+  /** 降级到旧数据等值得追查的事件告警（对齐 CatalogMirror 的 onWarn 惯例）。 */
+  onWarn?: (message: string) => void
+}
+
+export function createUsageService(credentials: UsageCredentials, options: UsageServiceOptions = {}) {
   const cached = new Map<string, { value: ProviderUsage; at: number }>()
   const running = new Map<string, Promise<ProviderUsage>>()
   const generations = new Map<string, number>()
+  // 最近一次传输类失败的时刻：30 秒节流的依据（降级期间不反复打上游）。
+  const missedAt = new Map<string, number>()
+  const onWarn = options.onWarn ?? (() => {})
 
   async function readZhipu(key: string): Promise<ProviderUsage> {
     const result = await fetchZhipuQuota((await credentials.zhipuCredential(key)).pat, options)
@@ -102,14 +112,31 @@ export function createUsageService(credentials: UsageCredentials, options: { fet
     const pending = running.get(key)
     if (pending) return pending
     const hit = cached.get(key)
-    if (!force && hit && Date.now() - hit.at < (hit.value.kind === 'unavailable' ? ERR_TTL_MS : OK_TTL_MS))
-      return hit.value
+    const now = Date.now()
+    if (!force) {
+      // 有失败记录时重试优先于成功缓存：节流内直接回最近成功数据，过期即重试——
+      // 网络恢复最多迟一个节流周期才被发现，新鲜的成功缓存不得把重试短路。
+      const missed = missedAt.get(key)
+      if (missed !== undefined) {
+        if (now - missed < ERR_TTL_MS && hit) return hit.value
+      } else if (hit && now - hit.at < (hit.value.kind === 'unavailable' ? ERR_TTL_MS : OK_TTL_MS)) {
+        return hit.value
+      }
+    }
     const generation = generations.get(key) ?? 0
     const task = (async (): Promise<ProviderUsage> => {
       try {
         if (family === 'zai-coding-cn') return await readZhipu(key)
         return family === 'openai-codex' ? await readCodex(key) : await readCopilot(key)
       } catch (error) {
+        // 传输类失败（没拿到应答，当前只有智谱适配会原样抛出）且有最近成功结果：
+        // 降级回旧数据并告警，不落地失败、不覆盖缓存；业务与解析失败照常如实上报。
+        const good = cached.get(key)
+        if (isTransportError(error) && good?.value.kind === 'quota') {
+          missedAt.set(key, Date.now())
+          onWarn(`用量查询失败，继续使用账号「${key}」最近成功结果：${errMsg(error)}`)
+          return good.value
+        }
         return unavailable(key, error)
       }
     })()
@@ -124,7 +151,12 @@ export function createUsageService(credentials: UsageCredentials, options: { fet
           detail: `credentials/record-updated during ${key} query`,
         }
       }
-      cached.set(key, { value, at: Date.now() })
+      // 降级回退的就是缓存里的旧对象（同一引用）：不重写缓存，at 保持成功时刻。
+      if (value !== cached.get(key)?.value) {
+        cached.set(key, { value, at: Date.now() })
+        // 新事实已落地：无论是恢复成功还是如实上报的失败，都结束降级节流。
+        missedAt.delete(key)
+      }
       return value
     })().finally(() => {
       if (running.get(key) === shared) running.delete(key)
@@ -133,10 +165,11 @@ export function createUsageService(credentials: UsageCredentials, options: { fet
     return shared
   }
 
-  /** 账号凭据变化后丢弃该账号的缓存；进行中的查询结果因代次不符不再落地。 */
+  /** 账号凭据变化后丢弃该账号的缓存与降级节流；进行中的查询结果因代次不符不再落地。 */
   function invalidate(key: string) {
     generations.set(key, (generations.get(key) ?? 0) + 1)
     cached.delete(key)
+    missedAt.delete(key)
     running.delete(key)
   }
 

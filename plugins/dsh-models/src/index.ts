@@ -122,7 +122,9 @@ function apply(ctx: Context) {
     })
     void ready.then(
       (instance) => {
-        const usage = createUsageService(instance)
+        const usage = createUsageService(instance, {
+          onWarn: (message) => scoped.logger.warn(`dsh-models: ${message}`),
+        })
         readUsage = (key, force) => usage.read(key, force)
         onRecordUpdated = (key) => {
           usage.invalidate(key)

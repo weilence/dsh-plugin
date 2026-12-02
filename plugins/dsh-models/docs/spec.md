@@ -100,6 +100,7 @@
 - Copilot：从账号凭据读 GitHub OAuth token（`refresh` 字段，不是模型请求用的 Copilot access token），向固定 `api.github.com/copilot_internal/user` 请求，读取 `quota_snapshots.premium_interactions` 的剩余比例、额度和重置时间；仅支持 `github.com` 登录（企业账号返回 `unsupported_account`）；该额度不是会话／每周限额，也不得视为可计费余额（[调研](../../../docs/research/copilot-quota-implementations.md)）。
 - `ProviderUsage`：`{kind:'quota', key, family, windows, queriedAt}` 或 `{kind:'unavailable', key, code, detail}`——`family` 是用量语义的 Provider 分型（`zai-coding-cn` / `openai-codex` / `github-copilot`），`key` 是账号路由键；`code` 为稳定原因码（`not_configured` / `not_signed_in` / `unsupported_account` / `authorization_changed` / `unknown`），client 按码翻译摘要，`detail` 是已脱敏的原始技术详情，unknown 时 detail 即主文案。
 - 缓存：成功结果约 4 分钟、失败结果 30 秒；并发查询共用一次请求；`invalidate(key)` 丢弃缓存并隔离旧账号在途查询（代次不符的结果以 `authorization_changed` 返回、不落地）。凭据记录变化即失效。
+- 降级：智谱查询遇传输类网络失败（fetch 抛 TypeError / DOMException：超时 / 断连 / DNS，`fetchZhipuQuota` 原样抛出）时，若有最近成功结果则降级返回并记宿主日志——`queriedAt` 保持成功时刻，面板「更新于」自证陈旧；降级结果不落地（不刷新成功缓存），失败按 30 秒节流重试且重试优先于新鲜的成功缓存，网络恢复最多迟一个节流周期被发现；拿到应答的业务与解析失败仍如实上报、照常覆盖缓存。client 轮询自身请求失败（client↔host 传输失败）时同样保留上一次结果不闪红，完全没有历史结果才以 unavailable 兜底。
 - 展示：胶囊只在当前会话模型属于账号路由且目录就绪时显示，标签用 Provider 短名、多账号带路由名里的后缀；全部展示文案跟随宿主语言（语言环境取 `ctx.locale` 服务面，client `inject` 声明 `'locale'`，`dsh.client.inject` 注入 `@deepseek-ai/dsh-client-locale`）；中文重置时间用 dayjs 实例 locale（`zh`→`zh-cn`）渲染，其余语言用紧凑时长（`resets in 3h`）；展开态不使用 Pill 的 active 填充，与官方模型选择触发器一致；用量请求与语言解耦。
 
 ## 取舍
@@ -110,4 +111,5 @@
 - 拍板决策：账号清单以 models.dev 目录为准（比 pi-ai 内置目录更新：Copilot 的 mai-code-2、智谱的 glm-5.4 都只在它那里），`/models` 接口只做过滤不做来源——接口独有的模型没有目录元数据，合成不出推理档位。pi-ai 认识的模型沿用 pi-ai 的协议定义，不认识的按同族模板合成；pi-ai 内置目录有而 models.dev 没收录的模型（Copilot 的 gpt-5.5、gemini-3.5~3.7-flash，智谱的 glm-4.6v 等）不再出现，用户确认接受。
 - 拍板决策：路由显示名以 Host 为唯一来源并随界面语言——宿主给第三方路由的名字是注册时定下的单个字符串、宿主侧没有语言服务，所以由 client 上报界面语言、Host 换名重注册。「固定单一语言」与「两处都用 pi-ai 原名」被否：前者在另一种语言的界面里出现错语言的品牌名，后者是 API 目录名（OpenAI Codex (legacy)）不适合订阅场景。代价：宿主刚启动时先显示英文名，多个浏览器语言不同时后到者胜。
 - 拍板决策：添加账号不让用户起名，凭据记录保持一条记录一个账号、键自动编号——同 Provider 的多账号靠登录身份区分，路由名直接带用户名。「登录后按用户名改键」被否：键在登录前必须定下，中文名转不出合法键，重新登录成别的账号时键会变（固定到旧键的会话失效）。「payload 改成账号数组」被否：pi-ai 按 Provider 写凭据、官方授权面按记录键确认提交、变更事件只带记录键，共用记录会让它们互相干扰。OAuth 账号暂用序号兜底，为它们补用户名要逐个 Provider 查用户信息接口，暂不做。
+- 拍板决策：智谱用量只对传输类失败回退最近成功数据，判据是 fetch 抛 TypeError / DOMException（DNS、断连、超时）——拿到应答后的业务失败（`success:false`）与解析失败（坏 JSON、体积超限）如实上报，避免上游格式变更或凭据问题被旧数据永久掩盖。不加请求内重试：client 15 秒轮询本身就是重试环，失败后按 30 秒节流重试，网络恢复最多迟一个节流周期被发现。
 - 拍板决策：Codex 用量直连 `/backend-api/wham/usage` 是权宜方案——当前 DSH 没有由 `llm-pi-ai` 提供的只读用量接口；后续若宿主提供，应优先移除这段直连。
