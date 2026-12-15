@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { ResidentNoticeSlotEntry, selectCls, useWideSettingsDialog } from '@dsh-plugins/client-ui'
+import { MenuSelect, ResidentNoticeSlotEntry, useWideSettingsDialog } from '@dsh-plugins/client-ui'
 import { NoticeRelay } from '@dsh-plugins/client-ui/notice-relay'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -137,20 +137,23 @@ function PromptSection({ t }: PromptSectionProps) {
   return (
     <Panel title={t('title')} subtitle={t('subtitle')}>
       <div className={styles.toolbar}>
-        {/* 裸 select：可访问名经 aria-label，省掉堆叠标签的高度。 */}
-        <select
-          className={`${selectCls} ${styles.scopeSelect}`}
-          aria-label={t('scope.label')}
+        <MenuSelect
+          className={styles.scopeSelect}
+          label={t('scope.label')}
           value={scope}
-          onChange={(event) => changeScope(event.target.value as FileScope)}
-        >
-          <option value="global">{t('scope.global')}</option>
-          <option value="workspace" disabled={cwd === undefined}>
-            {workspaceName === undefined
-              ? t('scope.workspace')
-              : t('scope.workspaceNamed', { name: workspaceName })}
-          </option>
-        </select>
+          options={[
+            { value: 'global', label: t('scope.global') },
+            {
+              value: 'workspace',
+              label:
+                workspaceName === undefined
+                  ? t('scope.workspace')
+                  : t('scope.workspaceNamed', { name: workspaceName }),
+              disabled: cwd === undefined,
+            },
+          ]}
+          onChange={changeScope}
+        />
         {/* 服务端定位出的绝对路径：明确当前编辑的是哪个文件。 */}
         {file !== null ? <span className={styles.pathHint}>{file.path}</span> : null}
       </div>

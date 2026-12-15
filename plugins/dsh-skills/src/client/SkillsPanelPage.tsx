@@ -5,10 +5,10 @@ import {
   CardList,
   ConfirmDialog,
   ExpandableCard,
+  MenuSelect,
   Panel,
   PanelPage,
   SearchBox,
-  selectCls,
 } from '@dsh-plugins/client-ui'
 import type { SkillRow } from '../shared'
 import { sourceOrder } from '../shared'
@@ -194,20 +194,23 @@ export function SkillsPanelPage(props: SkillsPanelPageProps) {
       <Panel>
         {/* 工具行：管理范围下拉 + 搜索过滤 + 动作按钮，其下紧接列表。 */}
         <div className={styles.toolbar}>
-          {/* 裸 select：可访问名经 aria-label，省掉堆叠标签的高度。 */}
-          <select
-            className={`${selectCls} ${styles.scopeSelect}`}
-            aria-label={t('scope.label')}
+          <MenuSelect
+            className={styles.scopeSelect}
+            label={t('scope.label')}
             value={mode}
-            onChange={(event) => changeMode(event.target.value as ScopeMode)}
-          >
-            <option value="user">{t('scope.user')}</option>
-            <option value="workspace" disabled={workspaceCwd === undefined}>
-              {workspaceName === undefined
-                ? t('scope.workspace')
-                : t('scope.workspaceNamed', { name: workspaceName })}
-            </option>
-          </select>
+            options={[
+              { value: 'user', label: t('scope.user') },
+              {
+                value: 'workspace',
+                label:
+                  workspaceName === undefined
+                    ? t('scope.workspace')
+                    : t('scope.workspaceNamed', { name: workspaceName }),
+                disabled: workspaceCwd === undefined,
+              },
+            ]}
+            onChange={changeMode}
+          />
           {state.status === 'ready' ? (
             <SearchBox
               className={styles.search}

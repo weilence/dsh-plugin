@@ -6,11 +6,8 @@
   flex-wrap: wrap;
 }
 
-/* 复用 client-ui 的 select 样式（默认 width:100%），工具行里收回自然宽度。
-   提一级特异性（.toolbar .scopeSelect）：共享 select 规则被每个插件 bundle
-   各内联一份（同 hash），任一后加载插件的 width:100% 都会在文档序上反超单
-   类覆盖——特异性必须压过它，不能依赖 bundle 内的书写顺序。 */
-.toolbar .scopeSelect {
+/* 档位选择器（MenuSelect 锚点按钮）：工具行里固定最小宽度，档位切换不抖动。 */
+.scopeSelect {
   width: auto;
   flex: 0 1 auto;
   min-width: 200px;

@@ -9,9 +9,6 @@ export function fieldInputCls(disabled?: boolean): string {
   return disabled ? `${styles.fieldInput} ${styles.fieldInputDisabled}` : styles.fieldInput
 }
 
-/** 无标签工具行里的裸 select 取用同一套 select 样式（Field 之外使用）。 */
-export const selectCls: string = styles.select
-
 /** 覆盖默认值交互（对齐官方 SettingsValueField）：标题行右侧「已覆盖」徽标 +
  *  「恢复默认」入口；重置只把字段清回继承态，提交仍由表单保存完成。 */
 export interface FieldOverride {

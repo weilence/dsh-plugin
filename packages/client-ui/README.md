@@ -12,7 +12,7 @@ DSH 插件共享的 client UI 组件。
 
 ## 子路径导出
 
-- `.` 组件（表单 Field 套件 / Dialog 与 ConfirmDialog / MenuButton / PickList / ExpandableCard / CardList / MetaItem / ModelTable / Panel / Pill / ToneChip / 通知套件）
+- `.` 组件（表单 Field 套件 / Dialog 与 ConfirmDialog / MenuButton / MenuSelect / PickList / ExpandableCard / CardList / MetaItem / ModelTable / Panel / Pill / ToneChip / 通知套件）
 - `./styles` 共享基础样式表的类名映射（领域组件按 `{...shared, ...local}` 合并后使用）
 - `./tone` 语气色调色板（toneStyles + ToneChip）
 - `./notice-relay` 一次性通知通道（零依赖，store half 直接引用）

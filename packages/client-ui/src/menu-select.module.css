@@ -1,0 +1,29 @@
+/* 选择器锚点：对齐官方语言行选择器（client-locale LanguageRow）的药丸样式。 */
+.selector {
+  display: inline-flex;
+  align-items: center;
+  /* space-between 在自然宽度下与官方的左排一致（无余白），调用方加
+     min-width 后箭头才贴右缘。 */
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .selector:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.chevron {
+  flex: none;
+}
