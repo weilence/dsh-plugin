@@ -35,9 +35,7 @@ export function GitInstallDialog(props: {
   const [scan, setScan] = useState<GitScanResponse | null>(null)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [rootId, setRootId] = useState<RootId>(() =>
-    props.roots.some((root) => root.id === 'user-agents')
-      ? 'user-agents'
-      : (props.roots[0]?.id ?? 'user-agents'),
+    props.roots.some((root) => root.id === 'user-dsh') ? 'user-dsh' : (props.roots[0]?.id ?? 'user-dsh'),
   )
   const [result, setResult] = useState<GitInstallResponse | null>(null)
   const [scanError, setScanError] = useState<string | null>(null)

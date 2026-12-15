@@ -1,6 +1,3 @@
-import { randomBytes } from 'node:crypto'
-import { rename, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
 import { Document, isCollection, isPair, isSeq, parseDocument } from 'yaml'
 
 export type { Document }
@@ -65,16 +62,6 @@ export function renderPatchDoc(document: Document): string {
   forceBlock(document.contents)
   const text = String(document)
   return text.endsWith('\n') ? text : `${text}\n`
-}
-
-/** 原子写文本：同目录临时文件 + rename（对齐官方 writeFileAtomic 的落盘形态）。 */
-export async function writeTextAtomic(filename: string, text: string): Promise<void> {
-  const temporary = join(
-    dirname(filename),
-    `.${basename(filename)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
-  )
-  await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600 })
-  await rename(temporary, filename)
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

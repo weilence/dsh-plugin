@@ -261,7 +261,7 @@ export function SkillsPanelPage(props: SkillsPanelPageProps) {
         {/* 新建卡片放在首行，触发按钮就在上方；长列表不会把表单推离视口。 */}
         <CardList
           items={visible}
-          getKey={(skill) => `${skill.source}:${skill.name}:${skill.path ?? ''}`}
+          getKey={skillKey}
           before={
             creating ? (
               <ExpandableCard

@@ -148,6 +148,7 @@ describe('dsh-skills 路由', () => {
     )
     expect(ok.status).toBe(200)
     expect((ok.body as { raw: string }).raw).toContain('name: a')
+    expect(typeof (ok.body as { revision: string }).revision).toBe('string')
     const outside = await request(
       'GET',
       `/dsh-skills/file?cwd=${encodeURIComponent(home)}&path=${encodeURIComponent(join(home, 'outside.md'))}`,
@@ -195,6 +196,34 @@ describe('dsh-skills 路由', () => {
       body: 'x',
     })
     expect(noDescription.status).toBe(400)
+  })
+
+  it('POST /save：编辑携带修订号，外部修改 409、缺失 400', async () => {
+    const target = join(home, '.dsh', 'skills', 'a.md')
+    await mkdir(join(home, '.dsh', 'skills'), { recursive: true })
+    await writeFile(target, '---\nname: a\ndescription: d\n---\n正文\n', 'utf8')
+    const file = await request(
+      'GET',
+      `/dsh-skills/file?cwd=${encodeURIComponent(home)}&path=${encodeURIComponent(target)}`,
+    )
+    const { revision } = file.body as { revision: string }
+    const edit = (extra: Record<string, unknown>): Promise<{ status: number }> =>
+      request('POST', '/dsh-skills/save', {
+        cwd: home,
+        name: 'a',
+        description: '新描述',
+        body: '新正文',
+        editPath: target,
+        ...extra,
+      })
+    expect((await edit({ revision })).status).toBe(200)
+    expect(await readFile(target, 'utf8')).toContain('description: 新描述')
+
+    // 外部又改了文件：旧修订号不再匹配，保存被拒且文件保持外部内容。
+    await writeFile(target, '---\nname: a\ndescription: 外部改动\n---\n正文\n', 'utf8')
+    expect((await edit({ revision })).status).toBe(409)
+    expect(await readFile(target, 'utf8')).toContain('description: 外部改动')
+    expect((await edit({})).status).toBe(400)
   })
 
   it('POST /delete：单文件删除，深路径 400，根外 403', async () => {

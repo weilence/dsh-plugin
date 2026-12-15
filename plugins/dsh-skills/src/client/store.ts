@@ -136,15 +136,15 @@ export class SkillsStore {
     }
   }
 
-  /** 拉取技能文件原文（编辑 / 查看弹窗共用）。 */
-  async loadFile(name: string, path: string): Promise<string | null> {
+  /** 拉取技能文件原文与修订号（编辑保存回传做乐观并发校验）。 */
+  async loadFile(name: string, path: string): Promise<{ raw: string; revision: string } | null> {
     this.set({ loadingFile: name })
     try {
       const response = await skillsApi.file(
         path,
         this.snapshot.scope === '' ? undefined : this.snapshot.scope,
       )
-      return response.raw
+      return { raw: response.raw, revision: response.revision }
     } catch (error) {
       this.set({ error: errMsg(error) })
       return null

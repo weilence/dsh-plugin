@@ -151,18 +151,26 @@ export async function applyGitUpdates(
         const sourceDir = repoDir(temp, record.dir)
         const candidate = byDir.get(record.dir)
         const dest = join(root.path, name)
+        const backup = join(root.path, `${name}.dsh-old`)
+        let backedUp = false
         if (candidate === undefined) {
           failed.push({ name, error: '上游仓库里已找不到该技能目录' })
           continue
         }
-        // staging 复制成功才移除旧目录：复制失败时本地技能原样保留。
+        // staging 复制成功才动旧目录；换名采用留底式——旧目录先改名留底，
+        // 新目录就位后再删底；任一步失败把底还原，技能不会消失。
         const staging = join(root.path, `${name}.dsh-update`)
         try {
           const hash = await treeHash(sourceDir)
           await rm(staging, { recursive: true, force: true })
           await copyTree(sourceDir, staging)
-          await rm(dest, { recursive: true, force: true })
+          if (await isDirectory(dest)) {
+            await rm(backup, { recursive: true, force: true })
+            await rename(dest, backup)
+            backedUp = true
+          }
           await rename(staging, dest)
+          if (backedUp) await rm(backup, { recursive: true, force: true })
           const index = touched.get(root.path) ?? (await readGitIndex(root.path))
           index.skills[name] = {
             url,
@@ -176,6 +184,7 @@ export async function applyGitUpdates(
           updated.push({ name, path: join(dest, 'SKILL.md') })
         } catch (error) {
           await rm(staging, { recursive: true, force: true })
+          if (backedUp && (await isDirectory(backup))) await rename(backup, dest)
           failed.push({ name, error: error instanceof Error ? error.message : String(error) })
         }
       }

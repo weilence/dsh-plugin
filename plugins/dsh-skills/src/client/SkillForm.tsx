@@ -40,7 +40,9 @@ interface DraftState {
 
 export function SkillForm(props: SkillFormProps) {
   const { mode, skill, store, t } = props
-  const [loaded, setLoaded] = useState<string | null>(mode === 'create' ? '' : null)
+  const [loaded, setLoaded] = useState<{ raw: string; revision: string } | null>(
+    mode === 'create' ? { raw: '', revision: '' } : null,
+  )
   const [draft, setDraft] = useState<DraftState>(() => initialDraft(props))
   const [touched, setTouched] = useState(false)
 
@@ -49,10 +51,10 @@ export function SkillForm(props: SkillFormProps) {
     if (mode === 'create' || skill === undefined || skill.path === undefined) return
     let cancelled = false
     setLoaded(null)
-    void store.loadFile(skill.name, skill.path).then((text) => {
-      if (cancelled || text === null) return
-      setLoaded(text)
-      const split = splitFrontmatter(text)
+    void store.loadFile(skill.name, skill.path).then((file) => {
+      if (cancelled || file === null) return
+      setLoaded(file)
+      const split = splitFrontmatter(file.raw)
       const known = parseKnown(split?.fm ?? '')
       setDraft((previous) => ({
         ...previous,
@@ -61,7 +63,7 @@ export function SkillForm(props: SkillFormProps) {
         whenToUse: known.whenToUse ?? skill.whenToUse ?? '',
         modelInvocable: !(known.disableModelInvocation === true),
         userInvocable: known.userInvocable !== false,
-        body: split === undefined ? text : bodyForEditor(split.body),
+        body: split === undefined ? file.raw : bodyForEditor(split.body),
       }))
     })
     return () => {
@@ -90,6 +92,7 @@ export function SkillForm(props: SkillFormProps) {
       userInvocable: draft.userInvocable,
       body: draft.body,
       editPath: mode === 'edit' ? skill?.path : undefined,
+      revision: mode === 'edit' ? loaded?.revision : undefined,
     }
     if (await store.save(request)) props.onDone()
   }
@@ -231,14 +234,14 @@ export function SkillView(props: {
   t: SkillsT
 }) {
   const { skill, store, t } = props
-  const [loaded, setLoaded] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState<{ raw: string; revision: string } | null>(null)
 
   useEffect(() => {
     if (skill.path === undefined) return
     let cancelled = false
     setLoaded(null)
-    void store.loadFile(skill.name, skill.path).then((text) => {
-      if (!cancelled && text !== null) setLoaded(text)
+    void store.loadFile(skill.name, skill.path).then((file) => {
+      if (!cancelled && file !== null) setLoaded(file)
     })
     return () => {
       cancelled = true
@@ -282,7 +285,7 @@ export function SkillView(props: {
       ) : null}
       <TextAreaField
         label={t('view.raw')}
-        value={loaded ?? t('loading')}
+        value={loaded?.raw ?? t('loading')}
         readOnly
         minHeight={320}
         spellCheck={false}

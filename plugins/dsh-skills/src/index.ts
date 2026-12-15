@@ -39,6 +39,7 @@ import { scanRoot } from './scan'
 // 请求校验函数与 JSON 读写来自共享包（构建期内联）；HttpError 为路由与
 // readJsonBody 共用的业务错误类型，同一模块实例保证 instanceof 语义。
 import { errMsg } from '@dsh-plugins/shared'
+import { contentRevision, writeTextAtomic } from '@dsh-plugins/shared/fs'
 import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
 
 export const inject: string[] = ['webServer']
@@ -217,7 +218,7 @@ export function apply(ctx: Context): void {
               writeJson(res, 404, { error: '技能文件不存在或不可读' })
               return
             }
-            const response: FileResponse = { path, raw }
+            const response: FileResponse = { path, raw, revision: contentRevision(raw) }
             writeJson(res, 200, response as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, 500, { error: errMsg(error) })
@@ -280,9 +281,16 @@ export function apply(ctx: Context): void {
               }
               const split = splitFrontmatter(existing) ?? { fm: '', body: existing }
               const fm = applyKnown(split.fm, draft)
+              // 双保险：编辑必须携带读取时的修订号，与落盘前现读内容比对。
+              if (request.revision === undefined) {
+                throw new HttpError(400, '缺少内容修订号，请刷新后重试')
+              }
+              if (contentRevision(existing) !== request.revision) {
+                throw new HttpError(409, '技能文件已被外部修改，请刷新后重试')
+              }
               target = editPath
               if (formatOfPath(target) === 'bundle') await mkdir(dirname(target), { recursive: true })
-              await writeFile(target, renderFile(fm, skillBody), { encoding: 'utf8' })
+              await writeTextAtomic(target, renderFile(fm, skillBody))
             } else {
               // 新建模式：目标根内不得存在同名单文件或同名目录（两者互相遮蔽）。
               const rootId = request.rootId as RootId
@@ -299,7 +307,7 @@ export function apply(ctx: Context): void {
               target = format === 'bundle' ? bundlePath : flatPath
               if (format === 'bundle') await mkdir(dirname(target), { recursive: true })
               else await mkdir(root.path, { recursive: true })
-              await writeFile(target, renderFile(applyKnown('', draft), skillBody), { encoding: 'utf8' })
+              await writeTextAtomic(target, renderFile(applyKnown('', draft), skillBody))
             }
             const response: SaveResponse = { path: target }
             writeJson(res, 200, response as unknown as Record<string, unknown>)
@@ -342,14 +350,21 @@ export function apply(ctx: Context): void {
             if (rel.length === 1 && base.endsWith('.md')) {
               try {
                 await unlink(path)
-              } catch {
-                throw new HttpError(404, '技能文件不存在（可能已被外部删除），请刷新')
+              } catch (error) {
+                // 仅缺失按 404 引导刷新；权限 / 占用等其他错误原样透出。
+                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                  throw new HttpError(404, '技能文件不存在（可能已被外部删除），请刷新')
+                }
+                throw error
               }
             } else if (rel.length === 2 && rel[1] === 'SKILL.md') {
               try {
                 await rm(dirname(path), { recursive: true })
-              } catch {
-                throw new HttpError(404, '技能目录不存在（可能已被外部删除），请刷新')
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                  throw new HttpError(404, '技能目录不存在（可能已被外部删除），请刷新')
+                }
+                throw error
               }
               // Git 安装的目录包：同步摘除根索引里的来源记录。
               const name = basename(dirname(path))

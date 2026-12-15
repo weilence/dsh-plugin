@@ -66,6 +66,8 @@ export interface ListResponse {
 export interface FileResponse {
   path: string
   raw: string
+  /** 内容修订号（sha256 前 16 位）；编辑保存时回传做乐观并发校验。 */
+  revision: string
 }
 
 /** 技能文件形态：根目录单文件 `<name>.md` 或目录包 `<name>/SKILL.md`。 */
@@ -88,6 +90,8 @@ export interface SaveRequest {
   body: string
   /** 编辑模式：被覆盖的技能文件绝对路径（来自 list 下发的 path）。 */
   editPath?: string
+  /** 编辑模式必带：file 响应的修订号，与落盘前现读内容比对（不符 = 外部已改）。 */
+  revision?: string
 }
 
 /** POST /dsh-skills/save 响应。 */

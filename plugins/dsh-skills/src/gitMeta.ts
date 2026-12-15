@@ -1,6 +1,7 @@
 // Git 安装记录的根级索引；读侧损坏 / 缺失回空，陈旧条目下次写入时自然清理。
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { writeTextAtomic } from '@dsh-plugins/shared/fs'
 import type { GitSkillRecord } from './shared'
 
 /** 索引文件名（相对技能根）；dotfile，扫描器只认 .md 与目录包，不会当成技能。 */
@@ -45,5 +46,5 @@ export async function readGitIndex(rootPath: string): Promise<RootGitIndex> {
 /** 覆写根级索引（写前不合并；调用方持有完整新状态；根目录不存在则创建）。 */
 export async function writeGitIndex(rootPath: string, index: RootGitIndex): Promise<void> {
   await mkdir(rootPath, { recursive: true })
-  await writeFile(join(rootPath, GIT_INDEX_NAME), `${JSON.stringify(index, null, 2)}\n`, 'utf8')
+  await writeTextAtomic(join(rootPath, GIT_INDEX_NAME), `${JSON.stringify(index, null, 2)}\n`)
 }

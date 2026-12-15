@@ -303,25 +303,10 @@ export async function discoverRepoSkills(
     if (!found.has(key)) found.set(key, origin)
   }
 
-  // ① Claude 插件市场清单：声明的插件目录与技能路径。
-  const marketplaceDoc = asRecord(await readJsonFile(join(root, '.claude-plugin', 'marketplace.json')))
-  const pluginDoc =
-    marketplaceDoc === undefined
-      ? asRecord(await readJsonFile(join(root, '.claude-plugin', 'plugin.json')))
-      : undefined
-  if (marketplaceDoc !== undefined || pluginDoc !== undefined) {
-    const pluginRoot =
-      marketplaceDoc !== undefined
-        ? typeof (asRecord(marketplaceDoc.metadata) ?? {}).pluginRoot === 'string'
-          ? (asRecord(marketplaceDoc.metadata) as { pluginRoot: string }).pluginRoot
-          : './plugins'
-        : '.'
-    const entries: unknown[] =
-      marketplaceDoc !== undefined
-        ? Array.isArray(marketplaceDoc.plugins)
-          ? marketplaceDoc.plugins
-          : []
-        : [pluginDoc]
+  // ① Claude 插件市场清单：声明的插件目录与技能路径（解析复用 readPluginManifest）。
+  const manifest = await readPluginManifest(root)
+  if (manifest !== undefined) {
+    const { fromMarketplace, pluginRoot, entries } = manifest
     for (const entry of entries) {
       const plugin = asRecord(entry)
       if (plugin === undefined) continue
@@ -332,7 +317,7 @@ export async function discoverRepoSkills(
           plugin.source.startsWith('./') || plugin.source.startsWith('../')
             ? resolve(root, plugin.source)
             : resolve(root, pluginRoot, plugin.source)
-      } else if (pluginDoc !== undefined) {
+      } else if (!fromMarketplace) {
         pluginDir = root
       } else {
         notes.push(`跳过插件 ${label}：source 不是仓库内相对路径（远程 / npm 插件暂不支持）`)
@@ -342,7 +327,7 @@ export async function discoverRepoSkills(
         notes.push(`跳过插件 ${label}：source 路径越出仓库`)
         continue
       }
-      const origin: GitSkillCandidate['origin'] = marketplaceDoc !== undefined ? 'marketplace' : 'plugin'
+      const origin: GitSkillCandidate['origin'] = fromMarketplace ? 'marketplace' : 'plugin'
       if (Array.isArray(plugin.skills)) {
         for (const declared of plugin.skills) {
           if (typeof declared !== 'string') continue
