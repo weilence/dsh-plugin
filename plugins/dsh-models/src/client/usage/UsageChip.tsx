@@ -82,12 +82,27 @@ function useUsage(key: string) {
   )
   useEffect(() => {
     void request(false)
-    const timer = setInterval(() => {
+    // 隐藏页的轮询结果没人看：hidden 暂停轮询，回到可见立即补查一次再续轮询。
+    let timer: ReturnType<typeof setInterval> | undefined
+    const startPolling = (): void => {
+      timer = setInterval(() => {
+        void request(false)
+      }, 15_000)
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        clearInterval(timer)
+        return
+      }
       void request(false)
-    }, 15_000)
+      startPolling()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (document.visibilityState === 'visible') startPolling()
     return () => {
       latestRequest.current += 1
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [request])
   return { result, refreshing, refresh: () => void request(true) }
