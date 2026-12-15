@@ -5,7 +5,7 @@ import { AccountStore } from '../src/client/store'
 import type { StoreContext } from '../src/client/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const PROVIDER = { id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' } as const
+const PROVIDER = { id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot', usage: true } as const
 const ACCOUNT: AccountWire = {
   key: 'github-copilot',
   provider: 'github-copilot',

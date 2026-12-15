@@ -23,6 +23,7 @@ import type { OpenCodeGrant } from '../opencode/console-login'
 import { consoleLogin, refreshConsoleToken } from '../opencode/console-login'
 import type { ProjectAccessToken, ZhipuFamily } from '../zhipu/project-token'
 import { issueProjectToken, PAT_REFRESH_LEAD_MS } from '../zhipu/project-token'
+import { isUsageFamily } from '../usage/types'
 import { ZhipuWebRegistry } from '../web/registry'
 import type { ZcodeGrant, ZcodeLoginProvider } from '../zhipu/zcode-login'
 import { zcodeLogin } from '../zhipu/zcode-login'
@@ -363,6 +364,7 @@ export class AccountRuntime {
       id: provider.id,
       kind: provider.kind,
       name: this.nameOf(provider),
+      usage: isUsageFamily(provider.id),
     }))
     const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => ({
       key: entry.key,

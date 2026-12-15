@@ -63,7 +63,7 @@
 
 全部为 exact 路由，同源校验：Host 必须是 webServer 监听地址，POST 另要求 `sec-fetch-site` 为 same-origin / none / 缺省。
 
-- `GET /dsh-subscriptions/accounts`：账号目录 `{ runtime, providers, accounts, attempt }`——`runtime.ok=false` 时带原因（依赖服务缺席 / 运行时未启动）；`providers` 是可登录的 Provider（id / kind / `name` 即界面语言名）；`accounts[]` 每项 `{ key, provider, displayName, suffix?, error?, models?: [{ id, name, contextWindow, maxTokens, input, levels }], degraded?: { code: 'catalog_unavailable' | 'catalog_empty', detail? } }`（`displayName` 是模型选择器里的路由名，`suffix` 是它括号里的部分——登录用户名，没有则路由键去掉 Provider 前缀的部分；`models` 清单未加载时缺省，`levels` 是可选推理档位、不推理的为空；`degraded` 只在暂用 pi-ai 内置目录时出现）；`attempt` 是本插件发起、仍在进行的登录 `{ key, provider, name }`（`name` 为登录成功后将用的路由名）或 `null`。
+- `GET /dsh-subscriptions/accounts`：账号目录 `{ runtime, providers, accounts, attempt }`——`runtime.ok=false` 时带原因（依赖服务缺席 / 运行时未启动）；`providers` 是可登录的 Provider（id / kind / `name` 即界面语言名 / `usage` 是否有用量适配器）；`accounts[]` 每项 `{ key, provider, displayName, suffix?, error?, models?: [{ id, name, contextWindow, maxTokens, input, levels }], degraded?: { code: 'catalog_unavailable' | 'catalog_empty', detail? } }`（`displayName` 是模型选择器里的路由名，`suffix` 是它括号里的部分——登录用户名，没有则路由键去掉 Provider 前缀的部分；`models` 清单未加载时缺省，`levels` 是可选推理档位、不推理的为空；`degraded` 只在暂用 pi-ai 内置目录时出现）；`attempt` 是本插件发起、仍在进行的登录 `{ key, provider, name }`（`name` 为登录成功后将用的路由名）或 `null`。
 - `POST /dsh-subscriptions/accounts` `{ provider }`：为新账号选定路由键并立即开始登录，应答 `{ key }`；未知 Provider 404、已有登录进行中 409。
 - `POST …/accounts/sign-in { key }`：已有账号重新登录（换账号 / 令牌失效）；登录进行中 409、账号不存在 404。
 - `POST …/accounts/sign-out { key }`：删除记录并同步释放路由；登录进行中 409、账号不存在 404。
@@ -121,7 +121,7 @@
 
 - 模型请求与账号鉴权旁路（`/models` 过滤）都用内存缓存的 access token：距 `expiresAt` 不足 120 秒（与智谱 PAT 的提前量一致）、缓存被 `AUTH` 失败作废（占位条目）或凭据里的令牌已临期时，用 refresh token 走 Console 的 `/auth/device/token`（`refresh_token` 授权）续期，换得的令牌写回凭据记录（记录已消失或换人则不写回）。缓存缺失时信任凭据里未临期的令牌——重启后的首个请求不白白刷新。
 - refresh 已失效（服务端 `invalid_grant`）按 `MISSING_CREDENTIAL` 报错：模型层拿到空清单 / 明确错误，账号行的「重新登录」即恢复；不静默退出账号。
-- OpenCode 尚无公开的限额查询接口（上游 issue 仍开放）：该账号不接用量适配，行为与其他无适配 Provider 一致。
+- OpenCode 尚无公开的限额查询接口（上游 issue 仍开放）：该账号不接用量适配，目录里 `usage: false`，client 不显示用量胶囊。
 
 ## 用量适配与展示语义
 
@@ -132,7 +132,7 @@
 - `ProviderUsage`：`{kind:'quota', key, family, windows, queriedAt}` 或 `{kind:'unavailable', key, code, detail}`——`family` 是用量语义的 Provider 分型（`zai-coding-cn` / `openai-codex` / `github-copilot`），`key` 是账号路由键；`code` 为稳定原因码（`not_configured` / `not_signed_in` / `unsupported_account` / `authorization_changed` / `unknown`），client 按码翻译摘要，`detail` 是已脱敏的原始技术详情，unknown 时 detail 即主文案。
 - 缓存：成功结果约 4 分钟、失败结果 30 秒；并发查询共用一次请求；`invalidate(key)` 丢弃缓存并隔离旧账号在途查询（代次不符的结果以 `authorization_changed` 返回、不落地）。凭据记录变化即失效。
 - 降级：智谱查询遇传输类网络失败（fetch 抛 TypeError / DOMException：超时 / 断连 / DNS，`fetchZhipuQuota` 原样抛出）时，若有最近成功结果则降级返回并记宿主日志——`queriedAt` 保持成功时刻，面板「更新于」自证陈旧；降级结果不落地（不刷新成功缓存），失败按 30 秒节流重试且重试优先于新鲜的成功缓存，网络恢复最多迟一个节流周期被发现；拿到应答的业务与解析失败仍如实上报、照常覆盖缓存。client 轮询自身请求失败（client↔host 传输失败）时同样保留上一次结果不闪红，完全没有历史结果才以 unavailable 兜底。
-- 展示：胶囊只在当前会话模型属于账号路由且目录就绪时显示，标签用 Provider 短名、多账号带路由名里的后缀；全部展示文案跟随宿主语言（语言环境取 `ctx.locale` 服务面，client `inject` 声明 `'locale'`，`dsh.client.inject` 注入 `@deepseek-ai/dsh-client-locale`）；中文重置时间用 dayjs 实例 locale（`zh`→`zh-cn`）渲染，其余语言用紧凑时长（`resets in 3h`）；展开态不使用 Pill 的 active 填充，与官方模型选择触发器一致；用量请求与语言解耦。
+- 展示：胶囊只在当前会话模型属于账号路由、目录就绪且该账号 Provider 的 `usage` 为 true 时显示（没有用量适配器的 Provider 如 OpenCode Go、国际 `zai` 直接不显示胶囊、不请求用量接口），标签用 Provider 短名、多账号带路由名里的后缀；全部展示文案跟随宿主语言（语言环境取 `ctx.locale` 服务面，client `inject` 声明 `'locale'`，`dsh.client.inject` 注入 `@deepseek-ai/dsh-client-locale`）；中文重置时间用 dayjs 实例 locale（`zh`→`zh-cn`）渲染，其余语言用紧凑时长（`resets in 3h`）；展开态不使用 Pill 的 active 填充，与官方模型选择触发器一致；用量请求与语言解耦。
 
 ## 取舍
 

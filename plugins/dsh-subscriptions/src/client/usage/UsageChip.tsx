@@ -355,6 +355,9 @@ export function ProviderUsageChip({ sessionId, directories, locale, store, t }: 
   const active = locale.getLocale().active
   const account = route === null ? undefined : accounts.accounts.find((entry) => entry.key === route)
   if (route === null || account === undefined || accounts.status !== 'ready') return null
+  // 没有用量适配器的 Provider（如 OpenCode Go）直接不显示胶囊，不请求用量接口。
+  const provider = accounts.providers.find((entry) => entry.id === account.provider)
+  if (provider?.usage !== true) return null
   // 胶囊空间有限：用量用 Provider 短名，多账号时带路由名里的后缀。
   const family = providerName(account.provider, active)
   const label = account.suffix === undefined ? family : `${family} · ${account.suffix}`

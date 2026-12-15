@@ -55,10 +55,14 @@ describe('ProviderUsageChip 可见性', () => {
   const ready: AccountsState = {
     status: 'ready',
     runtime: { ok: true },
-    providers: [],
+    providers: [
+      { id: 'zai-coding-cn', kind: 'zcode', name: '智谱 GLM Coding Plan', usage: true },
+      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: false },
+    ],
     accounts: [
       account('zai-coding-cn', 'zai-coding-cn'),
       account('zai-coding-cn-2', 'zai-coding-cn', '李四'),
+      account('opencode-go', 'opencode-go'),
     ],
     attempt: null,
     busyKey: null,
@@ -76,5 +80,11 @@ describe('ProviderUsageChip 可见性', () => {
   it('标签用 Provider 短名，多账号带路由名里的后缀；用量按路由键查询', () => {
     expect(chip(ready, 'zai-coding-cn')).toContain('aria-label="智谱用量加载中"')
     expect(chip(ready, 'zai-coding-cn-2')).toContain('aria-label="智谱 · 李四用量加载中"')
+  })
+
+  it('没有用量适配器的 Provider 不显示胶囊（不渲染、不请求）', () => {
+    expect(chip(ready, 'opencode-go')).toBe('')
+    // 目录里找不到对应的 Provider 同样不显示。
+    expect(chip({ ...ready, providers: [] }, 'zai-coding-cn')).toBe('')
   })
 })

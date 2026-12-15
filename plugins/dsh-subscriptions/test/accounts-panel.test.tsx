@@ -162,11 +162,17 @@ vi.mock('@dsh-plugins/client-ui', () => ({
   fieldInputCls: () => '',
 }))
 
-const COPILOT: AccountProviderWire = { id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' }
+const COPILOT: AccountProviderWire = {
+  id: 'github-copilot',
+  kind: 'oauth',
+  name: 'GitHub Copilot',
+  usage: true,
+}
 const ZHIPU: AccountProviderWire = {
   id: 'zai-coding-cn',
   kind: 'zcode',
   name: '智谱 GLM Coding Plan',
+  usage: true,
 }
 
 const MODEL = {

@@ -148,7 +148,7 @@ describe('AccountRuntime 路由', () => {
     }
     expect(runtime.directory()).toEqual({
       runtime: { ok: true },
-      providers: [{ id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot' }],
+      providers: [{ id: 'github-copilot', kind: 'oauth', name: 'GitHub Copilot', usage: true }],
       accounts: [
         { key: 'github-copilot', displayName: 'GitHub Copilot', suffix: undefined, ...account },
         { key: 'github-copilot-work', displayName: 'GitHub Copilot (work)', suffix: 'work', ...account },
@@ -762,6 +762,9 @@ describe('OpenCode 账号', () => {
       displayName: 'OpenCode Go (dev@example.com)',
       suffix: 'dev@example.com',
     })
+    expect(runtime.directory().providers).toEqual([
+      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: false },
+    ])
   })
 
   it('临期刷新：过滤接口拿到新令牌，换得的令牌写回凭据记录，有效期内不重复刷新', async () => {

@@ -17,7 +17,7 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，�
 
 **会话输入框用量胶囊**
 
-- 当前会话选择账号路由的模型时显示剩余额度：智谱 GLM Coding Plan 显示 5 小时 / 每周 / 工具调用剩余额度；ChatGPT/Codex 显示订阅限额窗口；GitHub Copilot 显示套餐的高级请求剩余额度（非账单计费量）。点击展开各窗口的重置时间与手动刷新。仅向 Host 查询，浏览器不接触凭据；查询失败在详情中展示实际原因。
+- 当前会话选择账号路由的模型、且该 Provider 有用量适配器时显示剩余额度：智谱 GLM Coding Plan 显示 5 小时 / 每周 / 工具调用剩余额度；ChatGPT/Codex 显示订阅限额窗口；GitHub Copilot 显示套餐的高级请求剩余额度（非账单计费量）。没有用量适配器的 Provider（OpenCode Go、国际 Z.ai）不显示胶囊。点击展开各窗口的重置时间与手动刷新。仅向 Host 查询，浏览器不接触凭据；查询失败在详情中展示实际原因。
 
 **一次性反馈**：登录成功 / 退出登录 / 刷新模型的结果以 Toast 显示在壳层常驻位置，不随面板或对话框关闭而丢失。
 
@@ -38,7 +38,7 @@ Provider 的名字随界面语言：账号列表、登录弹窗与模型选择�
 
 ### OpenCode Go 的凭据链
 
-OpenCode Go 是 OpenCode Console 的订阅（订阅后按用量吃开放权重模型）。登录走 Console 的设备授权（与官方 `@opencode/console` 连接器同一协议、同一 client id）：点「添加账号」后浏览器打开 Console 登录页，批准后本侧按 RFC 8628 轮询到 access / refresh 令牌，凭据自动落位——全程没有需要复制粘贴的 API Key。模型请求直接用 access token（临期自动用 refresh token 续期并写回凭据记录）；OpenCode 尚无公开的限额查询接口，用量胶囊暂不显示该账号。
+OpenCode Go 是 OpenCode Console 的订阅（订阅后按用量吃开放权重模型）。登录走 Console 的设备授权（与官方 `@opencode/console` 连接器同一协议、同一 client id）：点「添加账号」后浏览器打开 Console 登录页，批准后本侧按 RFC 8628 轮询到 access / refresh 令牌，凭据自动落位——全程没有需要复制粘贴的 API Key。模型请求直接用 access token（临期自动用 refresh token 续期并写回凭据记录）；OpenCode 尚无公开的限额查询接口，不显示用量胶囊。
 
 ### 智谱账号的凭据链
 

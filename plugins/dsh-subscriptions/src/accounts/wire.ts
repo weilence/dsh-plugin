@@ -11,6 +11,8 @@ export interface AccountProviderWire {
   kind: AccountKind
   /** 界面语言下的 Provider 名。 */
   name: string
+  /** 是否有用量适配器；没有的 Provider 不显示会话输入框的用量胶囊。 */
+  usage: boolean
 }
 
 /** models.dev 给不出清单、暂用 pi-ai 内置目录的原因：目录未就绪 / 未收录该 Provider，或没有可选的对话模型。 */
