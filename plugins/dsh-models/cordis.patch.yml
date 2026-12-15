@@ -1,4 +1,0 @@
-# @weilence/dsh-models bundle patch
-- insert:
-    - id: dsh-models
-      name: '@weilence/dsh-models'

@@ -7,7 +7,7 @@
 每个插件是一个 npm 包，在 loader 树里占**一条以包名为 name 的插件行**（`cordis.patch.yml` 的 insert）：
 
 - **host half**：`src/index.ts`，node 侧 `apply(ctx)`，经 `ctx.webServer.register` 注册同源 HTTP 路由。
-- **client half**：`src/client.tsx`（dsh-models 为 `src/client/index.ts`），浏览器侧经 `ctx.slots` 注入设置页面板；host-only 插件可以没有 client half，构建工厂以缺省 `client` 项识别。
+- **client half**：`src/client.tsx`（dsh-subscriptions 为 `src/client/index.ts`），浏览器侧经 `ctx.slots` 注入设置页面板；host-only 插件可以没有 client half，构建工厂以缺省 `client` 项识别。
 - `package.json` 的 `dsh.client` 声明浏览器名录（platform / inject），`dsh.bundle.patch` 指向组合包 patch。
 - 一包一条行的成因：子路径行（`pkg/sub`）永远不承载 client bundle，再出现第二条同名行会让宿主 client-modules 组合直接失败。
 - 浏览器插件名录由 dsh-client-modules 扫描**已激活**插件行的 `dsh.client` 声明生成——client bundle 进 boot 以行激活为前提，host half 接近 no-op 的 dsh-notify 即靠此形态存活。

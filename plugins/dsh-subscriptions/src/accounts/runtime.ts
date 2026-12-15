@@ -270,13 +270,13 @@ export class AccountRuntime {
           ),
         onReplayDegrade: ({ provider, model, reason }) => {
           this.ctx.logger.warn(
-            `dsh-models: unusable replay state on assistant history for route "${provider}/${model}";` +
+            `dsh-subscriptions: unusable replay state on assistant history for route "${provider}/${model}";` +
               ` sending that message as provider-neutral content (${reason})`,
           )
         },
         onThinkingOmitted: ({ provider, model, count }) => {
           this.ctx.logger.debug(
-            `dsh-models: omitted stale thinking from ${count} assistant message(s) for route "${provider}/${model}"`,
+            `dsh-subscriptions: omitted stale thinking from ${count} assistant message(s) for route "${provider}/${model}"`,
           )
         },
       },
@@ -340,7 +340,7 @@ export class AccountRuntime {
         try {
           await this.applyRecords()
         } catch (error) {
-          this.ctx.logger.warn(`dsh-models: reading account records failed: ${errMsg(error)}`)
+          this.ctx.logger.warn(`dsh-subscriptions: reading account records failed: ${errMsg(error)}`)
         }
       }
     }
@@ -459,7 +459,7 @@ export class AccountRuntime {
       // maxImageBytes 的单图硬上限），新增必填 requestImageBudgetCount。
       maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
       requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
-      retryPolicy: resolveRetryPolicy(undefined, `dsh-models: provider "${key}" retryPolicy`),
+      retryPolicy: resolveRetryPolicy(undefined, `dsh-subscriptions: provider "${key}" retryPolicy`),
       modelErrors: new Map(),
       configuredMaxTokens: new Map(),
       piProvider: { ...provider.family, id: key, name: displayName, getModels: () => models },
@@ -503,7 +503,7 @@ export class AccountRuntime {
         this.ctx.emit('llm/models-updated', key)
       })
       .catch((error: unknown) => {
-        this.ctx.logger.warn(`dsh-models: loading model listing for "${key}" failed: ${errMsg(error)}`)
+        this.ctx.logger.warn(`dsh-subscriptions: loading model listing for "${key}" failed: ${errMsg(error)}`)
       })
       .finally(() => {
         this.listingLoads.delete(key)
@@ -537,7 +537,7 @@ export class AccountRuntime {
       result = buildAccountModels(base, listed, undefined)
     if (result.skipped.length > 0) {
       this.ctx.logger.warn(
-        `dsh-models: models on "${key}" without a protocol template are skipped: ${result.skipped.join(', ')}`,
+        `dsh-subscriptions: models on "${key}" without a protocol template are skipped: ${result.skipped.join(', ')}`,
       )
     }
     if (result.models.length === 0) {
@@ -556,7 +556,7 @@ export class AccountRuntime {
         fetch: this.fetcher,
       })
     } catch (error) {
-      this.ctx.logger.warn(`dsh-models: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`)
+      this.ctx.logger.warn(`dsh-subscriptions: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`)
       return undefined
     }
   }
@@ -567,7 +567,7 @@ export class AccountRuntime {
     this.authCollection ??= this.oauthCollection()
     const result = await this.authCollection.getAuth(entry.key)
     if (result === undefined) {
-      throw new LlmError(`dsh-models: account "${entry.key}" has no usable credential`, 'MISSING_CREDENTIAL')
+      throw new LlmError(`dsh-subscriptions: account "${entry.key}" has no usable credential`, 'MISSING_CREDENTIAL')
     }
     return result.auth
   }
@@ -587,7 +587,7 @@ export class AccountRuntime {
     const grant = zcodeGrantOf(entry.envelope)
     const zcode = entry.provider.zcode
     if (grant === undefined || zcode === undefined) {
-      throw new LlmError(`dsh-models: account "${entry.key}" is not signed in`, 'MISSING_CREDENTIAL')
+      throw new LlmError(`dsh-subscriptions: account "${entry.key}" is not signed in`, 'MISSING_CREDENTIAL')
     }
     const cached = this.pats.get(entry.key)
     if (
@@ -767,7 +767,7 @@ export class AccountRuntime {
     const entry = this.accounts.get(key)
     if (entry === undefined || entry.provider.kind !== 'oauth') {
       return Promise.reject(
-        new LlmError(`dsh-models: account "${key}" is not an OAuth account`, 'MISSING_CREDENTIAL'),
+        new LlmError(`dsh-subscriptions: account "${key}" is not an OAuth account`, 'MISSING_CREDENTIAL'),
       )
     }
     return this.authOf(entry)
@@ -778,7 +778,7 @@ export class AccountRuntime {
     const entry = this.accounts.get(key)
     const grant = zcodeGrantOf(entry?.envelope)
     if (entry === undefined || entry.provider.zcode === undefined || grant === undefined) {
-      throw new LlmError(`dsh-models: account "${key}" is not a Zhipu account`, 'MISSING_CREDENTIAL')
+      throw new LlmError(`dsh-subscriptions: account "${key}" is not a Zhipu account`, 'MISSING_CREDENTIAL')
     }
     return {
       family: entry.provider.zcode.family,

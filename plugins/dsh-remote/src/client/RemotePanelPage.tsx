@@ -103,7 +103,7 @@ function StepTimeline(props: { progress: ConnProgress; title: string; formatTime
   )
 }
 
-/** 进行中的 spinner + hover 过程浮层。浮层视觉与定位照 dsh-models 用量面板
+/** 进行中的 spinner + hover 过程浮层。浮层视觉与定位照 dsh-subscriptions 用量面板
  *  （官方 MenuSurface 材质 + CSS anchor positioning + body portal，z-index 1100
  *  高于中栏页面的普通浮层——锚定 spinner 下方 8px、右缘对齐，放不下时 safe 对齐回退
  *  到视口边距）；触发为 hover——移出后留 250ms grace 供指针移入面板。 */

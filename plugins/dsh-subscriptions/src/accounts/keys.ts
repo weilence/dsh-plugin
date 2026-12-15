@@ -1,5 +1,5 @@
 /** 凭据记录的 scope：本插件的注册名，记录 id 即账号路由键。 */
-export const RECORD_SCOPE = 'dsh-models'
+export const RECORD_SCOPE = 'dsh-subscriptions'
 
 /** 路由键去掉 Provider 前缀后的部分（`<provider>-2` 的 `2`）；首个账号没有。 */
 export function suffixOf(routeKey: string, provider: string): string | undefined {

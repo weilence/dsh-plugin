@@ -15,7 +15,7 @@ export default defineDshPluginConfig({
   },
   // host half 无自带依赖：禁止任何内联，全部外置由宿主解析
   // （运行期平台依赖均为 in-box peer，见 package.json peerDependencies；
-  // dsh-home-paths 与 dsh-models 相同的取舍——纯路径库解析到安装闭包里的
+  // dsh-home-paths 与 dsh-subscriptions 相同的取舍——纯路径库解析到安装闭包里的
   // 宿主副本，宿主副本与私有副本不可区分且永远同规则）。
   host: { bundle: [] },
 })

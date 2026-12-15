@@ -1,0 +1,4 @@
+# @weilence/dsh-subscriptions bundle patch
+- insert:
+    - id: dsh-subscriptions
+      name: '@weilence/dsh-subscriptions'

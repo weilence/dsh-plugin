@@ -1,5 +1,5 @@
 {
-  "name": "@weilence/dsh-models",
+  "name": "@weilence/dsh-subscriptions",
   "version": "0.1.0",
   "description": "DeepSeek Harness web plugin that turns provider subscriptions into runtime model routes: sign in through the provider (pi-ai OAuth or Zhipu's ZCode browser login), and the route plus its model listing appear in the model selector.",
   "icon": "./icon.svg",
@@ -49,12 +49,12 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/weilence/dsh-plugins.git",
-    "directory": "plugins/dsh-models"
+    "directory": "plugins/dsh-subscriptions"
   },
   "bugs": {
     "url": "https://github.com/weilence/dsh-plugins/issues"
   },
-  "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-models#readme",
+  "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-subscriptions#readme",
   "keywords": [
     "dsh",
     "dsh-plugin",

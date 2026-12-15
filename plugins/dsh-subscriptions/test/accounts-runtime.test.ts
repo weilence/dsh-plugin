@@ -111,11 +111,11 @@ describe('AccountRuntime 路由', () => {
       { id: 'github-copilot', name: 'GitHub Copilot' },
       { id: 'github-copilot-work', name: 'GitHub Copilot (work)' },
     ])
-    expect(host.flows.get(credentialKey('dsh-models', 'github-copilot-work'))).toMatchObject({
+    expect(host.flows.get(credentialKey('dsh-subscriptions', 'github-copilot-work'))).toMatchObject({
       label: 'Name github-copilot',
       methods: [{ id: 'oauth', label: 'Sign in' }],
     })
-    expect(host.flows.has(credentialKey('dsh-models', 'ghost'))).toBe(false)
+    expect(host.flows.has(credentialKey('dsh-subscriptions', 'ghost'))).toBe(false)
     await listed(runtime, 'github-copilot')
     const modelWire = (id: string) => ({
       id,
@@ -189,7 +189,7 @@ describe('AccountRuntime 路由', () => {
     const runtime = createRuntime(host, [fakeProvider('github-copilot')])
     await runtime.sync()
     await runtime.signOut('github-copilot')
-    expect(host.records.has('dsh-models/github-copilot')).toBe(false)
+    expect(host.records.has('dsh-subscriptions/github-copilot')).toBe(false)
     expect(host.llm.listProviders()).toEqual([])
     await runtime.sync()
     expect(runtime.directory().accounts).toEqual([])
@@ -294,7 +294,7 @@ describe('AccountRuntime 路由', () => {
     const runtime = createRuntime(host, [fakeProvider('github-copilot')])
     vi.spyOn(host.ctx.credentials, 'listRecords').mockRejectedValueOnce(new Error('disk'))
     await expect(runtime.sync()).resolves.toBeUndefined()
-    expect(host.logger.warn).toHaveBeenCalledWith('dsh-models: reading account records failed: disk')
+    expect(host.logger.warn).toHaveBeenCalledWith('dsh-subscriptions: reading account records failed: disk')
     await runtime.sync()
     expect(host.flows.size).toBe(1)
     runtime.dispose()
@@ -324,7 +324,7 @@ describe('登录流程', () => {
       },
       { kind: 'outcome', status: 'authorized', seq: 2 },
     ])
-    expect(host.records.get('dsh-models/anthropic')).toEqual({
+    expect(host.records.get('dsh-subscriptions/anthropic')).toEqual({
       kind: 'grant',
       payload: {
         v: 1,
@@ -336,7 +336,7 @@ describe('登录流程', () => {
     await runtime.sync()
     expect(runtime.directory().attempt).toBeNull()
     expect(host.llm.listProviders()).toEqual([{ id: 'anthropic', name: 'Claude Pro/Max' }])
-    expect(host.flows.has(credentialKey('dsh-models', 'anthropic'))).toBe(true)
+    expect(host.flows.has(credentialKey('dsh-subscriptions', 'anthropic'))).toBe(true)
   })
 
   it('问题经 answer 送达流程（空字符串也是应答）；没有挂起问题时 answer 返回 false', async () => {
@@ -363,7 +363,7 @@ describe('登录流程', () => {
     expect(runtime.answer({ value: '' })).toBe(true)
     expect(runtime.answer({ value: 'again' })).toBe(false)
     expect((await settled(runtime)).map((event) => event.kind)).toEqual(['prompt', 'answered', 'outcome'])
-    expect(host.records.get('dsh-models/anthropic')).toMatchObject({
+    expect(host.records.get('dsh-subscriptions/anthropic')).toMatchObject({
       payload: { credential: { access: '' } },
     })
   })
@@ -439,7 +439,7 @@ describe('登录流程', () => {
     runtime.signIn('openai')
     runtime.cancel()
     await settled(runtime)
-    expect(host.flows.has(credentialKey('dsh-models', 'openai'))).toBe(true)
+    expect(host.flows.has(credentialKey('dsh-subscriptions', 'openai'))).toBe(true)
   })
 
   it('已有账号的登录在别处进行中时拒绝再次发起', async () => {
@@ -531,7 +531,7 @@ describe('智谱账号', () => {
       },
       { kind: 'outcome', status: 'authorized', seq: 2 },
     ])
-    expect(host.records.get(`dsh-models/${key}`)).toEqual({
+    expect(host.records.get(`dsh-subscriptions/${key}`)).toEqual({
       kind: 'grant',
       payload: {
         v: 1,

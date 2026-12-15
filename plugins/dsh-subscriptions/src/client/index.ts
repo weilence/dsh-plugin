@@ -24,14 +24,14 @@ export const inject: string[] = [
 ]
 
 export function apply(ctx: ClientContext) {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-models: copy dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-subscriptions: copy dictionaries')
   // 导航 label thunk 用 apply 域绑定（调用时读当前语言）；面板的 t 由注册声明
   // locale 命名空间获得框架标准 seat——每个语言切换换新函数引用，memo 组件
   // 靠浅比较自动刷新。
   const t = ctx.locale.bind(NS)
   const operations = createOperations()
   const store = new AccountStore({ ctx, operations })
-  ctx.effect(() => store.start(), 'dsh-models: accounts panel')
+  ctx.effect(() => store.start(), 'dsh-subscriptions: accounts panel')
   // 模型选择器里的路由名是 Host 在注册那一刻定下的字符串：界面语言一变就上报，Host 换名后再刷目录。
   ctx.effect(
     () =>
@@ -42,13 +42,13 @@ export function apply(ctx: ClientContext) {
         report: operations.reportLanguage,
         onChanged: () => void store.refresh(),
       }),
-    'dsh-models: report UI language',
+    'dsh-subscriptions: report UI language',
   )
   ctx.slots.inject('conversation.input.right', () =>
     ctx.slots.register(
       {
         name: 'conversation.input.right',
-        id: 'dsh-models-usage',
+        id: 'dsh-subscriptions-usage',
         order: 10,
         locale: NS,
         inject: (sessionId: SessionId) => ({
@@ -65,7 +65,7 @@ export function apply(ctx: ClientContext) {
     ctx.slots.register(
       {
         name: 'settings.section',
-        id: 'dsh-models',
+        id: 'dsh-subscriptions',
         order: 12,
         label: () => t('section.label'),
         locale: NS,
@@ -79,7 +79,7 @@ export function apply(ctx: ClientContext) {
     ctx.slots.register(
       {
         name: 'shell.overlay',
-        id: 'dsh-models.notices',
+        id: 'dsh-subscriptions.notices',
         locale: NS,
         inject: (): AccountsNoticesInjected => ({ relay: store.notices }),
       },

@@ -1,6 +1,6 @@
 # docs/traps.md——陷阱
 
-本文件承载 dsh-models 的陷阱：实证事实、易错点、禁止事项与防错理由。行为规格与取舍理由见 [spec.md](spec.md)。
+本文件承载 dsh-subscriptions 的陷阱：实证事实、易错点、禁止事项与防错理由。行为规格与取舍理由见 [spec.md](spec.md)。
 
 ## 实证事实（行为的背后成因）
 

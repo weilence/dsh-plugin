@@ -1,6 +1,6 @@
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 
-export const NS = 'dsh-models'
+export const NS = 'dsh-subscriptions'
 
 /** 可翻译文案用词典 key + `{参数}` 表达；Host 原因等无法翻译的事实用 text 原样展示，不猜不吞。 */
 export type PanelMessage = { key: ModelsKey; params?: Record<string, unknown> } | { text: string }
@@ -149,7 +149,7 @@ export const en: { [Key in ModelsKey]: string } = {
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    'dsh-models': ModelsKey
+    'dsh-subscriptions': ModelsKey
   }
 }
 

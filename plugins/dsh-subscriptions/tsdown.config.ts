@@ -1,7 +1,7 @@
 import { defineDshPluginConfig } from '@dsh-plugins/tsdown-config'
 
 export default defineDshPluginConfig({
-  id: '@weilence/dsh-models',
+  id: '@weilence/dsh-subscriptions',
   client: {
     entry: 'src/client/index.ts',
     // dayjs（相对时间）随 client bundle 内联；必须声明在 devDependencies——

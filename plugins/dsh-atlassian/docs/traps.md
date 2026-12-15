@@ -24,4 +24,4 @@
 - 工作区关联的 cwd 依赖 Web 客户端上报，勿改成猜进程 cwd——与 dsh-mcp 工作区档同前提（客户端未连时的回落行为见 [spec.md](spec.md)「站点与凭据模型」）。
 - 「测试连接」与工具走同一 client 构造（入参已归一的 `ProductSite`），别在路由里单独拼 URL；Server / DC 两个应用的令牌不通用，别跨产品复用。
 - 卡片要加固定文案必须引入 locale seat 并同步 zh / en——现状是零固定文案（取舍见 [decisions.md](decisions.md)；词典机制见仓库根 [docs/i18n.md](../../../docs/i18n.md)）。
-- devDependencies 的 `@deepseek-ai/*` 平台包即使有运行时值导入（`defineTool` / `createUserMessage`）也只声明在 devDependencies——宿主运行期供给，与 dsh-zhipu-tools 的 `dsh-web` 同例（平台包外置规则见仓库根 [docs/architecture.md](../../../docs/architecture.md)）。
+- devDependencies 的 `@deepseek-ai/*` 平台包即使有运行时值导入（`defineTool` / `createUserMessage`）也只声明在 devDependencies——宿主运行期供给，与 dsh-subscriptions 的 `dsh-web` 同例（平台包外置规则见仓库根 [docs/architecture.md](../../../docs/architecture.md)）。

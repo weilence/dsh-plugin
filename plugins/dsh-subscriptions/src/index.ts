@@ -51,19 +51,19 @@ function apply(ctx: Context) {
   let language: UiLanguage = 'en'
 
   const mirror = new CatalogMirror({
-    cacheDir: dshHomePath('cache', 'dsh-models'),
+    cacheDir: dshHomePath('cache', 'dsh-subscriptions'),
     // 快照晚于账号注册到达时，已建的清单还停在 pi-ai 内置目录：快照一变就按它重建。
     onChange: () =>
       void runtime().then(
         (instance) => instance.reloadListings(),
         () => {},
       ),
-    onInfo: (message) => ctx.logger?.info?.(`dsh-models: ${message}`),
-    onWarn: (message) => ctx.logger?.warn?.(`dsh-models: ${message}`),
+    onInfo: (message) => ctx.logger?.info?.(`dsh-subscriptions: ${message}`),
+    onWarn: (message) => ctx.logger?.warn?.(`dsh-subscriptions: ${message}`),
   })
 
   void mirror.loadPersisted().finally(() => mirror.start())
-  ctx.effect(() => () => mirror.stop(), 'dsh-models: stop models.dev catalog mirror')
+  ctx.effect(() => () => mirror.stop(), 'dsh-subscriptions: stop models.dev catalog mirror')
 
   ctx.effect(
     () =>
@@ -81,7 +81,7 @@ function apply(ctx: Context) {
           return true
         },
       ),
-    'dsh-models: accounts bridge',
+    'dsh-subscriptions: accounts bridge',
   )
 
   ctx.inject(['llm', 'credentials', 'authorization'], (scoped) => {
@@ -91,7 +91,7 @@ function apply(ctx: Context) {
           ctx: scoped,
           piAi,
           providers: accountProvidersOf(piAi.builtinProviders()),
-          modelsDev: modelsDevReader(mirror, (message) => scoped.logger.warn(`dsh-models: ${message}`)),
+          modelsDev: modelsDevReader(mirror, (message) => scoped.logger.warn(`dsh-subscriptions: ${message}`)),
           modelsDevError: () => mirror.snapshot().lastError ?? undefined,
           language,
         }),
@@ -104,7 +104,7 @@ function apply(ctx: Context) {
           () => {},
         )
       },
-      'dsh-models: account runtime',
+      'dsh-subscriptions: account runtime',
     )
     scoped.on('credentials/record-updated', (key: CredentialKey) => {
       if (credentialKeyScope(key) !== RECORD_SCOPE) return
@@ -123,7 +123,7 @@ function apply(ctx: Context) {
     void ready.then(
       (instance) => {
         const usage = createUsageService(instance, {
-          onWarn: (message) => scoped.logger.warn(`dsh-models: ${message}`),
+          onWarn: (message) => scoped.logger.warn(`dsh-subscriptions: ${message}`),
         })
         readUsage = (key, force) => usage.read(key, force)
         onRecordUpdated = (key) => {
@@ -132,7 +132,7 @@ function apply(ctx: Context) {
         }
         return instance.sync()
       },
-      (error: unknown) => scoped.logger.warn(`dsh-models: account runtime failed to start: ${errMsg(error)}`),
+      (error: unknown) => scoped.logger.warn(`dsh-subscriptions: account runtime failed to start: ${errMsg(error)}`),
     )
   })
 }

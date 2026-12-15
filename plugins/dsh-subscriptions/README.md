@@ -1,4 +1,4 @@
-# @weilence/dsh-models
+# @weilence/dsh-subscriptions
 
 DSH web 插件：设置页新增「订阅账号」菜单，像官方 DeepSeek 账号一样**登录即用**——在网页登录订阅型 Provider 后，账号及其可用模型自动出现在会话的模型选择器，不需要手填 Provider / 模型 / 密钥。支持 pi-ai 自带 OAuth 的 Provider（GitHub Copilot、ChatGPT/Codex、Claude Pro/Max、OpenRouter、Kimi Code、xAI 等）与智谱 GLM Coding Plan（经 ZCode 的浏览器授权），同一 Provider 可以登录多个账号。
 
@@ -6,7 +6,7 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，�
 
 ## 功能
 
-**设置菜单「订阅账号」（`settings.section` id `dsh-models`）**
+**设置菜单「订阅账号」（`settings.section` id `dsh-subscriptions`）**
 
 - **添加账号**：从可登录的 Provider 里选一个，不需要给账号起名；提交后在登录对话框里完成授权——按 Provider 的流程打开浏览器链接或输入设备码，授权链接与设备码可选中复制，需要回答的问题（如粘贴授权码、选择账号）在对话框里完成。智谱账号固定为「在浏览器里登录智谱并完成授权」。
 - **账号行**：展示路由名与模型数；点击行头展开该账号的模型表（名称 / ID、上下文、最大输出、输入模态、可选推理档位）。models.dev 目录不可用时以警示说明暂用内置目录。操作：**重新登录**（换账号或令牌失效）、**刷新模型**、**退出登录**（需确认；固定到该账号的会话在重新登录前无法继续对话）。
@@ -48,7 +48,7 @@ Provider 的名字随界面语言：账号列表、登录弹窗与模型选择�
 ## 安装
 
 ```bash
-dsh plugin --profile <name> add @weilence/dsh-models
+dsh plugin --profile <name> add @weilence/dsh-subscriptions
 ```
 
 安装后重启宿主生效；宿主启用 HMR 时刷新页面即可。

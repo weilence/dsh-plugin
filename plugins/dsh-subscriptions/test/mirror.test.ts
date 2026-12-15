@@ -6,7 +6,7 @@ import { CatalogMirror } from '../src/mirror'
 
 const dirs: string[] = []
 async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-models-'))
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-subscriptions-'))
   dirs.push(dir)
   return dir
 }

@@ -18,7 +18,7 @@ export interface AccountsOperations {
   usage(key: string, force: boolean): Promise<ProviderUsage>
 }
 
-const client = createBridgeClient('x-dsh-models')
+const client = createBridgeClient('x-dsh-subscriptions')
 
 export function createOperations(): AccountsOperations {
   return {

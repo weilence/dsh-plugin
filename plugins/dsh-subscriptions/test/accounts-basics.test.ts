@@ -58,9 +58,9 @@ describe('账号路由键', () => {
     expect(routeDisplayName('Copilot', '2')).toBe('Copilot (2)')
   })
 
-  it('recordKeyFor 生成凭据键 dsh-models/<路由键>', () => {
-    expect(String(recordKeyFor('github-copilot'))).toBe('dsh-models/github-copilot')
-    expect(String(recordKeyFor('zai-coding-cn-work'))).toBe('dsh-models/zai-coding-cn-work')
+  it('recordKeyFor 生成凭据键 dsh-subscriptions/<路由键>', () => {
+    expect(String(recordKeyFor('github-copilot'))).toBe('dsh-subscriptions/github-copilot')
+    expect(String(recordKeyFor('zai-coding-cn-work'))).toBe('dsh-subscriptions/zai-coding-cn-work')
   })
 })
 
@@ -141,8 +141,8 @@ describe('账号凭据存储', () => {
     const existing = credentialFixture()
     const apiKey = { type: 'api_key', key: 'sk' }
     const { ctx } = fakeCredentials({
-      'dsh-models/work': oauthEnvelope(existing),
-      'dsh-models/keyed': oauthEnvelope(apiKey, 'openrouter'),
+      'dsh-subscriptions/work': oauthEnvelope(existing),
+      'dsh-subscriptions/keyed': oauthEnvelope(apiKey, 'openrouter'),
     })
     const store = accountCredentialStore(ctx, () => undefined)
     await expect(store.read('work')).resolves.toBe(existing)
@@ -151,8 +151,8 @@ describe('账号凭据存储', () => {
 
   it('read：记录缺失、zcode 信封与未知凭据类型都返回 undefined', async () => {
     const { ctx } = fakeCredentials({
-      'dsh-models/zcode-account': zcodeEnvelope({ pat: 'p' }),
-      'dsh-models/legacy': oauthEnvelope({ type: 'something', refresh: 'r', access: 'a', expires: 1 }),
+      'dsh-subscriptions/zcode-account': zcodeEnvelope({ pat: 'p' }),
+      'dsh-subscriptions/legacy': oauthEnvelope({ type: 'something', refresh: 'r', access: 'a', expires: 1 }),
     })
     const store = accountCredentialStore(ctx, () => undefined)
     await expect(store.read('missing')).resolves.toBeUndefined()
@@ -174,7 +174,7 @@ describe('账号凭据存储', () => {
       store: records,
       modifyRecord,
     } = fakeCredentials({
-      'dsh-models/work': oauthEnvelope(existing),
+      'dsh-subscriptions/work': oauthEnvelope(existing),
     })
     const store = accountCredentialStore(ctx, () => undefined)
     const seen: unknown[] = []
@@ -186,8 +186,8 @@ describe('账号凭据存储', () => {
     expect(written).toEqual(next)
     expect(seen).toEqual([existing])
     expect(modifyRecord).toHaveBeenCalledOnce()
-    expect(String(modifyRecord.mock.calls[0]?.[0])).toBe('dsh-models/work')
-    expect(records.get('dsh-models/work')).toEqual({
+    expect(String(modifyRecord.mock.calls[0]?.[0])).toBe('dsh-subscriptions/work')
+    expect(records.get('dsh-subscriptions/work')).toEqual({
       kind: 'grant',
       payload: { v: 1, kind: 'oauth', provider: 'github-copilot', credential: next },
     })
@@ -195,10 +195,10 @@ describe('账号凭据存储', () => {
 
   it('modify：mutate 返回 undefined 时记录保持不变', async () => {
     const record = oauthEnvelope(credentialFixture())
-    const { ctx, store: records } = fakeCredentials({ 'dsh-models/work': record })
+    const { ctx, store: records } = fakeCredentials({ 'dsh-subscriptions/work': record })
     const store = accountCredentialStore(ctx, () => undefined)
     await expect(store.modify('work', async () => undefined)).resolves.toEqual(credentialFixture())
-    expect(records.get('dsh-models/work')).toBe(record)
+    expect(records.get('dsh-subscriptions/work')).toBe(record)
   })
 
   it('modify：记录不存在时经 targetOf 建信封，provider 取目标 id', async () => {
@@ -208,7 +208,7 @@ describe('账号凭据存储', () => {
     const credential = credentialFixture()
     await store.modify('zai-coding-cn', async () => credential)
     expect(targetOf).toHaveBeenCalledWith('zai-coding-cn')
-    expect(records.get('dsh-models/zai-coding-cn')).toEqual({
+    expect(records.get('dsh-subscriptions/zai-coding-cn')).toEqual({
       kind: 'grant',
       payload: { v: 1, kind: 'oauth', provider: 'zai-coding-cn', credential },
     })
@@ -223,12 +223,12 @@ describe('账号凭据存储', () => {
     await expect(store.modify('work', async () => credentialFixture())).rejects.toThrow(
       '没有待写入的 OAuth 登录目标',
     )
-    expect(records.has('dsh-models/work')).toBe(false)
+    expect(records.has('dsh-subscriptions/work')).toBe(false)
   })
 
   it('modify：payload 按 JSON 语义取像——undefined 字段剔除、数组补 null、嵌套同规、非 plain object 原样', async () => {
     const { ctx, store: records } = fakeCredentials({
-      'dsh-models/work': oauthEnvelope(credentialFixture()),
+      'dsh-subscriptions/work': oauthEnvelope(credentialFixture()),
     })
     const store = accountCredentialStore(ctx, () => undefined)
     const when = new Date(0)
@@ -239,7 +239,7 @@ describe('账号凭据存储', () => {
       nested: { keep: 1, lose: undefined },
       when,
     }))
-    const payload = envelopeOf(records.get('dsh-models/work'))
+    const payload = envelopeOf(records.get('dsh-subscriptions/work'))
     expect(payload).toMatchObject({ v: 1, kind: 'oauth', provider: 'github-copilot' })
     const credential = payload?.credential as Record<string, unknown>
     expect(credential).toEqual({
@@ -259,9 +259,9 @@ describe('账号凭据存储', () => {
 
   it('list：只统计本插件 scope 下的 oauth 信封记录', async () => {
     const { ctx, readRecord } = fakeCredentials({
-      'dsh-models/work': oauthEnvelope(credentialFixture()),
-      'dsh-models/keyed': oauthEnvelope({ type: 'api_key', key: 'sk' }, 'openrouter'),
-      'dsh-models/zcode-account': zcodeEnvelope({ pat: 'p' }),
+      'dsh-subscriptions/work': oauthEnvelope(credentialFixture()),
+      'dsh-subscriptions/keyed': oauthEnvelope({ type: 'api_key', key: 'sk' }, 'openrouter'),
+      'dsh-subscriptions/zcode-account': zcodeEnvelope({ pat: 'p' }),
       'other-scope/anthropic': oauthEnvelope(credentialFixture(), 'anthropic'),
     })
     const store = accountCredentialStore(ctx, () => undefined)
@@ -273,11 +273,13 @@ describe('账号凭据存储', () => {
   })
 
   it('delete：按路由键删除记录，非法键不触发', async () => {
-    const { ctx, deleteRecord } = fakeCredentials({ 'dsh-models/work': oauthEnvelope(credentialFixture()) })
+    const { ctx, deleteRecord } = fakeCredentials({
+      'dsh-subscriptions/work': oauthEnvelope(credentialFixture()),
+    })
     const store = accountCredentialStore(ctx, () => undefined)
     await store.delete('work')
     expect(deleteRecord).toHaveBeenCalledOnce()
-    expect(String(deleteRecord.mock.calls[0]?.[0])).toBe('dsh-models/work')
+    expect(String(deleteRecord.mock.calls[0]?.[0])).toBe('dsh-subscriptions/work')
     await store.delete('Bad_Key')
     expect(deleteRecord).toHaveBeenCalledOnce()
   })

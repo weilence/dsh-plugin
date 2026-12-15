@@ -217,7 +217,7 @@ describe('插件装配', () => {
     const { host, request } = setup()
     await ready(request)
     host.putAccount('anthropic', oauthRecord('anthropic'))
-    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-models', 'anthropic'))
+    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-subscriptions', 'anthropic'))
     await vi.waitFor(() =>
       expect(host.llm.listProviders()).toEqual([expect.objectContaining({ id: 'anthropic' })]),
     )
@@ -247,7 +247,7 @@ describe('插件装配', () => {
       'zai-coding-cn',
       zcodeRecord('zai-coding-cn', { accessToken: 't', profile: { name: '张三' } }),
     )
-    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-models', 'zai-coding-cn'))
+    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-subscriptions', 'zai-coding-cn'))
     await vi.waitFor(() =>
       expect(host.llm.listProviders()).toEqual([
         { id: 'zai-coding-cn', name: '智谱 GLM Coding Plan (张三)' },
@@ -396,7 +396,7 @@ describe('插件装配', () => {
     const { host, request } = setup()
     await ready(request)
     host.putAccount('anthropic', oauthRecord('anthropic'))
-    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-models', 'anthropic'))
+    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-subscriptions', 'anthropic'))
     await vi.waitFor(() => expect(host.llm.listProviders()).toHaveLength(1))
     expect(await request('GET', `${USAGE_PATH}?key=anthropic`)).toMatchObject({
       status: 200,
@@ -413,7 +413,7 @@ describe('插件装配', () => {
     const { host, request, dispose } = setup()
     await ready(request)
     host.putAccount('anthropic', oauthRecord('anthropic'))
-    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-models', 'anthropic'))
+    await host.ctx.emit('credentials/record-updated', credentialKey('dsh-subscriptions', 'anthropic'))
     await vi.waitFor(() => expect(host.llm.listProviders()).toHaveLength(1))
     expect(host.flows.size).toBe(1)
     dispose()

@@ -1,10 +1,10 @@
 # docs/tests.md——测试地图
 
-本文件承载 dsh-models 的测试地图：每块测试覆盖什么、如何运行。单测 / 集成的划分规则见[根 docs/testing.md](../../../docs/testing.md)「测试约定」节。
+本文件承载 dsh-subscriptions 的测试地图：每块测试覆盖什么、如何运行。单测 / 集成的划分规则见[根 docs/testing.md](../../../docs/testing.md)「测试约定」节。
 
 ## 运行
 
-- 单测：`pnpm --filter @weilence/dsh-models test`；本包 `test/` 为扁平单测层，未拆 `test/unit` / `test/integration`。
+- 单测：`pnpm --filter @weilence/dsh-subscriptions test`；本包 `test/` 为扁平单测层，未拆 `test/unit` / `test/integration`。
 - 集成测试：本包无集成测试层；全仓集成测试手动执行 `pnpm -r test:integration`（重要改动与发版前应跑一遍）。
 - 真实账号验收（单测用假 fetch / 假宿主服务替代，覆盖不到）：各 Provider 的 OAuth 登录、智谱 `/models` 响应形状与 PAT 在配额接口上的接受情况、PAT 签发行为、Copilot `/models` 的响应形状与所需请求头、合成模型（mai-code-2、glm-5.4 等）的推理档位在真实端点上的接受情况、切换界面语言后模型选择器里的路由名随之更换。
 

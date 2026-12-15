@@ -1,4 +1,4 @@
-/* @dsh-plugins/client-ui — 跨插件共享的基础样式表（原 dsh-models
+/* @dsh-plugins/client-ui — 跨插件共享的基础样式表（原 dsh-subscriptions
    shared.module.css 提取）。只使用宿主暴露的 dsw-* 设计变量，与官方
    settings 页视觉一致。
    控件层（Button / Modal / Input / Switch / Tag / Pill / DisclosureRow / Toast）

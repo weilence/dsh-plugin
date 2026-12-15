@@ -91,4 +91,4 @@ catalog:
   vitest: ^3.2.4
 
 # 凡 DSH 自带包（@deepseek-ai/*）一律进 catalog 同版本协同，插件不得自行锁版本；
-# 第三方库（如 dsh-models 的 dayjs）由各插件自行声明，不进 catalog。
+# 第三方库（如 dsh-subscriptions 的 dayjs）由各插件自行声明，不进 catalog。

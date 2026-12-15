@@ -3,7 +3,7 @@
 #
 # 标签格式（monorepo 一仓多包，包名均为 @weilence/* scoped）：
 # plugins/<目录> 的发布标签为 @weilence/<目录>/vX.Y.Z，
-# 例如 @weilence/dsh-zhipu-tools/v0.1.1。与各插件 package.json version 必须一致。
+# 例如 @weilence/dsh-git/v0.1.1。与各插件 package.json version 必须一致。
 # workflow 从标签剥出包名，再剥 scope 得目录名（目录保持无 scope 的短名）。
 #
 # 前置（一次性，网页操作）：
