@@ -16,6 +16,14 @@ const TIMEOUT_SEC_DEFAULT = 60
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
 
+const NON_CONCURRENT_HEADS: readonly (readonly string[])[] = [
+  ['mr', 'merge'],
+  ['repo', 'delete'],
+  ['project', 'delete'],
+  ['group', 'delete'],
+  ['delete'],
+]
+
 export function buildTools(deps: ToolDeps) {
   const glab = defineTool({
     name: TOOL_GLAB,
@@ -60,7 +68,9 @@ export function buildTools(deps: ToolDeps) {
       },
       render: (_args, value) => [{ type: 'text', text: renderGlab(value) }],
     },
-    isConcurrencySafe: () => true,
+    // 0.3.0 契约：进并行组的调用不得变更共享状态——写操作首段返回 false，其余透传类查询保持可并行。
+    isConcurrencySafe: (args) =>
+      !NON_CONCURRENT_HEADS.some((head) => head.every((segment, index) => args.args[index] === segment)),
     // 覆盖最大 timeoutSec 的进程超时，外层留 10s 收尾余量。
     timeoutMs: (TIMEOUT_SEC_MAX + 10) * 1000,
     async execute(args, exec) {

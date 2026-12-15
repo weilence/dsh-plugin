@@ -123,6 +123,8 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
       const request = body as unknown as TestRequest
       const site = validateSiteDraft(request.site)
       // 探测失败是结论而不是异常：200 + ok/reason 交给面板。
+      // 先 refresh 再取 glabStatus：连接测试回答的是当前状态，不沿用上次快照（多一次 --version spawn 成本可忽略）。
+      await sites.refresh()
       const result = await testSite(sites, site, run)
       syncAllAgents()
       return result

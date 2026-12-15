@@ -13,7 +13,7 @@ pnpm --filter @weilence/dsh-gitlab test:integration    # 集成测试（手动�
 
 - `glab.test.ts`：`glabCandidates` 候选顺序与去重（显式配置 / 惯例位置 / PATH / 裸名兜底）、`BoundedCapture` 头尾 / 截断边界（恰好填满不标截断）、`displayCommand` 引号化。
 - `sites.test.ts`：站点草稿校验与 `normalizeSites` 降级（非法行不炸整表、重名 / 多 default 处理）、`chooseSite` 选站顺序、`workspaceMatches` 路径边界与大小写、`hostOf`。
-- `tools.test.ts`：tools execute（假 run 替身断言 env 注入 / argv / cwd / 超时钳制）与产物 schema 形状走查器（宿主管道强校验）。
+- `tools.test.ts`：tools execute（假 run 替身断言 env 注入 / argv / cwd / 超时钳制）、产物 schema 形状走查器（宿主管道强校验）与 `isConcurrencySafe` 写操作开头段分类。
 - `host.test.ts`：五路由假 ctx 全链路（sites / cwd / save / delete / test）+ 信任边界（跨站 / 非期望 Host 拒绝）+ 注入 seam 生效（runGlab / glab 替身）。
 - `store.test.ts`：面板 store 状态机（mock api）——refresh / save / remove / test 的成功与失败分支、`NoticeRelay` 通道（有订阅者投递、无订阅者丢弃）、workspaceCwd 去重。
 

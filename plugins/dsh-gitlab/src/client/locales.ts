@@ -39,7 +39,7 @@ export const zh = {
   'form.default': '设为默认站点',
   'form.defaultHint': '多站点时，工作区未唯一命中的调用落到默认站点',
 
-  'validate.name': '站点名需匹配 ^[a-z0-9][a-z0-9-]{0,31}$，如 yamu',
+  'validate.name': '站点名需匹配 ^[a-z0-9][a-z0-9-]{0,31}$，如 acme',
   'validate.duplicate': '站点名「{name}」已存在',
   'validate.urlRequired': '站点需要 GitLab 地址',
   'validate.url': 'GitLab 地址必须是 http(s) URL',
@@ -88,7 +88,7 @@ export const en: { [Key in GitlabKey]: string } = {
   'form.default': 'Set as default site',
   'form.defaultHint': 'Calls matching no workspace land here in multi-site setups',
 
-  'validate.name': 'Site name must match ^[a-z0-9][a-z0-9-]{0,31}$, e.g. yamu',
+  'validate.name': 'Site name must match ^[a-z0-9][a-z0-9-]{0,31}$, e.g. acme',
   'validate.duplicate': 'Site name "{name}" already exists',
   'validate.urlRequired': 'Sites need a GitLab URL',
   'validate.url': 'GitLab URL must be an http(s) URL',

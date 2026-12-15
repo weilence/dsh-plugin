@@ -123,6 +123,22 @@ describe('buildTools', () => {
   })
 })
 
+describe('isConcurrencySafe', () => {
+  it('不可逆写操作开头段返回 false，其余透传类查询保持 true', () => {
+    const [tool] = buildTools(fakeDeps())
+    const safe = (argv: string[]): boolean => tool.isConcurrencySafe?.({ args: argv } as never) ?? false
+    expect(safe(['mr', 'list', '-R', 'group/repo'])).toBe(true)
+    expect(safe(['repo', 'view'])).toBe(true)
+    expect(safe(['api', 'projects/:id'])).toBe(true)
+    expect(safe([])).toBe(true)
+    expect(safe(['mr', 'merge', '1'])).toBe(false)
+    expect(safe(['repo', 'delete', 'x'])).toBe(false)
+    expect(safe(['project', 'delete', 'x'])).toBe(false)
+    expect(safe(['group', 'delete', 'x'])).toBe(false)
+    expect(safe(['delete'])).toBe(false)
+  })
+})
+
 type SchemaNode = {
   type?: string
   /** defineTool 把 DSL 归一化为标准 JSON Schema：required 是对象节点上的键名数组。 */

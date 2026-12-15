@@ -27,7 +27,7 @@ export function validateSiteDraft(raw: unknown): SiteDraft {
   const raw_ = raw as Record<string, unknown>
   const name = raw_['name']
   if (typeof name !== 'string' || !SITE_NAME_PATTERN.test(name)) {
-    throw new HttpError(400, `站点名需匹配 ${SITE_NAME_PATTERN.source}，如 yamu`)
+    throw new HttpError(400, `站点名需匹配 ${SITE_NAME_PATTERN.source}，如 acme`)
   }
   const url = raw_['url']
   if (typeof url !== 'string' || url === '') throw new HttpError(400, '站点需要 GitLab 根地址（url）')
