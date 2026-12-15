@@ -353,7 +353,7 @@ export function skillStatus(local: string | null, remote: RemoteSkillFact | unde
   return local === remote.digest ? 'same' : 'diff'
 }
 
-/** 系统提示词（system-prompt.md）的远端事实；null = 读取失败（无法比对，同步侧保守推送）。 */
+/** 全局指令文件（~/.dsh/AGENTS.md）的远端事实；null = 读取失败（无法比对，同步侧保守推送）。 */
 export interface RemotePromptFact {
   exists: boolean
   /** 存在时的内容摘要；读不到（权限等）为 null。 */
@@ -430,7 +430,7 @@ export interface LocalPluginRow {
   version: string | null
 }
 
-/** 本机系统提示词行（system-prompt.md——dsh-prompts 插件管理的同一文件）。 */
+/** 本机全局指令文件行（AGENTS.md——宿主原生加载的用户全局指令，dsh-prompts 面板全局档管理的同一文件）。 */
 export interface LocalPromptRow {
   /** 本机文件绝对路径。 */
   path: string
@@ -458,7 +458,7 @@ export interface RemoteInventoryResponse {
   mcp: RemoteMcpFact[] | null
   /** 远端 bundles 激活清单及各自已装版本。 */
   plugins: RemotePluginFact[] | null
-  /** 远端系统提示词（system-prompt.md）事实；null = 读取失败。 */
+  /** 远端全局指令文件（AGENTS.md）事实；null = 读取失败。 */
   prompts: RemotePromptFact | null
 }
 
@@ -532,7 +532,7 @@ export type SyncKind = 'skills' | 'mcp' | 'plugins' | 'prompts'
 export interface SyncRequest {
   id: string
   kind: SyncKind
-  /** 勾选项（skills 技能名 / MCP serverName / 插件包名 / prompts 恒为 system-prompt.md）。 */
+  /** 勾选项（skills 技能名 / MCP serverName / 插件包名 / prompts 恒为 AGENTS.md）。 */
   names: string[]
   /** 非本地插件安装方式（仅 plugins 类别；缺省 'remote'）。 */
   registryPluginInstall?: RegistryPluginInstall

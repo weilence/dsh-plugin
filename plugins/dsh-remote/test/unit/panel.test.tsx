@@ -204,7 +204,7 @@ function localRowsFixture(): LocalRowsResponse {
     skillRows: [],
     mcpRows: [],
     pluginRows: [],
-    promptRow: { path: '/home/system-prompt.md', digest: null },
+    promptRow: { path: '/home/AGENTS.md', digest: null },
   }
 }
 
@@ -270,7 +270,7 @@ describe('远程开发面板渲染', () => {
     // 无断开操作：健康运行中动作只有「打开」——「重新连接」仅在心跳有异常结论时出现
     expect(html).not.toContain('断开')
     expect(html).not.toContain('重新连接')
-    expect(html).toContain('同步 ▾|同步 Skills,同步 MCP,同步插件,同步提示词')
+    expect(html).toContain('同步 ▾|同步 Skills,同步 MCP,同步插件,同步全局指令')
     expect(html).toContain('端口 18731 → 18730')
     expect(html).not.toContain('远端 profile')
     // 行上展示心跳查询到的事实（机器 trio + 实例自报身份），不再显示打开用的 token URL

@@ -19,9 +19,9 @@ import {
   readLocalLayers,
   readLocalMcp,
   scanSkillRows,
-  scanSystemPrompt,
+  scanPrompt,
   skillsRoots,
-  systemPromptFile,
+  promptFile,
 } from './localenv'
 import { RemoteEngine, BusyError, NotFoundError, SecretRequiredError, type EngineDeps } from './engine'
 import { ValidationError } from './connections'
@@ -301,10 +301,10 @@ function makeEngine(ctx: Context): RemoteEngine {
       }
       return roots
     },
-    readSystemPrompt: async () => {
+    readPrompt: async () => {
       const home = profileContextOf(ctx)?.home ?? dshHomePath()
       try {
-        return await readFile(systemPromptFile(home), 'utf8')
+        return await readFile(promptFile(home), 'utf8')
       } catch {
         return null
       }
@@ -421,7 +421,7 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
                 skillRows: [],
                 mcpRows: [],
                 pluginRows: [],
-                promptRow: { path: systemPromptFile(dshHomePath()), digest: null },
+                promptRow: { path: promptFile(dshHomePath()), digest: null },
                 available: false,
               }
               writeJson(res, 200, response as unknown as Record<string, unknown>)
@@ -429,7 +429,7 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
             }
             const { pluginRows } = await composeLocalRows(await readLocalLayers(profile))
             const mcpRows = (await readLocalMcp(profile.home)).rows
-            // skills 根与系统提示词是 DSH 用户级全局（非 profile 内），清单与 profile 无关
+            // skills 根与全局指令文件是 DSH 用户级全局（非 profile 内），清单与 profile 无关
             const skillRows: LocalSkillRow[] = []
             for (const root of skillsRoots()) skillRows.push(...(await scanSkillRows(root)))
             skillRows.sort((left, right) => left.name.localeCompare(right.name))
@@ -437,7 +437,7 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
               skillRows,
               mcpRows,
               pluginRows,
-              promptRow: await scanSystemPrompt(profile.home),
+              promptRow: await scanPrompt(profile.home),
               available: true,
             }
             writeJson(res, 200, response as unknown as Record<string, unknown>)

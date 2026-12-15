@@ -272,7 +272,7 @@ describe('RemoteStore 阶段迁移检测', () => {
     await store.refresh()
     api.state.mockResolvedValueOnce(stateResponse([connRow('dev')]))
     await store.refresh()
-    expect(text(seen[0] ?? null)).toBe('同步提示词完成')
+    expect(text(seen[0] ?? null)).toBe('同步全局指令完成')
     store.stopPolling()
   })
 })

@@ -19,7 +19,7 @@ export const zh = {
   'section.label': '远程开发',
 
   'panel.title': '远程开发',
-  'panel.subtitle': '连接远端机器上的完整 DSH 实例，并把技能、MCP、插件与系统提示词同步过去。',
+  'panel.subtitle': '连接远端机器上的完整 DSH 实例，并把技能、MCP、插件与全局指令同步过去。',
   'panel.create': '新建',
   'panel.refresh': '刷新',
   'panel.loading': '正在读取连接库…',
@@ -44,7 +44,7 @@ export const zh = {
   'op.sync-skills': '同步 Skills',
   'op.sync-mcp': '同步 MCP',
   'op.sync-plugins': '同步插件',
-  'op.sync-prompts': '同步提示词',
+  'op.sync-prompts': '同步全局指令',
 
   // 心跳对远端实例的结论（running 仍在，实例有状况——见 engine 的心跳段）
   'health.restarting': '实例重启中',
@@ -62,7 +62,7 @@ export const zh = {
   'noun.skills': 'skills',
   'noun.mcp': 'MCP',
   'noun.plugins': '插件',
-  'noun.prompts': '提示词',
+  'noun.prompts': '全局指令',
 
   'action.open': '打开',
   'action.reconnect': '重新连接',
@@ -89,7 +89,7 @@ export const zh = {
   'lastSync.skills': '上次 Skills 同步：推送 {pushed}',
   'lastSync.mcp': '上次 MCP 同步：{count} 行',
   'lastSync.plugins': '上次插件同步：装 {count}',
-  'lastSync.prompts': '上次提示词同步：{result}',
+  'lastSync.prompts': '上次全局指令同步：{result}',
   'lastSync.prompts.pushed': '已推送',
   'lastSync.prompts.unchanged': '未勾选（未变更）',
   'lastSync.at': '（{at}）',
@@ -109,15 +109,15 @@ export const zh = {
   'toast.syncFailed.skills': '同步 Skills 失败：{detail}',
   'toast.syncFailed.mcp': '同步 MCP 失败：{detail}',
   'toast.syncFailed.plugins': '同步插件失败：{detail}',
-  'toast.syncFailed.prompts': '同步提示词失败：{detail}',
+  'toast.syncFailed.prompts': '同步全局指令失败：{detail}',
   'toast.syncDone.skills': '同步 Skills 完成：推送 {pushed}',
   'toast.syncDone.mcp': '同步 MCP 完成：写入 {count} 行',
   'toast.syncDone.plugins': '同步插件完成：安装 {count}',
-  'toast.syncDone.promptsPushed': '同步提示词完成：已推送',
+  'toast.syncDone.promptsPushed': '同步全局指令完成：已推送',
   'toast.syncDoneGeneric.skills': '同步 Skills 完成',
   'toast.syncDoneGeneric.mcp': '同步 MCP 完成',
   'toast.syncDoneGeneric.plugins': '同步插件完成',
-  'toast.syncDoneGeneric.prompts': '同步提示词完成',
+  'toast.syncDoneGeneric.prompts': '同步全局指令完成',
 
   'form.label': '显示名',
   'form.labelPlaceholder': '如：开发机 A',
@@ -188,13 +188,13 @@ export const zh = {
   'kind.skills': 'Skills',
   'kind.mcp': 'MCP',
   'kind.plugins': '插件',
-  'kind.prompts': '提示词',
+  'kind.prompts': '全局指令（AGENTS.md）',
 
   'sync.title': '同步到「{label}」：{kind}',
   'sync.desc.skills': '勾选项推送到远端；未勾选不动，不删除远端内容。',
   'sync.desc.mcp': '勾选项写入远端 patch；未勾选不动，不删除远端内容。',
   'sync.desc.plugins': '勾选项安装 / 升级到远端；未勾选不动，不删除远端内容。',
-  'sync.desc.prompts': '勾选即推送到远端 system-prompt.md；未勾选不动，不删除远端文件。',
+  'sync.desc.prompts': '勾选即推送到远端 ~/.dsh/AGENTS.md；未勾选不动，不删除远端文件。',
   'sync.busy': '同步中…',
   'sync.selfRestart.title': '同步 dsh-remote 自身',
   'sync.selfRestart.body':
@@ -210,8 +210,7 @@ export const zh = {
   'sync.empty.skills': '本机两个用户级根（~/.dsh/skills、~/.agents/skills）没有可发现的技能。',
   'sync.empty.mcp': '本机没有可同步的 MCP 声明。',
   'sync.empty.plugins': '本机没有可同步的插件（两层 patch 行与 bundles 激活清单均为空）。',
-  'sync.empty.prompts':
-    '本机没有系统提示词文件（system-prompt.md），无可同步——在「系统提示词」面板创建后再来。',
+  'sync.empty.prompts': '本机没有全局指令文件（~/.dsh/AGENTS.md），无可同步——在「AGENTS.md」面板创建后再来。',
   'sync.summaryCount': '{count} 项{label}',
   'sync.summarySame': '{count} 项已一致（{state}）',
   'sync.hidden': '已隐藏',
@@ -250,7 +249,7 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'panel.title': 'Remote development',
   'panel.subtitle':
-    'Connect to a full DSH instance on a remote machine, and sync skills, MCP servers, plugins and the system prompt to it.',
+    'Connect to a full DSH instance on a remote machine, and sync skills, MCP servers, plugins and the global instructions to it.',
   'panel.create': 'New',
   'panel.refresh': 'Refresh',
   'panel.loading': 'Reading the connection library…',
@@ -276,7 +275,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'op.sync-skills': 'Sync Skills',
   'op.sync-mcp': 'Sync MCP',
   'op.sync-plugins': 'Sync plugins',
-  'op.sync-prompts': 'Sync prompts',
+  'op.sync-prompts': 'Sync global instructions',
 
   'health.restarting': 'Restarting',
   'health.unresponsive': 'Unresponsive',
@@ -293,7 +292,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'noun.skills': 'skills',
   'noun.mcp': 'MCP',
   'noun.plugins': 'plugins',
-  'noun.prompts': 'prompts',
+  'noun.prompts': 'global instructions',
 
   'action.open': 'Open',
   'action.reconnect': 'Reconnect',
@@ -320,7 +319,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'lastSync.skills': 'Last Skills sync: pushed {pushed}',
   'lastSync.mcp': 'Last MCP sync: {count} rows',
   'lastSync.plugins': 'Last plugin sync: installed {count}',
-  'lastSync.prompts': 'Last prompt sync: {result}',
+  'lastSync.prompts': 'Last global-instruction sync: {result}',
   'lastSync.prompts.pushed': 'pushed',
   'lastSync.prompts.unchanged': 'not picked (unchanged)',
   'lastSync.at': ' ({at})',
@@ -339,15 +338,15 @@ export const en: { [Key in RemoteKey]: string } = {
   'toast.syncFailed.skills': 'Skills sync failed: {detail}',
   'toast.syncFailed.mcp': 'MCP sync failed: {detail}',
   'toast.syncFailed.plugins': 'Plugin sync failed: {detail}',
-  'toast.syncFailed.prompts': 'Prompt sync failed: {detail}',
+  'toast.syncFailed.prompts': 'Global-instruction sync failed: {detail}',
   'toast.syncDone.skills': 'Skills sync finished: pushed {pushed}',
   'toast.syncDone.mcp': 'MCP sync finished: wrote {count} rows',
   'toast.syncDone.plugins': 'Plugin sync finished: installed {count}',
-  'toast.syncDone.promptsPushed': 'Prompt sync finished: pushed',
+  'toast.syncDone.promptsPushed': 'Global-instruction sync finished: pushed',
   'toast.syncDoneGeneric.skills': 'Skills sync finished',
   'toast.syncDoneGeneric.mcp': 'MCP sync finished',
   'toast.syncDoneGeneric.plugins': 'Plugin sync finished',
-  'toast.syncDoneGeneric.prompts': 'Prompt sync finished',
+  'toast.syncDoneGeneric.prompts': 'Global-instruction sync finished',
 
   'form.label': 'Display name',
   'form.labelPlaceholder': 'e.g. Dev box A',
@@ -423,7 +422,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'kind.skills': 'Skills',
   'kind.mcp': 'MCP',
   'kind.plugins': 'plugins',
-  'kind.prompts': 'prompts',
+  'kind.prompts': 'Global instructions (AGENTS.md)',
 
   'sync.title': 'Sync to "{label}": {kind}',
   'sync.desc.skills':
@@ -433,7 +432,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'sync.desc.plugins':
     'Picked items are installed / upgraded on the remote; unpicked ones are untouched and nothing is deleted.',
   'sync.desc.prompts':
-    'Picking pushes the remote system-prompt.md; unpicked means untouched and the file is never deleted.',
+    'Picking pushes the remote ~/.dsh/AGENTS.md; unpicked means untouched and the file is never deleted.',
   'sync.busy': 'Syncing…',
   'sync.selfRestart.title': 'Sync dsh-remote itself',
   'sync.selfRestart.body':
@@ -453,7 +452,7 @@ export const en: { [Key in RemoteKey]: string } = {
   'sync.empty.plugins':
     'No local plugins to sync (both patch layers and the bundles activation list are empty).',
   'sync.empty.prompts':
-    'No local system prompt file (system-prompt.md); nothing to sync — create it in the "System prompt" panel first.',
+    'No local global instruction file (~/.dsh/AGENTS.md); nothing to sync — create it in the "AGENTS.md" panel first.',
   'sync.summaryCount': '{count} {label}',
   'sync.summarySame': '{count} already identical ({state})',
   'sync.hidden': 'hidden',

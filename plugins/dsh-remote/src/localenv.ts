@@ -32,16 +32,16 @@ export function skillsRoots(env: Record<string, string | undefined> = process.en
   ]
 }
 
-/** 用户系统提示词文件（system-prompt.md）——dsh-prompts 插件管理的同一文件。
- *  home 取 profileContext.home（$DSH_HOME）；dsh-prompts 配置单独覆写 dshHome
- *  时无法读到（插件配置宿主不公开），同一限制。 */
-export function systemPromptFile(home: string): string {
-  return join(home, 'system-prompt.md')
+/** 用户级全局指令文件（AGENTS.md）——宿主 dsh-agent-instructions 原生加载的
+ *  用户全局链第一候选，也是 dsh-prompts 面板全局档管理的同一文件。
+ *  home 取 profileContext.home（$DSH_HOME），与原生加载链同源。 */
+export function promptFile(home: string): string {
+  return join(home, 'AGENTS.md')
 }
 
-/** 扫描本机系统提示词行（弹窗展示与判等用）；文件不存在 digest 为 null。 */
-export async function scanSystemPrompt(home: string): Promise<LocalPromptRow> {
-  const path = systemPromptFile(home)
+/** 扫描本机全局指令文件行（弹窗展示与判等用）；文件不存在 digest 为 null。 */
+export async function scanPrompt(home: string): Promise<LocalPromptRow> {
+  const path = promptFile(home)
   try {
     return { path, digest: await fileHash(path) }
   } catch {

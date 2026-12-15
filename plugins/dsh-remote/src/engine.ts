@@ -217,8 +217,8 @@ export interface EngineDeps {
   scanSkills(): Promise<
     { key: 'user-dsh' | 'user-agents'; path: string; rows: { name: string; digest: string | null }[] }[]
   >
-  /** 本机系统提示词（system-prompt.md）原文；文件不存在为 null。 */
-  readSystemPrompt(): Promise<string | null>
+  /** 本机全局指令文件（AGENTS.md）原文；文件不存在为 null。 */
+  readPrompt(): Promise<string | null>
   /** 本机 dsh 运行时版本的现读值（部署对齐目标 + 版本漂移基准）；读不到为
    *  null = 连接部署段直接失败（禁止回退安装 latest）。与 /version 自报的
    *  进程启动快照是两个口径：getDshRuntimeVersion 每次调用读盘，宿主磁盘不
@@ -1495,11 +1495,11 @@ export class RemoteEngine {
     return bundles.map((name) => ({ name, version: facts.get(name) ?? null }))
   }
 
-  /** 远端系统提示词事实：单文件 sha256（sha256sum / shasum 择一，文件缺失打
+  /** 远端全局指令文件事实：单文件 sha256（sha256sum / shasum 择一，文件缺失打
    *  __ABSENT__ 哨兵、hasher 缺失打 __NO_HASHER__）。命令失败回 null——按
    *  「无法比对」处理，同步侧保守推送。仅需 ssh 可达（同 skills / MCP）。 */
   private async remotePromptFact(target: SshTarget): Promise<RemotePromptFact | null> {
-    const file = '~/.dsh/system-prompt.md'
+    const file = '~/.dsh/AGENTS.md'
     const out = await this.deps.exec(
       target,
       `f=${file}; if [ ! -f "$f" ]; then echo __ABSENT__; elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$f"; else echo __NO_HASHER__; fi`,
@@ -1716,19 +1716,20 @@ export class RemoteEngine {
     return selected.includes(REMOTE_PLUGIN_NAME)
   }
 
-  /** 提示词同步：提交即推送（tmp+mv 原子落盘远端 system-prompt.md）；未勾选不动。
-   *  远端实例在下一次尚未开始的模型步骤读取新内容（远端装了 dsh-prompts 时生效）。 */
+  /** 全局指令同步：提交即推送（tmp+mv 原子落盘远端 ~/.dsh/AGENTS.md）；未勾选不动。
+   *  远端实例由 dsh-agent-instructions 原生加载（无需装任何插件），下一次尚未
+   *  开始的模型步骤组装时读取新内容。 */
   private async doPromptSync(id: string, selected: ReadonlySet<string>): Promise<void> {
     const runtime = this.runtimeOf(id)
     const connection = this.connectionOf(id)
-    const content = await this.deps.readSystemPrompt()
+    const content = await this.deps.readPrompt()
     if (content === null) {
-      throw new SshFailure('unknown', '本机没有系统提示词文件（system-prompt.md），无可同步')
+      throw new SshFailure('unknown', '本机没有全局指令文件（~/.dsh/AGENTS.md），无可同步')
     }
     let pushed = false
     if (selected.size > 0) {
-      const target = '~/.dsh/system-prompt.md'
-      this.step(id, 'push', 'system-prompt.md')
+      const target = '~/.dsh/AGENTS.md'
+      this.step(id, 'push', 'AGENTS.md')
       const write = await this.deps.exec(
         this.sshTargetOf(connection),
         `mkdir -p ~/.dsh && cat > ${target}.tmp-dsh-remote && mv ${target}.tmp-dsh-remote ${target}`,
