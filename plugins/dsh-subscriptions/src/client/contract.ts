@@ -1,5 +1,5 @@
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AuthPromptWire, AuthSequencedEvent } from '../accounts/wire'
 import type { AccountStore } from './store'
 import type { NS } from './locales'
@@ -27,7 +27,6 @@ export interface AccountsSectionInjected {
   store: AccountStore
 }
 
-/** 完整组件 props：运行时份额 + locale 标准 seat + 注入面。 */
-export type AccountsSectionProps = PropsRuntime<'settings.section'> &
-  PropsLocale<typeof NS> &
-  InjectFace<AccountsSectionInjected>
+/** 面板主体 props：settings.section 与 main 两张注册面都只消费词典 seat 与注入面——
+ *  两张面的运行时份额组件均未消费，窄化声明让同一组件可以直接挂两张面。 */
+export type AccountsSectionProps = PropsLocale<typeof NS> & InjectFace<AccountsSectionInjected>

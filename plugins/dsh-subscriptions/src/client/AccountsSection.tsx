@@ -9,6 +9,7 @@ import type { AccountsSectionProps } from './contract'
 import { messageText } from './locales'
 import type { ModelsKey, ModelsT } from './locales'
 import { SignInDialog } from './SignInDialog'
+import type { AccountStore } from './store'
 import local from './AccountsSection.module.css'
 
 const styles = { ...shared }
@@ -45,10 +46,16 @@ function tableRowsOf(account: AccountWire): ModelTableRowData[] {
   }))
 }
 
-export function AccountsSection(props: AccountsSectionProps) {
-  const { t, store } = props
+/** 账号目录主体：状态区、账号卡片与全部弹窗——设置面板与全局面板页共用。
+ *  「添加账号」弹窗的开关由页面壳持有：设置面板放在卡片头部右侧，全局面板放在页头操作组。 */
+export function AccountsContent(props: {
+  store: AccountStore
+  t: ModelsT
+  addOpen: boolean
+  onAddOpenChange: (open: boolean) => void
+}) {
+  const { store, t, addOpen, onAddOpenChange } = props
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  const [addOpen, setAddOpen] = useState(false)
   const [signOutKey, setSignOutKey] = useState<string | null>(null)
   // 展开状态按账号键记在面板里：目录刷新重建行时保持不动，账号退出后随之失效。
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -101,20 +108,7 @@ export function AccountsSection(props: AccountsSectionProps) {
       ),
   })
   return (
-    <Panel
-      title={t('section.label')}
-      subtitle={t('section.subtitle')}
-      headerExtra={
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={unavailable !== undefined || state.providers.length === 0}
-          onClick={() => setAddOpen(true)}
-        >
-          {t('account.add')}
-        </Button>
-      }
-    >
+    <>
       {unavailable !== undefined ? (
         <div className={styles.error}>
           {t('runtime.unavailable')}
@@ -141,7 +135,7 @@ export function AccountsSection(props: AccountsSectionProps) {
           providers={state.providers}
           t={t}
           onAdd={(provider) => store.addAccount(provider)}
-          onClose={() => setAddOpen(false)}
+          onClose={() => onAddOpenChange(false)}
         />
       ) : null}
       {signOutKey !== null ? (
@@ -171,6 +165,31 @@ export function AccountsSection(props: AccountsSectionProps) {
           onCancel={() => void store.cancelSignIn()}
         />
       ) : null}
+    </>
+  )
+}
+
+export function AccountsSection(props: AccountsSectionProps) {
+  const { t, store } = props
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const [addOpen, setAddOpen] = useState(false)
+  const unavailable = state.runtime.ok === false ? state.runtime.reason : undefined
+  return (
+    <Panel
+      title={t('section.label')}
+      subtitle={t('section.subtitle')}
+      headerExtra={
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={unavailable !== undefined || state.providers.length === 0}
+          onClick={() => setAddOpen(true)}
+        >
+          {t('account.add')}
+        </Button>
+      }
+    >
+      <AccountsContent store={store} t={t} addOpen={addOpen} onAddOpenChange={setAddOpen} />
     </Panel>
   )
 }

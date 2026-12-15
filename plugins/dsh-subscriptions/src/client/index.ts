@@ -5,7 +5,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { AccountsPanelIcon } from './AccountsPanelIcon'
+import { AccountsPanelPage } from './AccountsPanelPage'
 import { AccountsSection } from './AccountsSection'
 import type { AccountsSectionInjected } from './contract'
 import { AccountsNoticesToast, type AccountsNoticesInjected } from './AccountsNoticesToast'
@@ -31,6 +34,8 @@ export function apply(ctx: ClientContext) {
   const t = ctx.locale.bind(NS)
   const operations = createOperations()
   const store = new AccountStore({ ctx, operations })
+  /** 全局面板 id：侧栏入口（sidebar.panellist）与中栏页面（main keyed）同 id 关联。 */
+  const ACCOUNTS_PANEL_ID = 'dsh-subscriptions'
   ctx.effect(() => store.start(), 'dsh-subscriptions: accounts panel')
   // 模型选择器里的路由名是 Host 在注册那一刻定下的字符串：界面语言一变就上报，Host 换名后再刷目录。
   ctx.effect(
@@ -59,6 +64,31 @@ export function apply(ctx: ClientContext) {
         }),
       },
       ProviderUsageChip,
+    ),
+  )
+  // 全局面板：账号目录是日常打开的工作面；点击侧栏入口由侧栏外壳调 layout.selectPanel
+  // 打开，插件不自管导航。设置页里的同一面板保留并存，共用同一个 store 实例。
+  ctx.slots.inject('main', () =>
+    ctx.slots.register(
+      {
+        name: 'main',
+        key: ACCOUNTS_PANEL_ID,
+        locale: NS,
+        inject: (): AccountsSectionInjected => ({ store }),
+      },
+      AccountsPanelPage,
+    ),
+  )
+  ctx.slots.inject('sidebar.panellist', () =>
+    ctx.slots.register(
+      {
+        name: 'sidebar.panellist',
+        id: ACCOUNTS_PANEL_ID,
+        order: 20,
+        locale: NS,
+        label: () => t('section.label'),
+      },
+      AccountsPanelIcon,
     ),
   )
   ctx.slots.inject('settings.section', () =>

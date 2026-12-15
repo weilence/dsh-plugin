@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountProviderWire, AccountWire, AuthSequencedEvent } from '../src/accounts/wire'
 import { AddAccountDialog } from '../src/client/AddAccountDialog'
+import { AccountsPanelPage, type AccountsPanelPageProps } from '../src/client/AccountsPanelPage'
 import { AccountsSection } from '../src/client/AccountsSection'
 import type { AccountsSectionProps } from '../src/client/contract'
 import { activePromptOf, selectValueOf } from '../src/client/contract'
@@ -34,6 +35,19 @@ vi.mock('@dsh-plugins/client-ui', () => ({
       {props.headerExtra}
       {props.children}
     </section>
+  ),
+  PanelPage: (props: {
+    title: React.ReactNode
+    subtitle?: React.ReactNode
+    actions?: React.ReactNode
+    children?: React.ReactNode
+  }) => (
+    <div>
+      <h1>{props.title}</h1>
+      <p>{props.subtitle}</p>
+      {props.actions}
+      {props.children}
+    </div>
   ),
   // ExpandableCard 的桩：行头做成切换按钮，展开体只在 open 时渲染——与共享组件的契约一致。
   CardList: (props: {
@@ -215,6 +229,31 @@ function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): Account
 function section(state: AccountsState, active: 'zh' | 'en' = 'zh') {
   return renderToStaticMarkup(<AccountsSection {...sectionProps(state, active)} />)
 }
+
+function panelPageProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): AccountsPanelPageProps {
+  return sectionProps(state, active) as AccountsPanelPageProps
+}
+
+describe('AccountsPanelPage', () => {
+  it('全局面板页：页头标题、说明与添加入口；主体列出账号卡片', () => {
+    const html = renderToStaticMarkup(
+      <AccountsPanelPage {...panelPageProps({ ...READY, accounts: [account()] })} />,
+    )
+    expect(html).toContain('<h1>订阅账号</h1>')
+    expect(html).toContain('<button>添加账号</button>')
+    expect(html).toContain('<article')
+  })
+
+  it('运行时不可用：页头添加入口禁用，主体给出原因', () => {
+    const html = renderToStaticMarkup(
+      <AccountsPanelPage
+        {...panelPageProps({ ...READY, runtime: { ok: false, reason: '宿主缺少 llm 服务' } })}
+      />,
+    )
+    expect(html).toContain('宿主缺少 llm 服务')
+    expect(html).toContain('disabled=""')
+  })
+})
 
 function signIn(
   events: readonly AuthSequencedEvent[],

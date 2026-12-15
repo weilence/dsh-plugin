@@ -24,5 +24,5 @@
 - 用量：各 Provider 适配器 `test/usage-zhipu.test.ts`（含传输类失败原样抛出、拿到应答的失败如实上报）、`test/usage-codex.test.ts`、`test/usage-copilot.test.ts`；账号服务层（分型分派、窗口映射、缓存 TTL、并发合并、`invalidate` 代次隔离、传输类失败降级回退最近成功与 30 秒节流）`test/usage-service.test.ts`；展示语义 `test/usage-view.test.tsx`；胶囊可见性 `test/usage-chip.test.tsx`。
 - client 状态：`test/accounts-store.test.ts`——目录加载与宿主事件订阅、目录不可达、采纳 Host 进行中的登录并轮询到结局（成功 / 失败 / 取消 / 无结局）、通知里的名字取刷新后的目录、退出 / 刷新的 busy 与失败反馈、展示名取 Host 下发的路由名、应答失败。
 - 界面语言上报：`test/language.test.ts`——启动即上报、同一语言不重复、并发切换按顺序、失败不记为已上报、连接重建重新上报、停用后不再响应。
-- client 视图（`renderToStaticMarkup` + 原语 / 共享套件替身；交互用 `react-test-renderer`）：`test/accounts-panel.test.tsx`——面板各状态与账号行（路由名取 Host 下发：带登录用户名或键后缀，不再单独渲染登录身份；无来源标签、降级警示胶囊）、账号行展开 / 收起与展开状态在目录刷新后保持、登录对话框（zcode / OAuth / `hint` 提示 / 三种问题输入）、添加账号对话框（只选 Provider、不起名，Provider 选项取 Host 下发的名字）、`activePromptOf` / `selectValueOf`、词典取词。
+- client 视图（`renderToStaticMarkup` + 原语 / 共享套件替身；交互用 `react-test-renderer`）：`test/accounts-panel.test.tsx`——面板各状态与账号行（路由名取 Host 下发：带登录用户名或键后缀，不再单独渲染登录身份；无来源标签、降级警示胶囊）、账号行展开 / 收起与展开状态在目录刷新后保持、登录对话框（zcode / OAuth / `hint` 提示 / 三种问题输入）、添加账号对话框（只选 Provider、不起名，Provider 选项取 Host 下发的名字）、全局面板页（页头标题 / 说明 / 添加入口，运行时不可用时入口禁用）、`activePromptOf` / `selectValueOf`、词典取词。
 - mirror（退避 / ETag / 持久化 / `onChange` 触发时机）：`test/mirror.test.ts`。
