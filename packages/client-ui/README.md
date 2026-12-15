@@ -28,3 +28,8 @@ DSH 插件共享的 client UI 组件。
 ## 设置弹窗加宽
 
 宿主将设置弹窗固定在 800×800 且无尺寸 API；`useWideSettingsDialog()` 供 `settings.section` 分区根组件挂载一次——本分区激活期间为弹窗面板（`[data-shortcut-modal="settings"]`，宿主快捷键系统的稳定钩子）添加加宽类，卸载时移除，其他分区不受影响。多个插件同时接入互不冲突：同一时刻只有一个分区挂载。
+
+## 测试惯例
+
+- 引用官方原语的组件测试必须 `vi.mock('@deepseek-ai/dsh-client-ui-primitives')` 一类替身：0.3.0 起 ui-primitives 包根在 Node 环境是只给 Host 用的空入口，值导入拿到的是空壳，mock 是唯一可靠路径。
+- 正式代码统一从包根导入（浏览器兼容承诺仍在）；迁移 `<包名>/client` 子路径属于后续规范收敛，与测试替身无关。
