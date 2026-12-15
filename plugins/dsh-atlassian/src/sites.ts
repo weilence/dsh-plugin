@@ -414,6 +414,11 @@ export function createSitesManager(ctx: Context): SitesManager {
       return { sites: views, problems }
     },
     async save({ site, token, confluenceToken, previousName }) {
+      // 旧站点行要在 editSites 前取出：改名迁移按它的 kind 与引用名解析旧凭据。
+      const previous =
+        previousName !== undefined && previousName !== site.name
+          ? normalizeSites(readRow(ctx).sites).sites.find((existing) => existing.name === previousName)
+          : undefined
       await editSites((sites) => {
         const without = sites.filter(
           (existing) =>
@@ -427,6 +432,30 @@ export function createSitesManager(ctx: Context): SitesManager {
         }
         return [...without, site]
       })
+      if (previous !== undefined) {
+        // 改名是用户刚提交的已确认事实：凭据随引用名迁移（cloud 两产品共用一份，server 两份独立）。
+        // 迁移写失败不阻断已完成的配置保存——凭据异常折进响应视图的 token 状态。
+        try {
+          const products = previous.kind === 'cloud' ? (['jira'] as const) : (['jira', 'confluence'] as const)
+          for (const product of products) {
+            const from = product === 'jira' ? jiraTokenRefOf(previous) : confluenceTokenRefOf(previous)
+            const to = product === 'jira' ? jiraTokenRefOf(site) : confluenceTokenRefOf(site)
+            if (from === to) continue
+            const refilled = product === 'jira' ? token : confluenceToken
+            if (refilled !== undefined && refilled !== '') {
+              // 新值随后由下方 set 写入新引用，这里只清理旧引用避免残留孤儿凭据。
+              await ctx.credentials.unset(from as CredentialRef)
+              continue
+            }
+            const resolved = await ctx.credentials.resolve(from as CredentialRef)
+            if (resolved === undefined || resolved.value === '') continue
+            await ctx.credentials.set(to as CredentialRef, resolved.value)
+            await ctx.credentials.unset(from as CredentialRef)
+          }
+        } catch {
+          // 已由上方注释说明：错误经响应视图的 token 状态呈现，配置保存不回滚。
+        }
+      }
       if (token !== undefined && token !== '') {
         await ctx.credentials.set(jiraTokenRefOf(site) as CredentialRef, token)
       }
@@ -456,14 +485,5 @@ export function createSitesManager(ctx: Context): SitesManager {
       )
       await refresh()
     },
-  }
-}
-
-async function describeTokenOf(ctx: Context, ref: string): Promise<CredentialStateView> {
-  try {
-    const info = await ctx.credentials.describe(ref as CredentialRef)
-    return { configured: info.configured, source: info.source }
-  } catch (error) {
-    return { configured: false, failure: errMsg(error) }
   }
 }

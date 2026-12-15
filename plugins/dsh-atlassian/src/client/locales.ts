@@ -94,8 +94,10 @@ export const zh = {
   'test.confFail': 'Confluence 失败：{reason}',
 
   'delete.title': '删除站点 {name}',
-  'delete.body':
-    '将移除站点配置并清除已存的两份凭据（Jira 与 Confluence token；环境变量不受影响）；进行中的调用会立即失败。',
+  'delete.bodyCloud':
+    '将移除站点配置并清除该站点已保存的凭据（Cloud 两产品共用一份 token；环境变量不受影响）；进行中的调用会立即失败。',
+  'delete.bodyServer':
+    '将移除站点配置并清除 Jira 与 Confluence 两份凭据（环境变量不受影响）；进行中的调用会立即失败。',
 
   'notice.saved': '已保存站点 {name}',
   'notice.deleted': '已删除站点 {name}',
@@ -193,8 +195,10 @@ export const en: { [Key in AtlassianKey]: string } = {
   'test.confFail': 'Confluence failed: {reason}',
 
   'delete.title': 'Delete site {name}',
-  'delete.body':
-    'Removes the site configuration and clears both stored credentials (Jira and Confluence tokens; environment variables unaffected); in-flight calls fail immediately.',
+  'delete.bodyCloud':
+    "Removes the site configuration and clears the site's stored credential (Cloud shares one token across both products; environment variables unaffected); in-flight calls fail immediately.",
+  'delete.bodyServer':
+    'Removes the site configuration and clears both stored credentials, Jira and Confluence (environment variables unaffected); in-flight calls fail immediately.',
 
   'notice.saved': 'Site {name} saved',
   'notice.deleted': 'Site {name} deleted',

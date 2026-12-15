@@ -4,7 +4,7 @@
 
 ## 运行方式
 
-- 单测：`pnpm --filter @weilence/dsh-atlassian test`（126 例）。
+- 单测：`pnpm --filter @weilence/dsh-atlassian test`（128 例）。
 - 集成测试手动执行：`pnpm --filter @weilence/dsh-atlassian test:integration`。
 
 ## 单测覆盖
@@ -18,7 +18,7 @@
 - jira / confluence client：假 fetch 捕获 URL / init / 响应；jira 评论用分页感知假 fetch 模拟 `orderBy` / `startAt` 语义；附件元数据与二进制下载断言认证头。
 - tools execute：假 deps + stubGlobal fetch——产物 lossless、meta 形状、产物对 output schema 的形状走查与 hint 传参、过滤名单合并、附件下载落盘到注入根目录与超限拒绝。
 - store：mock api 模块，含 workspaceCwd 随附。
-- host 六路由：假 ctx / credentials / configEditor 全链路 + 信任边界 + cwd 桥 + server 双凭据写入与按产品清除 + 过滤名单落盘。
+- host 六路由：假 ctx / credentials / configEditor 全链路 + 信任边界 + cwd 桥 + server 双凭据写入与按产品清除 + 过滤名单落盘 + 改名迁移凭据（未重填迁两份 / 重填只清旧引用）。
 
 ## 集成测试
 

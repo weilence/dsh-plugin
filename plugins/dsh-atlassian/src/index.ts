@@ -60,7 +60,7 @@ export async function apply(ctx: Context): Promise<void> {
   )
 
   ctx.effect(() => {
-    registerCommands(ctx)
+    registerCommands(ctx, sites)
     return () => {}
   }, 'dsh-atlassian: commands')
 

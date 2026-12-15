@@ -224,7 +224,7 @@ export function SitesSection(props: SitesSectionProps) {
       {deleting !== null ? (
         <ConfirmDialog
           title={t('delete.title', { name: deleting.name })}
-          body={t('delete.body')}
+          body={deleting.kind === 'cloud' ? t('delete.bodyCloud') : t('delete.bodyServer')}
           confirmLabel={t('delete')}
           cancelLabel={t('cancel')}
           closeLabel={t('close')}

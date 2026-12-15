@@ -1,7 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { SitesManager } from './sites'
 import { COMMAND_CONF, COMMAND_JIRA } from './shared'
+
+const NO_CREDENTIALS_TEXT = '未配置可用凭据，请先在插件详情页添加站点并配置 token'
 
 export type ParsedJiraLine =
   | { mode: 'issue'; key: string; instruction: string }
@@ -64,13 +67,14 @@ export function confSteerText(query: string): string {
   )
 }
 
-/** 命令 handler 不做任何网络调用：校验输入后 steer 一条用户消息；站点由配置自动关联。 */
-export function registerCommands(ctx: Context): void {
+/** 命令 handler 不做任何网络调用：凭据为零读 sites 快照直接短路；站点由配置自动关联。 */
+export function registerCommands(ctx: Context, sites: Pick<SitesManager, 'usableCount'>): void {
   ctx.commands.register({
     name: COMMAND_JIRA,
     description: '引用 Jira 工单，或让 AI 检索、处理 Jira 事务',
     input: { hint: '<工单号> [要做的事] 或 <与 Jira 相关的请求>' },
     handler: ({ agent, rawInput }) => {
+      if (sites.usableCount() === 0) return { kind: 'error', text: NO_CREDENTIALS_TEXT }
       const parsed = parseJiraLine(rawInput)
       if (parsed.mode === 'invalid') return { kind: 'error', text: parsed.reason }
       const text =
@@ -92,6 +96,7 @@ export function registerCommands(ctx: Context): void {
     description: '在 Confluence 知识库中检索文档并基于文档回答',
     input: { hint: '<主题或问题>' },
     handler: ({ agent, rawInput }) => {
+      if (sites.usableCount() === 0) return { kind: 'error', text: NO_CREDENTIALS_TEXT }
       const parsed = parseConfLine(rawInput)
       if (parsed.mode === 'invalid') return { kind: 'error', text: parsed.reason }
       agent.steer(

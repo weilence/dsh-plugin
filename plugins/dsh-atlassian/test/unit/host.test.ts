@@ -277,6 +277,34 @@ describe('save 路由', () => {
     expect(made.setCalls).toEqual([['ATLASSIAN_ACME2_TOKEN', 'new']])
   })
 
+  it('改名且未重填 token：旧引用凭据迁移到新引用并清理旧引用（cloud 共用一份）', async () => {
+    const made = await harness([seedSite], { ATLASSIAN_ACME_TOKEN: 'old' })
+    const renamed = { ...seedSite, name: 'acme2' }
+    const res = await made.request('POST', SAVE_PATH, { site: renamed, previousName: 'acme' })
+    expect(res.status).toBe(200)
+    expect(made.setCalls).toEqual([['ATLASSIAN_ACME2_TOKEN', 'old']])
+    expect(made.unsetCalls).toEqual(['ATLASSIAN_ACME_TOKEN'])
+    expect(made.creds.get('ATLASSIAN_ACME2_TOKEN')).toBe('old')
+    expect(made.creds.has('ATLASSIAN_ACME_TOKEN')).toBe(false)
+    const view = res.body as unknown as SitesView
+    expect(view.sites[0]?.token.configured).toBe(true)
+  })
+
+  it('server 改名迁移两份独立凭据', async () => {
+    const made = await harness([serverSeed], {
+      ATLASSIAN_INTRA_JIRA_TOKEN: 'jr',
+      ATLASSIAN_INTRA_CONFLUENCE_TOKEN: 'cf',
+    })
+    const renamed = { ...serverSeed, name: 'intra2' }
+    const res = await made.request('POST', SAVE_PATH, { site: renamed, previousName: 'intra' })
+    expect(res.status).toBe(200)
+    expect(made.setCalls).toEqual([
+      ['ATLASSIAN_INTRA2_JIRA_TOKEN', 'jr'],
+      ['ATLASSIAN_INTRA2_CONFLUENCE_TOKEN', 'cf'],
+    ])
+    expect(made.unsetCalls).toEqual(['ATLASSIAN_INTRA_JIRA_TOKEN', 'ATLASSIAN_INTRA_CONFLUENCE_TOKEN'])
+  })
+
   it('default 站点唯一化', async () => {
     const other = { ...serverSeed, name: 'b', default: true }
     const made = await harness([other])
