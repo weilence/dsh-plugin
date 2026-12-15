@@ -20,6 +20,9 @@ export class SshFailure extends Error {
     message: string,
     /** 完整输出详情（面板「查看完整」弹窗的数据源）；message 是单行摘要。 */
     readonly detail?: string,
+    /** kind='build-blocked' 专用：待批准安装脚本的包名（面板「允许脚本并重试」
+     *  的数据源；来自远端官方安装通道的 pendingBuilds）。 */
+    readonly pendingBuilds?: string[],
   ) {
     super(message)
   }

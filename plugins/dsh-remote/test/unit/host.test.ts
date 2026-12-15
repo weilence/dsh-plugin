@@ -161,6 +161,7 @@ async function makeHarness(): Promise<Harness> {
     probeLocalPort: async () => false,
     healthCheck: async () => true,
     instanceVersion: async () => ({ ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }),
+    callGateway: async () => ({ ok: true as const, value: { application: 'applied' } }),
     pushTar: async () => {},
     pushFile: async () => {},
     readLocalMcp: async () => ({ file: '', rootExtras: {}, entries: new Map(), rows: [] }),

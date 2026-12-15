@@ -55,6 +55,9 @@ export interface RemoteState {
   restarting: ConnRow | null
   /** 同步弹窗的目标：连接 + 从下拉菜单选定的类别（勾选清单在弹窗内编辑）。 */
   syncing: { id: string; kind: SyncKind } | null
+  /** 依赖安装脚本批准弹窗（build-blocked 失败后的重试入口）：目标连接 + 待
+   *  批准包名（来自宿主回传的 pendingBuilds）。 */
+  buildApproval: { row: ConnRow; packages: readonly string[] } | null
   /** 未连接时点「同步插件」的引导目标（插件安装依赖连接部署出的远端 dsh）。 */
   connectPrompt: ConnRow | null
   /** 失败详情弹窗的目标连接（「连接失败」badge 点击打开）。 */
@@ -80,6 +83,7 @@ const INITIAL: RemoteState = {
   upgrading: null,
   restarting: null,
   syncing: null,
+  buildApproval: null,
   connectPrompt: null,
   failedDetail: null,
   secretPrompt: null,
@@ -146,6 +150,13 @@ export class RemoteStore {
   private refreshDirty = false
   private readonly prevPhase = new Map<string, string>()
   private readonly prevOps = new Map<string, string | null>()
+  /** 各连接最近一次提交的插件同步（批准重试按原勾选重发——弹窗判定即事实
+   *  源，重跑全量勾选项幂等）；仅驻面板内存，刷新面板后重试入口消失属预期
+   *  （再点一次同步会重新判定）。 */
+  private readonly lastPluginSync = new Map<
+    string,
+    { names: string[]; registryInstall: RegistryPluginInstall | undefined }
+  >()
   /** 面板观察窗口：startPolling（面板挂载）开、stopPolling（卸载）关。store 的
    *  刷新只由面板侧驱动，默认即观察中；窗口关闭后在途的 refresh 只更新数据，
    *  不记录迁移记忆、不发事件 toast，也不再起轮询定时器。 */
@@ -310,6 +321,27 @@ export class RemoteStore {
     this.set({ failedDetail: row })
   }
 
+  /** build-blocked 失败的「允许脚本并重试」入口：仅当宿主回传了待批准包名。 */
+  askBuildApproval(row: ConnRow | null): void {
+    const pending = row?.state.error?.pendingBuilds
+    this.set({
+      buildApproval:
+        row !== null && pending !== undefined && pending.length > 0 ? { row, packages: pending } : null,
+    })
+  }
+
+  /** 批准已确认：按原勾选重发插件同步，approveBuilds 随请求直达远端官方
+   *  安装通道（allowBuilds 按 key 持久写入远端 profile）。 */
+  async retryPluginSync(id: string, approveBuilds: readonly string[]): Promise<void> {
+    const plan = this.lastPluginSync.get(id)
+    if (plan === undefined) {
+      this.set({ buildApproval: null })
+      return
+    }
+    this.set({ buildApproval: null })
+    await this.sync(id, 'plugins', plan.names, plan.registryInstall, [...approveBuilds])
+  }
+
   private rowOf(id: string): ConnRow | undefined {
     return this.snapshot.list?.connections.find((row) => row.id === id)
   }
@@ -472,7 +504,14 @@ export class RemoteStore {
     return this.run(id, () => remoteApi.restart(id))
   }
 
-  sync(id: string, kind: SyncKind, names: string[], registryInstall?: RegistryPluginInstall): Promise<void> {
-    return this.run(id, () => remoteApi.sync(id, kind, names, registryInstall))
+  sync(
+    id: string,
+    kind: SyncKind,
+    names: string[],
+    registryInstall?: RegistryPluginInstall,
+    approveBuilds?: string[],
+  ): Promise<void> {
+    if (kind === 'plugins') this.lastPluginSync.set(id, { names, registryInstall })
+    return this.run(id, () => remoteApi.sync(id, kind, names, registryInstall, approveBuilds))
   }
 }

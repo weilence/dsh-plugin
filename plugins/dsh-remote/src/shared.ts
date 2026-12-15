@@ -145,6 +145,10 @@ export type SshErrorKind =
   | 'host-key'
   | 'unreachable'
   | 'remote-cmd-failed'
+  | 'gateway-failed'
+  /** 远端 pnpm 拦截了依赖安装脚本（ERR_PNPM_IGNORED_BUILDS）：待批准包名在
+   *  error.pendingBuilds，面板据此提供「允许脚本并重试」。 */
+  | 'build-blocked'
   | 'timeout'
   | 'local-tool-missing'
   | 'unknown'
@@ -293,7 +297,7 @@ export interface ConnState {
   running: ConnRunning | null
   /** 最近一次操作的错误（message 为单行摘要；detail 为完整输出，面板「查看完整」
    *  弹窗用）；同步失败时连接仍可处于 running。 */
-  error: { message: string; kind: SshErrorKind; detail?: string } | null
+  error: { message: string; kind: SshErrorKind; detail?: string; pendingBuilds?: string[] } | null
   /** 最近一次各同步的结果摘要（面板展示用；提交即执行无跳过分支，只报处理量）。 */
   lastSync: {
     skills: { at: string; pushed: number } | null
@@ -527,6 +531,10 @@ export interface OpRequest {
 
 export type SyncKind = 'skills' | 'mcp' | 'plugins' | 'prompts'
 
+/** 远端实例官方网关（POST /api/<namespace>/<method> RPC）的单次应答：ok: true
+ *  携带端点结果值；ok: false 是网关级拒绝（代码 + 原文），业务失败在结果值内。 */
+export type GatewayAnswer = { ok: true; value: unknown } | { ok: false; code: string; message: string }
+
 /** POST /sync：勾选清单随请求直传（提交即执行——勾选项全量安装/覆盖；
  *  未勾选 = 不动——同步只往远端新增/覆盖，永不删除远端内容）。 */
 export interface SyncRequest {
@@ -536,4 +544,7 @@ export interface SyncRequest {
   names: string[]
   /** 非本地插件安装方式（仅 plugins 类别；缺省 'remote'）。 */
   registryPluginInstall?: RegistryPluginInstall
+  /** build-blocked 失败后用户批准的依赖安装脚本包名（仅 plugins 类别的重试；
+   *  随 installBundle 的 approvedBuilds 传给远端官方安装通道）。 */
+  approveBuilds?: string[]
 }

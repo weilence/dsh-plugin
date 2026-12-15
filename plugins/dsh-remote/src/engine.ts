@@ -48,6 +48,7 @@ import {
   type ConnOp,
   type ConnRow,
   type ConnState,
+  type GatewayAnswer,
   type RegistryPluginInstall,
   type RemoteInventoryResponse,
   type RemoteMcpFact,
@@ -91,6 +92,19 @@ export interface ToolProbe {
   node: string | null
   npm: string | null
   pnpm: string | null
+}
+
+/**
+ * 远端插件管理网关 installBundle / removeBundle 的结果形状（官方 ChangeResult
+ * 中本插件消费的子集；字段以官方 typert 为准，未知字段容忍不读）。
+ */
+interface GatewayChangeResult {
+  application: 'failed' | 'applied' | 'cancelled' | 'restart-required' | 'overridden'
+  error?: { code?: string; diagnostic?: string }
+  packageResult?: { kind?: string; output?: string }
+  pendingBuilds?: string[]
+  bundle?: string
+  version?: string
 }
 
 /** `主.次.patch` 版本三元组。 */
@@ -208,6 +222,10 @@ export interface EngineDeps {
   healthCheck(url: string): Promise<boolean>
   /** 经隧道问远端实例的运行版本（token 换 Cookie 后 GET /version）。 */
   instanceVersion(tunnelUrl: string): Promise<InstanceVersion>
+  /** 经隧道调用远端实例官方网关（POST /api/<namespace>/<method> RPC，token
+   *  换 Cookie 认证）。网络层失败直接 throw；RPC 信封级拒绝按 ok: false 返回，
+   *  业务失败（安装失败 / build-blocked）在结果值内部表达。 */
+  callGateway(tunnelUrl: string, method: string, args: Record<string, unknown>): Promise<GatewayAnswer>
   pushTar(target: SshTarget, localRoot: string, remoteRoot: string, names?: readonly string[]): Promise<void>
   /** 单文件二进制推送（tgz 落盘远端 payload 目录）。 */
   pushFile(target: SshTarget, localPath: string, remoteDir: string, fileName: string): Promise<void>
@@ -288,6 +306,9 @@ interface ConnRuntime {
   progress: ConnState['progress']
   error: ConnState['error']
   running: ConnState['running']
+  /** 部署段探查定格的远端 $HOME 绝对路径（payload 的绝对 spec 拼装用——网关
+   *  spec 不经 shell，`~` 不展开）；随 running 一起失效。 */
+  remoteHome: string | null
   lastSync: ConnState['lastSync']
   forward: ForwardHandle | null
   health: HealthRuntime
@@ -312,6 +333,7 @@ function freshRuntime(): ConnRuntime {
     op: null,
     progress: null,
     error: null,
+    remoteHome: null,
     running: null,
     lastSync: { skills: null, mcp: null, plugins: null, prompts: null },
     forward: null,
@@ -326,7 +348,8 @@ const CONNECT_POLL_INTERVAL_MS = 2_000
 const CONNECT_POLL_LIMIT_MS = 300_000
 const HEALTH_RETRY = 8
 const HEALTH_INTERVAL_MS = 1_000
-const OP_TIMEOUT_MS = 600_000
+/** 单次远端操作（安装 / 网关调用等）的超时上限；同步安装与 CLI 时代同值。 */
+export const OP_TIMEOUT_MS = 600_000
 /** 存活心跳间隔（面板轮询驱动；10s ≈ 每两次轮询探一次本地回环请求）。 */
 const HEARTBEAT_INTERVAL_MS = 10_000
 /** 连续失败多少轮才当回事：宿主休眠、systemd 重启窗口、远端瞬时卡顿都在这条
@@ -534,12 +557,18 @@ export class RemoteEngine {
       runtime.forward?.kill()
       runtime.forward = null
       runtime.running = null
+      runtime.remoteHome = null
     }
     runtime.op = null
     runtime.phase = keepForward ? 'running' : 'error'
     runtime.error =
       error instanceof SshFailure
-        ? { message: error.message, kind: error.kind, detail: error.detail }
+        ? {
+            message: error.message,
+            kind: error.kind,
+            detail: error.detail,
+            ...(error.pendingBuilds === undefined ? {} : { pendingBuilds: error.pendingBuilds }),
+          }
         : { message: errMsg(error), kind: 'unknown' }
   }
 
@@ -864,6 +893,8 @@ export class RemoteEngine {
 
       // 部署段先行（幂等，已装齐时直接跳过）；装配完成进入启动段（阶段驱动面板 pill）
       const { paths: servicePaths, machine } = await this.ensureDeployed(id, targetVersion)
+      // 远端 $HOME 定格（payload 的绝对 spec 拼装用）；运行态清空时随之失效
+      runtime.remoteHome = servicePaths.home
       runtime.phase = 'starting'
 
       // 复用实例先验明正身再接受：版本快照由实例自报（进程内 apply 时定格，
@@ -1555,6 +1586,7 @@ export class RemoteEngine {
     kind: SyncKind,
     names: readonly string[],
     registryInstall: RegistryPluginInstall = 'remote',
+    approveBuilds: readonly string[] = [],
   ): void {
     const restPhase = this.runtimeOf(id).running !== null ? 'running' : 'idle'
     const kindOfOp =
@@ -1576,7 +1608,7 @@ export class RemoteEngine {
         else if (kind === 'plugins') {
           // 自身被同步：装完显式重启实例加载新代码——stop + 完整 runConnect
           // （幂等、自带 settle / fail），同步操作以它收尾，不再二次 settle
-          if (await this.doPluginSync(id, selected, registryInstall)) {
+          if (await this.doPluginSync(id, selected, registryInstall, approveBuilds)) {
             this.step(id, 'restart-instance', REMOTE_PLUGIN_NAME)
             const connection = this.connectionOf(id)
             await this.stopInstance(this.sshTargetOf(connection), id)
@@ -1668,17 +1700,28 @@ export class RemoteEngine {
   }
 
   /** 插件同步：提交即安装（弹窗判定是事实源，勾选已一致项即强制重推）——
-   *  同版本换内容由 payload 文件名的内容盐区分 specifier，hoisted linker 会
-   *  真正重新解包。未勾选不动（不删除）。registry 插件按调用选项分流推送 /
-   *  远端 npm 下载；本地路径安装恒本地打包传输（未发布的开发版本也只有这条
-   *  路径能到达远端）。 */
+   *  安装走远端实例的官方网关 pluginManager.installBundle（GUI 插件页同一后
+   *  端：build 审批闭环、bundle 校验、失败回滚、HMR 下装毕即生效都在官方实
+   *  现里）。同版本换内容由 payload 文件名的内容盐区分 specifier，hoisted
+   *  linker 会真正重新解包。未勾选不动（不删除）。registry 插件按调用选项
+   *  分流推送 / 远端 npm 下载；本地路径安装恒本地打包传输（未发布的开发版
+   *  本也只有这条路径能到达远端）。远端实例必须处于运行态（网关挂在实例进
+   *  程上）——同步入口的设计即先连接后同步。 */
   private async doPluginSync(
     id: string,
     selectedIn: ReadonlySet<string>,
     registryInstall: RegistryPluginInstall,
+    approveBuilds: readonly string[],
   ): Promise<boolean> {
     const runtime = this.runtimeOf(id)
     const connection = this.connectionOf(id)
+    if (runtime.running === null || runtime.remoteHome === null) {
+      throw new SshFailure(
+        'gateway-failed',
+        '远端实例未运行：插件同步经远端实例的官方安装通道（挂在该实例进程上），请先连接远端再同步插件',
+      )
+    }
+    const tunnelUrl = runtime.running.url
     const { pluginRows } = await composeLocalRows(await this.deps.readLocalLayers())
     const byName = new Map(pluginRows.map((row) => [row.name, row]))
     // 旧无 scope 名是 npm 第三方包，registry 路径绝不可安装——清单虽已排除，
@@ -1689,20 +1732,41 @@ export class RemoteEngine {
     for (const name of selected) {
       const row = byName.get(name)
       if (row === undefined) continue
-      this.step(id, 'install', row.name)
       const viaPush = row.install === 'local' || registryInstall === 'push'
-      const install = viaPush
-        ? await this.addViaPush(this.sshTargetOf(connection), row)
-        : await this.deps.exec(
-            this.sshTargetOf(connection),
-            `dsh plugin --profile ${shQuote(REMOTE_PROFILE)} add ${shQuote(row.version === null ? row.name : `${row.name}@${row.version}`)}`,
-            { timeoutMs: OP_TIMEOUT_MS },
+      let spec: string
+      if (viaPush) {
+        if (row.root === null) {
+          throw new SshFailure(
+            'unknown',
+            `本机未能定位 ${row.name} 的包目录，无法本地传输；请检查其安装后重试`,
           )
-      if (install.code !== 0) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端安装 ${row.name} 失败：${summarizeOutput(install.stdout, install.stderr)}`,
-          mergedOutput(install.stdout, install.stderr),
+        }
+        this.step(id, 'push', row.name)
+        const packed = await this.deps.packPackage(row.root)
+        await this.deps.pushFile(
+          this.sshTargetOf(connection),
+          packed.path,
+          '~/.dsh/dsh-remote/payload',
+          packed.fileName,
+        )
+        // 网关 spec 必须是远端视角的绝对路径（不经 shell，`~` 不展开）
+        spec = `${runtime.remoteHome}/.dsh/dsh-remote/payload/${packed.fileName}`
+      } else {
+        spec = row.version === null ? row.name : `${row.name}@${row.version}`
+      }
+      this.step(id, 'install', row.name)
+      const install = await this.gatewayInstall(id, tunnelUrl, spec, row.name, approveBuilds)
+      if (!install) {
+        throw new SshFailure('remote-cmd-failed', `远端安装 ${row.name} 失败：远端网关未确认安装结果`)
+      }
+      if (viaPush) {
+        // 当前文件必须保留：package.json 的 file: spec 持续指向它，pnpm 后续任何
+        // add/install 都会重读全部 file: 依赖——只清同包其他版本（装完即无人引用）。
+        // 版本段锚定数字：@weilence/dsh-mcp 不误删 @weilence/dsh-mcp-x 的文件。
+        const flat = row.name.replace(/^@/, '').replace(/\//g, '-')
+        await this.deps.exec(
+          this.sshTargetOf(connection),
+          `find ~/.dsh/dsh-remote/payload -maxdepth 1 -name '${flat}-[0-9]*.tgz' ! -name '${spec.split('/').pop()}' -delete || true`,
         )
       }
       installed.push(row.name)
@@ -1714,6 +1778,74 @@ export class RemoteEngine {
     // 自身在勾选里：同步只换磁盘（payload 内容盐换 specifier 必重装），活进程要
     // 重启才加载新代码——重启交 startSync 收尾（stop + 完整 runConnect，不做旁路）
     return selected.includes(REMOTE_PLUGIN_NAME)
+  }
+
+  /**
+   * 经远端实例官方网关安装一个插件包（installBundle），返回安装是否确认成功。
+   * HMR 开启的实例对已装同包拒绝重装（already-installed），官方更新语义就是
+   * 先卸后装——这里按同一序列处理（GUI 的 updateBundle 对 file: spec 不可用，
+   * 卸装两步是它与 installBundle 的内部组合）。失败分类：build-blocked 携带
+   * pendingBuilds 抛出，供面板「允许脚本并重试」；approveBuilds 非空时随请求
+   * 传给官方审批（allowBuilds 按 key 持久写入远端 profile，别名失效即报
+   * stale-approval 原样上抛）。
+   */
+  private async gatewayInstall(
+    id: string,
+    tunnelUrl: string,
+    spec: string,
+    name: string,
+    approveBuilds: readonly string[],
+  ): Promise<boolean> {
+    const args: Record<string, unknown> = {
+      spec,
+      ...(approveBuilds.length === 0 ? {} : { options: { approvedBuilds: [...approveBuilds] } }),
+    }
+    const install = await this.deps.callGateway(tunnelUrl, 'pluginManager/installBundle', args)
+    if (!install.ok) {
+      throw new SshFailure('gateway-failed', `远端安装通道拒绝请求：${install.code} ${install.message}`)
+    }
+    let result = install.value as GatewayChangeResult
+    if (result.application === 'failed' && result.error?.code === 'already-installed') {
+      this.step(id, 'remove', name)
+      const removed = await this.deps.callGateway(tunnelUrl, 'pluginManager/removeBundle', { name })
+      if (!removed.ok) {
+        throw new SshFailure(
+          'gateway-failed',
+          `远端卸载旧版 ${name} 被拒绝：${removed.code} ${removed.message}`,
+        )
+      }
+      const removeResult = removed.value as GatewayChangeResult
+      if (removeResult.application === 'failed') {
+        throw new SshFailure(
+          'remote-cmd-failed',
+          `远端卸载旧版 ${name} 失败：${removeResult.error?.diagnostic ?? removeResult.error?.code ?? '原因未知'}`,
+          removeResult.packageResult?.output,
+        )
+      }
+      this.step(id, 'install', name)
+      const retried = await this.deps.callGateway(tunnelUrl, 'pluginManager/installBundle', args)
+      if (!retried.ok) {
+        throw new SshFailure('gateway-failed', `远端安装通道拒绝请求：${retried.code} ${retried.message}`)
+      }
+      result = retried.value as GatewayChangeResult
+    }
+    if (result.application !== 'failed') return true
+    if (result.packageResult?.kind === 'build-blocked') {
+      const pending = result.pendingBuilds ?? []
+      throw new SshFailure(
+        'build-blocked',
+        pending.length > 0
+          ? `远端要求先批准依赖安装脚本：${pending.join('、')}`
+          : '远端拦截了依赖安装脚本（未回传待批准包名）',
+        result.packageResult.output,
+        pending,
+      )
+    }
+    throw new SshFailure(
+      'remote-cmd-failed',
+      `远端安装 ${name} 失败：${result.error?.diagnostic ?? result.error?.code ?? summarizeOutput('', result.packageResult?.output ?? '')}`,
+      result.packageResult?.output,
+    )
   }
 
   /** 全局指令同步：提交即推送（tmp+mv 原子落盘远端 ~/.dsh/AGENTS.md）；未勾选不动。
@@ -1747,35 +1879,5 @@ export class RemoteEngine {
     this.store.manifest[id] = { ...this.manifestOf(id), prompts: pushed }
     await this.persist()
     runtime.lastSync.prompts = { at: this.deps.now(), pushed }
-  }
-
-  /** 打包本机包根 → 推送 payload → 远端 add tgz → 清同包其他版本的 payload
-   *  文件（本地路径插件与选项 push 的 registry 插件共用；payload 只是传输介质，
-   *  装入 node_modules 后即可清，目录不随版本迭代堆积）。 */
-  private async addViaPush(
-    target: SshTarget,
-    row: { name: string; root: string | null },
-  ): Promise<{ code: number; stdout: string; stderr: string }> {
-    if (row.root === null) {
-      throw new SshFailure('unknown', `本机未能定位 ${row.name} 的包目录，无法本地传输；请检查其安装后重试`)
-    }
-    const packed = await this.deps.packPackage(row.root)
-    await this.deps.pushFile(target, packed.path, '~/.dsh/dsh-remote/payload', packed.fileName)
-    const install = await this.deps.exec(
-      target,
-      `dsh plugin --profile ${shQuote(REMOTE_PROFILE)} add "$HOME/.dsh/dsh-remote/payload/${packed.fileName}"`,
-      { timeoutMs: OP_TIMEOUT_MS },
-    )
-    if (install.code === 0) {
-      // 当前文件必须保留：package.json 的 file: spec 持续指向它，pnpm 后续任何
-      // add/install 都会重读全部 file: 依赖——只清同包其他版本（装完即无人引用）。
-      // 版本段锚定数字：@weilence/dsh-mcp 不误删 @weilence/dsh-mcp-x 的文件。
-      const flat = row.name.replace(/^@/, '').replace(/\//g, '-')
-      await this.deps.exec(
-        target,
-        `find ~/.dsh/dsh-remote/payload -maxdepth 1 -name '${flat}-[0-9]*.tgz' ! -name '${packed.fileName}' -delete || true`,
-      )
-    }
-    return install
   }
 }

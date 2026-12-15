@@ -70,10 +70,17 @@ export const remoteApi = {
     kind: SyncKind,
     names: string[],
     registryInstall?: RegistryPluginInstall,
+    approveBuilds?: string[],
   ): Promise<{ started: boolean }> {
     return request(SYNC_PATH, {
       method: 'POST',
-      body: JSON.stringify({ id, kind, names, registryPluginInstall: registryInstall }),
+      body: JSON.stringify({
+        id,
+        kind,
+        names,
+        registryPluginInstall: registryInstall,
+        ...(approveBuilds === undefined || approveBuilds.length === 0 ? {} : { approveBuilds }),
+      }),
     })
   },
 }

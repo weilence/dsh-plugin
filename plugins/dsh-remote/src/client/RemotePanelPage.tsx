@@ -181,7 +181,16 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
 
   const connections = state.list?.connections ?? []
   const env = state.list?.env
-  const { syncing, deleting, upgrading, restarting, connectPrompt, failedDetail, secretPrompt } = state
+  const {
+    syncing,
+    deleting,
+    upgrading,
+    restarting,
+    buildApproval,
+    connectPrompt,
+    failedDetail,
+    secretPrompt,
+  } = state
   const syncTarget = syncing === null ? undefined : connections.find((row) => row.id === syncing.id)
   const deleteTarget = deleting === null ? undefined : connections.find((row) => row.id === deleting.id)
   const upgradeTarget = upgrading === null ? undefined : connections.find((row) => row.id === upgrading.id)
@@ -190,6 +199,8 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
     connectPrompt === null ? undefined : connections.find((row) => row.id === connectPrompt.id)
   const failedTarget =
     failedDetail === null ? undefined : connections.find((row) => row.id === failedDetail.id)
+  const approvalTarget =
+    buildApproval === null ? undefined : connections.find((row) => row.id === buildApproval.row.id)
   const secretTarget =
     secretPrompt === null ? undefined : connections.find((row) => row.id === secretPrompt.id)
 
@@ -378,6 +389,23 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
               // 重启是长操作：随即关窗，进度由卡片 spinner（hover 看过程）呈现
               store.askRestart(null)
               void store.restart(restartTarget.id)
+            }}
+          />
+        ) : null}
+        {approvalTarget !== undefined ? (
+          <ConfirmDialog
+            title={t('approval.title')}
+            body={t('approval.body', { packages: buildApproval?.packages.join('、') ?? '' })}
+            confirmLabel={t('approval.action')}
+            cancelLabel={t('cancel')}
+            closeLabel={t('close')}
+            busy={state.busyId === approvalTarget.id}
+            onCancel={() => store.askBuildApproval(null)}
+            onConfirm={() => {
+              // 重试是长操作：随即关窗，进度由卡片 spinner（hover 看过程）呈现
+              const packages = buildApproval?.packages ?? []
+              store.askBuildApproval(null)
+              void store.retryPluginSync(approvalTarget.id, packages)
             }}
           />
         ) : null}
@@ -656,6 +684,20 @@ function connectionCard(
       <div className={local.actionCluster}>
         {opIndicator}
         {actions}
+        {/* build-blocked 的常驻重试入口：宿主回传了待批准包名才出现（批准
+            语义见弹窗文案；面板内存里留着上次插件同步的勾选项） */}
+        {row.state.error?.kind === 'build-blocked' &&
+        row.state.error.pendingBuilds !== undefined &&
+        row.state.error.pendingBuilds.length > 0 ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || opBusy}
+            onClick={() => store.askBuildApproval(row)}
+          >
+            {t('approval.action')}
+          </Button>
+        ) : null}
         {/* skills / MCP / 提示词同步仅需 ssh 可达，全阶段常驻；插件安装依赖连接部署出的
             远端 dsh，未连接时引导先连接 */}
         <MenuButton

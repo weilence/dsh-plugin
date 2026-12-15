@@ -23,10 +23,17 @@ import {
   skillsRoots,
   promptFile,
 } from './localenv'
-import { RemoteEngine, BusyError, NotFoundError, SecretRequiredError, type EngineDeps } from './engine'
+import {
+  RemoteEngine,
+  BusyError,
+  NotFoundError,
+  OP_TIMEOUT_MS,
+  SecretRequiredError,
+  type EngineDeps,
+} from './engine'
 import { ValidationError } from './connections'
 import { ForwardRegistry } from './forwards'
-import { RemoteTransportService, exchangeTunnelCookie } from './transport'
+import { RemoteTransportService, callRemoteGateway, exchangeTunnelCookie } from './transport'
 import { readSshConfig } from './sshconfig'
 import { createSshTransport, SshFailure, mergedOutput, summarizeOutput, type SshTarget } from './ssh'
 import { decodeLocalOutput, resolveWindowsPnpm, windowsConsoleCodepage } from './localproc'
@@ -285,6 +292,9 @@ function makeEngine(ctx: Context): RemoteEngine {
       }
     },
     pushTar: transport.pushTar,
+    // 经隧道调用远端实例官方网关（插件同步的安装通道）；超时与 CLI 时代同值
+    callGateway: (tunnelUrl, method, args) =>
+      callRemoteGateway(new URL(tunnelUrl), method, args, AbortSignal.timeout(OP_TIMEOUT_MS)),
     pushFile: (target, localPath, remoteDir, fileName) =>
       pushFile(transport, target, localPath, remoteDir, fileName),
     readLocalLayers: () => readLocalLayers(profileContextOf(ctx)),
@@ -675,9 +685,22 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
             if (!Array.isArray(request.names) || request.names.some((name) => typeof name !== 'string')) {
               throw new HttpError(400, 'names 必须是字符串数组（勾选清单随请求直传）')
             }
+            if (
+              request.approveBuilds !== undefined &&
+              (!Array.isArray(request.approveBuilds) ||
+                request.approveBuilds.some((name) => typeof name !== 'string'))
+            ) {
+              throw new HttpError(400, 'approveBuilds 必须是字符串数组（待批准的依赖安装脚本包名）')
+            }
             await engine.load()
             engine.connectionOf(request.id)
-            engine.startSync(request.id, request.kind, request.names, request.registryPluginInstall)
+            engine.startSync(
+              request.id,
+              request.kind,
+              request.names,
+              request.registryPluginInstall,
+              request.approveBuilds,
+            )
             const row = engine.rows().find((candidate) => candidate.id === request.id)
             writeJson(res, 200, { started: true, state: row?.state ?? null })
           } catch (error) {

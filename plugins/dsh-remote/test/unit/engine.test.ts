@@ -23,7 +23,13 @@ import { ForwardRegistry } from '../../src/forwards'
 import { emptyPatchDoc, parsePatchDoc } from '../../src/patchDoc'
 import { readStore, writeStore } from '../../src/connections'
 import { foldSkillDigest, mcpSummary, type LocalPatchLayer, type LocalMcpFile } from '../../src/localenv'
-import { mcpSignature, preferredLocalTunnelPort, type SaveRequest } from '../../src/shared'
+import {
+  mcpSignature,
+  preferredLocalTunnelPort,
+  type GatewayAnswer,
+  type RegistryPluginInstall,
+  type SaveRequest,
+} from '../../src/shared'
 
 interface Recorded {
   target: SshTarget
@@ -106,6 +112,8 @@ interface FakeOptions {
   instanceVersion?: InstanceVersion | ((attempt: number) => InstanceVersion)
   /** 健康检查结果；函数形式按尝试次序变化（自愈回环用例），缺省恒 true。 */
   healthCheck?: (attempt: number) => boolean
+  /** 远端官方网关应答（插件同步的安装通道）；缺省一律 applied（安装成功）。 */
+  gateway?: (method: string, args: Record<string, unknown>) => GatewayAnswer
   /** 首选隧道口探测结果；缺省 false（首选口按占用处理，走临时端口回退路径——
    *  既有用例的端口断言都钉在 freeLocalPort 的 19999 上）。 */
   probeLocalPort?: (port: number) => boolean
@@ -123,6 +131,7 @@ function makeDeps(options: FakeOptions = {}) {
   const forwardCalls: { target: SshTarget; localPort: number; remotePort: number }[] = []
   let forwardAttempt = 0
   const packedRoots: string[] = []
+  const gatewayCalls: { method: string; args: Record<string, unknown> }[] = []
   let forwardKilled = 0
   let packCount = 0
   let versionAttempt = 0
@@ -168,6 +177,14 @@ function makeDeps(options: FakeOptions = {}) {
     },
     async pushTar(target, localRoot, remoteRoot, names) {
       tarPushes.push({ target, localRoot, remoteRoot, names })
+    },
+    async callGateway(_tunnelUrl, method, args) {
+      gatewayCalls.push({ method, args })
+      if (options.gateway !== undefined) return options.gateway(method, args)
+      return {
+        ok: true as const,
+        value: { application: 'applied', changed: true, stage: 'enable', target: '' },
+      }
     },
     async pushFile(target, localPath, remoteDir, fileName) {
       filePushes.push({ target, localPath, remoteDir, fileName })
@@ -224,6 +241,7 @@ function makeDeps(options: FakeOptions = {}) {
     deps,
     calls,
     tarPushes,
+    gatewayCalls,
     filePushes,
     forwardCalls,
     packedRoots: () => packedRoots,
@@ -275,6 +293,37 @@ describe('RemoteEngine', () => {
     fake.deps.forwards = new ForwardRegistry(home)
     engine = new RemoteEngine(fake.deps)
     return engine
+  }
+
+  /** 插件同步用例的公共前置：连接到 running（官方网关挂在远端实例进程上，
+   *  GUI 的同步入口本就引导先连接），随后触发插件同步并等待操作收尾。
+   *  连接阶段的命令记录在进同步前清空，用例只面对同步段的输出。 */
+  async function syncPlugins(
+    names: readonly string[],
+    options: FakeOptions = {},
+    registryInstall?: RegistryPluginInstall,
+    approveBuilds?: readonly string[],
+  ): Promise<void> {
+    makeEngine({
+      ...options,
+      respond: (command) => {
+        const scripted = options.respond?.(command)
+        if (scripted !== undefined) return scripted
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    fake.calls.length = 0
+    fake.gatewayCalls.length = 0
+    engine.startSync('dev-box', 'plugins', [...names], registryInstall, approveBuilds)
+    await waitFor(() => engine.stateOf('dev-box').op === null)
   }
 
   beforeEach(async () => {
@@ -1824,72 +1873,236 @@ describe('RemoteEngine', () => {
         return undefined
       },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp', '@weilence/dsh-skills'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    const commands = fake.calls.map((call) => call.command)
-    // 本地插件：pack + push + add tgz
+    await syncPlugins(['@weilence/dsh-mcp', '@weilence/dsh-skills'], {
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: {
+        '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp',
+        '@weilence/dsh-skills': '^1.0.0',
+      },
+      respond: (command) => {
+        // 远端 bundles：dsh-skills 已激活（版本 9.9.9），dsh-mcp 未激活
+        if (command.startsWith('cat ~/.dsh/profiles/web/package.json')) {
+          return {
+            code: 0,
+            stdout:
+              '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@weilence/dsh-remote","@weilence/dsh-skills"]}}}\n',
+            stderr: '',
+          }
+        }
+        if (command.startsWith('cd ~/.dsh/profiles/web/node_modules')) {
+          return { code: 0, stdout: '@weilence/dsh-skills\t9.9.9\n', stderr: '' }
+        }
+        return undefined
+      },
+    })
+    // 本地插件：pack + push payload；registry 插件：本机版本读不到 → 按名字安装。
+    // 安装都走远端官方网关 installBundle（CLI 通道退出插件同步），payload 的
+    // spec 是远端视角的绝对路径（探查定格的 $HOME，网关调用不经 shell 不展开 ~）
     expect(fake.packedRoots()).toEqual(['D:/Code/dsh-plugins/plugins/dsh-mcp'])
     expect(fake.filePushes.map((push) => push.fileName)).toEqual(['packed-1.0.0.tgz'])
-    expect(commands).toContain(
-      'dsh plugin --profile \'web\' add "$HOME/.dsh/dsh-remote/payload/packed-1.0.0.tgz"',
-    )
-    // registry 插件：本机版本读不到 → 仍按勾选安装（提交即执行，精确到名字）
-    expect(commands).toContain("dsh plugin --profile 'web' add '@weilence/dsh-skills'")
+    expect(fake.calls.some((call) => call.command.includes("dsh plugin --profile 'web' add"))).toBe(false)
+    const installSpecs = fake.gatewayCalls
+      .filter((call) => call.method === 'pluginManager/installBundle')
+      .map((call) => (call.args as { spec: string }).spec)
+    expect(installSpecs).toEqual(['/home/u/.dsh/dsh-remote/payload/packed-1.0.0.tgz', '@weilence/dsh-skills'])
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['@weilence/dsh-mcp', '@weilence/dsh-skills'],
     })
 
-    await engine.save(saveRequest({ id: 'dev-box' }))
     fake.calls.length = 0
+    fake.gatewayCalls.length = 0
     engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
-    // 未勾选的 dsh-skills 不动：无 remove、无针对它的 add（同步永不删远端内容）
-    expect(fake.calls.some((call) => call.command.includes("dsh plugin --profile 'web' remove"))).toBe(false)
-    expect(
-      fake.calls.some(
-        (call) => call.command.includes('@weilence/dsh-skills') && call.command.includes(' add '),
-      ),
-    ).toBe(false)
+    // 未勾选的 dsh-skills 不动：无 removeBundle、无针对它的 installBundle（同步永不删远端内容）
+    expect(fake.gatewayCalls.some((call) => call.method === 'pluginManager/removeBundle')).toBe(false)
+    expect(fake.gatewayCalls.filter((call) => call.method === 'pluginManager/installBundle')).toHaveLength(1)
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['@weilence/dsh-mcp'],
     })
   })
 
-  it('sync plugins：registry 插件在 push 选项下也走本地传输', async () => {
+  it('sync plugins：远端已有同包（already-installed）→ 官方更新序列先卸后装', async () => {
+    const methods: string[] = []
+    let installs = 0
+    await syncPlugins(['@weilence/dsh-mcp'], {
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
+      gateway: (method) => {
+        methods.push(method)
+        if (method === 'pluginManager/installBundle') {
+          installs += 1
+          if (installs > 1) {
+            return { ok: true, value: { application: 'applied', changed: true, stage: 'enable', target: '' } }
+          }
+          // HMR 开启的实例拒绝重装已装包；官方更新语义 = removeBundle + installBundle
+          return {
+            ok: true,
+            value: {
+              application: 'failed',
+              stage: 'install',
+              target: '',
+              error: { code: 'already-installed' },
+            },
+          }
+        }
+        return { ok: true, value: { application: 'applied', changed: true, stage: 'remove', target: '' } }
+      },
+    })
+    expect(methods).toEqual([
+      'pluginManager/installBundle',
+      'pluginManager/removeBundle',
+      'pluginManager/installBundle',
+    ])
+    expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
+      installed: ['@weilence/dsh-mcp'],
+    })
+  })
+
+  it('sync plugins：build-blocked → error 携带 pendingBuilds；批准重试随请求携带 approvedBuilds', async () => {
+    let installs = 0
+    await syncPlugins(['@weilence/dsh-mcp'], {
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
+      gateway: (method) => {
+        if (method === 'pluginManager/installBundle') {
+          installs += 1
+          if (installs === 1) {
+            return {
+              ok: true,
+              value: {
+                application: 'failed',
+                stage: 'install',
+                target: '',
+                error: { code: 'operation-error' },
+                packageResult: {
+                  exitCode: 1,
+                  kind: 'build-blocked',
+                  output: 'Ignored build scripts: protobufjs\nCommand failed with exit code 1\n',
+                  truncated: false,
+                  logPath: '/home/u/.plugin-manager/logs/op/pnpm.log',
+                },
+                pendingBuilds: ['protobufjs'],
+              },
+            }
+          }
+        }
+        return { ok: true, value: { application: 'applied', changed: true, stage: 'enable', target: '' } }
+      },
+    })
+    const failure = engine.stateOf('dev-box').error
+    expect(failure?.kind).toBe('build-blocked')
+    expect(failure?.message).toContain('protobufjs')
+    expect(failure?.pendingBuilds).toEqual(['protobufjs'])
+    // 同步失败不丢失仍在运行的连接（fail 的 keepForward）
+    expect(engine.stateOf('dev-box').phase).toBe('running')
+
+    // 用户批准后按原勾选重试：installBundle 的 options 携带 approvedBuilds，
+    // 远端官方审批把 allowBuilds 按包名持久写入 profile
+    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'], undefined, ['protobufjs'])
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+    expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({ installed: ['@weilence/dsh-mcp'] })
+    const retry = fake.gatewayCalls.filter((call) => call.method === 'pluginManager/installBundle').at(-1)
+    expect((retry?.args as { options?: { approvedBuilds?: string[] } }).options).toEqual({
+      approvedBuilds: ['protobufjs'],
+    })
+  })
+
+  it('sync plugins：实例未运行 → gateway-failed 指引先连接（网关挂在实例进程上）', async () => {
     makeEngine({
       profilePatch: PLUGIN_PATCH,
-      profileDeps: { '@weilence/dsh-skills': '^1.0.0' },
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
     })
     await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-skills'], 'push')
+    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('远端实例未运行')
+    expect(fake.gatewayCalls).toEqual([])
+  })
+
+  it('sync plugins：gateway 安装失败——官方诊断进 message，pnpm 原文进 detail（查看完整）', async () => {
+    await syncPlugins(['@weilence/dsh-mcp'], {
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
+      gateway: (method) => {
+        if (method === 'pluginManager/installBundle') {
+          return {
+            ok: true,
+            value: {
+              application: 'failed',
+              stage: 'install',
+              target: '',
+              error: { code: 'operation-error', diagnostic: 'pnpm exited with code 254' },
+              packageResult: {
+                exitCode: 254,
+                output:
+                  "[ENOENT] ENOENT: no such file or directory, open '.../weilence-dsh-mcp-0.1.0-6a05d7ad.tgz'\nThis error happened while installing a direct dependency of ~/.dsh/profiles/web",
+                truncated: false,
+                logPath: '/home/u/.plugin-manager/logs/op/pnpm.log',
+              },
+            },
+          }
+        }
+        return { ok: true, value: { application: 'applied', changed: true, stage: 'remove', target: '' } }
+      },
+    })
+    const failure = engine.stateOf('dev-box').error
+    expect(failure?.message).toContain('远端安装 @weilence/dsh-mcp 失败')
+    expect(failure?.message).toContain('pnpm exited with code 254')
+    // detail 携带官方封装的完整原文（「查看完整」弹窗的数据源）
+    expect(failure?.detail).toContain('[ENOENT] ENOENT: no such file or directory')
+  })
+
+  it('sync plugins：gateway 失败原文超长 → detail 直通尾部（官方已按 outputBytes 截尾）', async () => {
+    await syncPlugins(['@weilence/dsh-mcp'], {
+      profilePatch: PLUGIN_PATCH,
+      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
+      gateway: (method) => {
+        if (method === 'pluginManager/installBundle') {
+          return {
+            ok: true,
+            value: {
+              application: 'failed',
+              stage: 'install',
+              target: '',
+              error: { code: 'operation-error' },
+              packageResult: {
+                exitCode: 254,
+                output: `${'x'.repeat(20 * 1024)}\ntail-root-cause\n`,
+                truncated: true,
+                logPath: '/home/u/.plugin-manager/logs/op/pnpm.log',
+              },
+            },
+          }
+        }
+        return { ok: true, value: { application: 'applied', changed: true, stage: 'remove', target: '' } }
+      },
+    })
+    expect(engine.stateOf('dev-box').error?.detail).toContain('tail-root-cause')
+  })
+
+  it('sync plugins：registry 插件在 push 选项下也走本地传输', async () => {
+    await syncPlugins(
+      ['@weilence/dsh-skills'],
+      {
+        profilePatch: PLUGIN_PATCH,
+        profileDeps: { '@weilence/dsh-skills': '^1.0.0' },
+      },
+      'push',
+    )
     // registry 的包实体定位在层内 node_modules（fixture 假路径下不存在 → 报错可证分流）
     const state = engine.stateOf('dev-box')
-    expect(state.phase).toBe('error')
+    expect(state.phase).toBe('running')
     expect(state.error?.message).toContain('未能定位 @weilence/dsh-skills 的包目录')
   })
 
   it('sync plugins：装后清理排除当前 tgz——package.json 的 file: 依赖持续引用它', async () => {
     // 实际事故：清理删掉刚装好的 tgz 后，下一个插件的 add 在重解析 file: 依赖时
     // ENOENT、以退出码 254 失败——payload 不是纯传输介质，当前文件必须保留
-    makeEngine({
+    await syncPlugins(['@weilence/dsh-mcp'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
-      respond: (command) => {
-        if (command.startsWith('cat ~/.dsh/profiles/web/package.json')) {
-          return {
-            code: 0,
-            stdout: '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}\n',
-            stderr: '',
-          }
-        }
-        return undefined
-      },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
     const cleanup = fake.calls.find((call) => call.command.includes('find ~/.dsh/dsh-remote/payload'))
     expect(cleanup).toBeDefined()
     // 只清同包其他版本（版本段锚定数字，不误删相似名包），绝不清刚装上的文件
@@ -1943,86 +2156,13 @@ describe('RemoteEngine', () => {
   })
 
   it('sync plugins：旧无 scope 名 dsh-remote 不可经同步安装（npm 已被第三方占用）', async () => {
-    makeEngine({
+    await syncPlugins(['dsh-remote'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['dsh-remote'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({ installed: [] })
     expect(fake.calls.some((call) => call.command.includes(' add '))).toBe(false)
-  })
-
-  it('sync plugins：安装失败详情合并两路输出并剔除 ssh 横幅——stdout 的真实原因可见', async () => {
-    makeEngine({
-      profilePatch: PLUGIN_PATCH,
-      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
-      respond: (command) => {
-        // pnpm 的真实错误打在 stdout；stderr 混有本机 ssh 客户端的横幅噪声
-        if (command.includes('dsh plugin --profile') && command.includes(' add ')) {
-          return {
-            code: 254,
-            stdout:
-              "[ENOENT] ENOENT: no such file or directory, open '.../weilence-dsh-mcp-0.1.0-6a05d7ad.tgz'\nThis error happened while installing a direct dependency of ~/.dsh/profiles/web\n",
-            stderr:
-              '** This session may be vulnerable to "store now, decrypt later" attacks. **\n** The server may need to be upgraded. See https://openssh.com/pq.html **\ndsh: plugin command failed; diagnostics: /home/x/.plugin-manager/logs/op/pnpm.log\n',
-          }
-        }
-        if (command.startsWith('cat ~/.dsh/profiles/web/package.json')) {
-          return {
-            code: 0,
-            stdout: '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}\n',
-            stderr: '',
-          }
-        }
-        return undefined
-      },
-    })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    const failure = engine.stateOf('dev-box').error
-    const message = failure?.message ?? ''
-    expect(message).toContain('远端安装 @weilence/dsh-mcp 失败')
-    expect(message).toContain('ENOENT')
-    expect(message).not.toContain('store now, decrypt later')
-    // detail 携带合并两路输出后的完整原文（「查看完整」弹窗的数据源）
-    const detail = failure?.detail ?? ''
-    expect(detail).toContain('[ENOENT] ENOENT: no such file or directory')
-    expect(detail).toContain('dsh: plugin command failed')
-    expect(detail).not.toContain('store now, decrypt later')
-  })
-
-  it('sync plugins：安装失败输出超长 → detail 保尾部并标明截去的量', async () => {
-    makeEngine({
-      profilePatch: PLUGIN_PATCH,
-      profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
-      respond: (command) => {
-        if (command.includes('dsh plugin --profile') && command.includes(' add ')) {
-          return {
-            code: 254,
-            stdout: `${'x'.repeat(20 * 1024)}\ntail-root-cause\n`,
-            stderr: '',
-          }
-        }
-        if (command.startsWith('cat ~/.dsh/profiles/web/package.json')) {
-          return {
-            code: 0,
-            stdout: '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}\n',
-            stderr: '',
-          }
-        }
-        return undefined
-      },
-    })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    const detail = engine.stateOf('dev-box').error?.detail ?? ''
-    expect(detail).toContain('tail-root-cause')
-    expect(detail).toContain('已截去前 ')
-    expect(detail.length).toBeLessThan(20 * 1024 + 200)
+    expect(fake.gatewayCalls).toEqual([])
   })
 
   it('sync plugins：本地传输按版本比对——版本不同 → 打包推送', async () => {
@@ -2032,17 +2172,16 @@ describe('RemoteEngine', () => {
       JSON.stringify({ name: '@weilence/dsh-mcp', version: '0.6.0' }),
       'utf8',
     )
-    makeEngine({
+    await syncPlugins(['@weilence/dsh-mcp'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: {
         '@weilence/dsh-mcp': `link:${localPkg.replaceAll('\\', '/')}`,
       },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(fake.packedRoots()).toEqual([localPkg.replaceAll('\\', '/')])
-    expect(fake.calls.some((call) => call.command.includes("dsh plugin --profile 'web' add"))).toBe(true)
+    // 安装走远端官方网关（spec 是推送后的 payload 绝对路径）
+    const install = fake.gatewayCalls.find((call) => call.method === 'pluginManager/installBundle')
+    expect((install?.args as { spec?: string }).spec).toBe('/home/u/.dsh/dsh-remote/payload/packed-1.0.0.tgz')
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['@weilence/dsh-mcp'],
     })
@@ -2058,15 +2197,14 @@ describe('RemoteEngine', () => {
       JSON.stringify({ name: 'some-registry-plugin', version: '1.4.2' }),
       'utf8',
     )
-    makeEngine({
+    await syncPlugins(['some-registry-plugin'], {
       layerDir,
       profilePatch: ['- insert:', '    - id: some-plugin', "      name: 'some-registry-plugin'"].join('\n'),
       profileDeps: { 'some-registry-plugin': '^1.4.0' },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['some-registry-plugin'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    expect(fake.calls.some((call) => call.command.includes("add 'some-registry-plugin@1.4.2'"))).toBe(true)
+    // 远端下载安装走官方网关：spec 精确到本机同版本（版本即内容契约）
+    const install = fake.gatewayCalls.find((call) => call.method === 'pluginManager/installBundle')
+    expect((install?.args as { spec?: string }).spec).toBe('some-registry-plugin@1.4.2')
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['some-registry-plugin'],
     })
@@ -2080,13 +2218,10 @@ describe('RemoteEngine', () => {
       JSON.stringify({ name: '@weilence/dsh-mcp', version: '0.5.0' }),
       'utf8',
     )
-    makeEngine({
+    await syncPlugins(['@weilence/dsh-mcp'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: { '@weilence/dsh-mcp': `link:${localPkg.replaceAll('\\', '/')}` },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(fake.packedRoots()).toEqual([localPkg.replaceAll('\\', '/')])
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['@weilence/dsh-mcp'],
@@ -2101,7 +2236,7 @@ describe('RemoteEngine', () => {
       JSON.stringify({ name: '@weilence/dsh-mcp', version: '0.5.0' }),
       'utf8',
     )
-    makeEngine({
+    await syncPlugins(['@weilence/dsh-mcp'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: {
         '@weilence/dsh-mcp': `link:${localPkg.replaceAll('\\', '/')}`,
@@ -2118,11 +2253,11 @@ describe('RemoteEngine', () => {
         return undefined
       },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'plugins', ['@weilence/dsh-mcp'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(fake.packedRoots()).toEqual([localPkg.replaceAll('\\', '/')])
-    expect(fake.calls.some((call) => call.command.includes("dsh plugin --profile 'web' add"))).toBe(true)
+    // installBundle（缺省 enabled）装完即由官方选择该 bundle——恢复激活是服务的语义
+    const install = fake.gatewayCalls.find((call) => call.method === 'pluginManager/installBundle')
+    expect(install).toBeDefined()
+    expect((install?.args as { spec?: string }).spec).toBe('/home/u/.dsh/dsh-remote/payload/packed-1.0.0.tgz')
     expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
       installed: ['@weilence/dsh-mcp'],
     })

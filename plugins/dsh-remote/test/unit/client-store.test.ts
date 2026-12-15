@@ -417,6 +417,38 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
     expect(store.getSnapshot().syncing).toEqual({ id: 'dev', kind: 'skills' })
   })
 
+  it('build-blocked 的批准重试按原勾选重发并携带 approveBuilds', async () => {
+    const store = new RemoteStore()
+    api.sync.mockResolvedValue({ started: true })
+    api.state.mockResolvedValueOnce(stateResponse([connRow('dev', { phase: 'running' })]))
+    // 提交一次插件同步：store 记下勾选与传输选项（批准重试按它重发）
+    await store.sync('dev', 'plugins', ['@weilence/dsh-mcp'], 'push')
+
+    api.state.mockResolvedValueOnce(
+      stateResponse([
+        connRow('dev', {
+          phase: 'running',
+          error: {
+            message: '远端要求先批准依赖安装脚本：protobufjs',
+            kind: 'build-blocked',
+            pendingBuilds: ['protobufjs'],
+          },
+        }),
+      ]),
+    )
+    await store.refresh()
+    const row = store.getSnapshot().list?.connections[0]
+    expect(row).toBeDefined()
+    store.askBuildApproval(row!)
+    expect(store.getSnapshot().buildApproval?.packages).toEqual(['protobufjs'])
+
+    api.sync.mockClear()
+    await store.retryPluginSync('dev', ['protobufjs'])
+    expect(api.sync).toHaveBeenCalledWith('dev', 'plugins', ['@weilence/dsh-mcp'], 'push', ['protobufjs'])
+    expect(store.getSnapshot().buildApproval).toBeNull()
+    store.stopPolling()
+  })
+
   it('升级入口同样先补口令，补完继续升级', async () => {
     const store = new RemoteStore()
     api.state.mockResolvedValue(

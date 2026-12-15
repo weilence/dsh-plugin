@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { errMsg } from '@dsh-plugins/shared'
 import type { RemoteEngine } from './engine'
-import type { ConnRow, ConnRunning } from './shared'
+import type { ConnRow, ConnRunning, GatewayAnswer } from './shared'
 
 // 传输通道契约自持：会话 preview / import 的接收端已随 dsh-sessions 收缩移除，
 // 路径清单不再放归共享包（历史通道仅本插件自用）。
@@ -150,6 +150,53 @@ export async function exchangeTunnelCookie(url: URL, signal: AbortSignal): Promi
     throw new Error('远端认证 Cookie 的格式或作用域无效')
   }
   return cookie
+}
+
+/**
+ * 经隧道调用远端实例的官方网关（Connection RPC 的 HTTP 形态：
+ * `POST /api/<namespace>/<method>`，载荷只含命名 args 对象）。认证复用启动
+ * token 换取的 authority 绑定 Cookie（与实例版本判定、会话传输同一交换）。
+ * 网络层失败（隧道断、超时、非 JSON 应答）直接 throw；RPC 信封级拒绝按
+ * `ok: false` 返回，业务失败（如安装失败）在结果值内部表达。
+ */
+export async function callRemoteGateway(
+  url: URL,
+  method: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<GatewayAnswer> {
+  const cookie = await exchangeTunnelCookie(url, signal)
+  const response = await fetch(new URL(`/api/${method}`, url.origin), {
+    method: 'POST',
+    redirect: 'manual',
+    signal,
+    headers: {
+      'content-type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+      origin: url.origin,
+      cookie,
+    },
+    body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload: { args } }),
+  })
+  const body = (await readResponse(response)) as {
+    type?: unknown
+    result?: { ok?: unknown; value?: unknown; error?: { code?: unknown; message?: unknown } }
+  }
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    body.type !== 'server-response' ||
+    typeof body.result !== 'object' ||
+    body.result === null
+  ) {
+    throw new Error(`远端网关 ${method} 的应答不是有效的 RPC 信封`)
+  }
+  if (body.result.ok === true) return { ok: true, value: body.result.value }
+  return {
+    ok: false,
+    code: typeof body.result.error?.code === 'string' ? body.result.error.code : 'gateway/unknown',
+    message: typeof body.result.error?.message === 'string' ? body.result.error.message : '远端网关调用失败',
+  }
 }
 
 /** 复用插件唯一的引擎；Cookie 仅驻留在单次请求中，不能跨连接或重连复用。 */

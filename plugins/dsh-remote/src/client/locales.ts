@@ -101,6 +101,13 @@ export const zh = {
   'delete.body':
     '确认删除「{label}」（{target}）？只清除本机记录、已保存的口令与端口转发；远端实例会继续在后台运行，已装插件与已下发配置保留。',
 
+  // 依赖安装脚本批准（build-blocked 的重试入口）：批准按包名持久写入远端
+  // profile 的 pnpm allowBuilds（官方 GUI 插件页同一语义），之后的同步不再询问
+  'approval.title': '批准依赖安装脚本',
+  'approval.body':
+    '远端 pnpm 拦截了以下依赖包的安装脚本：{packages}。批准会按包名写入远端 profile 的 pnpm 配置并对之后的安装持续生效；确认后按上次的勾选重新同步。',
+  'approval.action': '允许脚本并重试',
+
   // 事件 toast 是跨语言切换存活的描述子：模板整句入词典（不把可译片段当参数
   // 拼接），渲染期经 messageText 取词。自动恢复 / 重连与同步结果由 store 的
   // op 迁移检测投递；用户发起的连接 / 升级完成不发 toast——卡片终态已是反馈。
@@ -330,6 +337,11 @@ export const en: { [Key in RemoteKey]: string } = {
   'delete.title': 'Delete connection',
   'delete.body':
     'Delete "{label}" ({target})? Only the local record, the saved secret and port forwarding are removed; the remote instance keeps running in the background, with installed plugins and delivered configuration kept.',
+
+  'approval.title': 'Approve dependency install scripts',
+  'approval.body':
+    'pnpm on the remote blocked the install scripts of these dependency packages: {packages}. Approval is saved per package into the remote profile pnpm settings and persists for later installs; the last selection will be synced again.',
+  'approval.action': 'Allow scripts and retry',
 
   'toast.recovered':
     'The remote instance had stopped and was recovered automatically — click "Open" to re-enter "{label}"',
