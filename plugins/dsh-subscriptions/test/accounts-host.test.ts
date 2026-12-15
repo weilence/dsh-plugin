@@ -305,9 +305,8 @@ describe('插件装配', () => {
       const { accounts } = (await request('GET', ACCOUNTS_PATH)).body as AccountsDirectoryWire
       expect(accounts[0]?.degraded).toBeUndefined()
       expect(accounts[0]?.models?.map((model) => [model.id, model.levels])).toEqual([
-        // pi-ai 1.9 起 getSupportedThinkingLevels 返回模型支持的全部档位（含
-        // minimal/xhigh/max），快照 reasoning_options 只影响 thinkingLevelMap。
-        ['claude-fable-5-2', ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']],
+        // 档位由 models.dev 的 reasoning_options effort 决定。
+        ['claude-fable-5-2', ['low', 'high']],
       ])
     })
   })

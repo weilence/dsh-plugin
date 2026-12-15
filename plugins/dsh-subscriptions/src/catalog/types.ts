@@ -21,11 +21,18 @@ export interface ModelsDevModel {
     context: number | undefined
     output: number | undefined
   }
+  /** 模型级 provider 覆写（npm 协议包与 API 地址）；经 `modelsDevModels` 合并 Provider 级默认值。 */
+  protocol?: {
+    npm?: string
+    api?: string
+  }
 }
 
 export interface ModelsDevProvider {
   id: string
   name: string
+  npm?: string
+  api?: string
   models: readonly ModelsDevModel[]
 }
 

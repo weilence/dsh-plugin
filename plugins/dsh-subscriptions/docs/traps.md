@@ -20,7 +20,7 @@
 - 智谱两个 coding 端点都存在 OpenAI 兼容的 `GET /models`（未鉴权探测返回 401 而非 404），响应形状以真实账号验收为准。
 - OpenCode Console 的设备授权端点实测（2026-12）：`POST /console/auth/device/code` 接 JSON 体（`client_id` + `supports_org_scope`），返回标准 RFC 8628 形状；`verification_uri_complete` 是相对路径，按 `${server}/` 解析且必须同源（官方实现明确拒绝跨站授权链接）；`POST /console/auth/device/token` 按 grant_type 轮询 / 续期，错误以 `{error}` 返回（`authorization_pending` / `slow_down` / `access_denied` / `invalid_grant`），`slow_down` 每次把间隔加 5 秒。默认 server 是 `https://opencode.ai/console`（官方 CLI 允许 `OPENCODE_CONSOLE_SERVER` 换，本插件按账号把 server 存进信封）。
 - 官方 `@opencode/console` 连接器对 DSH 的集成把 Console 登录态的 access token 直接当 API key 解析给模型层（凭据解析返回 `f.access`）——opencode-go 的模型请求用登录态令牌即可，无需另建 Personal API key；端到端验收仍须实测。
-- models.dev 不是 pi-ai 内置目录的超集，两者各有独有模型：按快照比对，Copilot 一侧 models.dev 多 9 个（mai-code-2、gpt-6.2-* 等）少 12 个（gpt-5.5、claude-opus-5、gemini-3.5~3.7-flash 等），智谱 coding plan 少 glm-4.6v、glm-5.3-highspeed；两者都有的模型推理档位也不一致（pi-ai 按端点把个别档位显式置 `null`：Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max；models.dev 给的是厂商口径）——所以清单以 models.dev 定成员，模型定义以 pi-ai 为先。
+- models.dev 不是 pi-ai 内置目录的超集，两者各有独有模型：按快照比对，Copilot 一侧 models.dev 多 9 个（mai-code-2、gpt-6.2-* 等）少 12 个（gpt-5.5、claude-opus-5、gemini-3.5~3.7-flash 等），智谱 coding plan 少 glm-4.6v、glm-5.3-highspeed；两者都有的模型推理档位也不一致（pi-ai 按端点把个别档位显式置 `null`：Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max；models.dev 给的是厂商口径）。清单成员、模型信息、协议族 / 端点与档位现以 models.dev 为准，pi-ai 仅提供协议实现模板与兜底。
 - pi-ai 的档位表约定：`getSupportedThinkingLevels` 把显式 `null` 当不支持，`xhigh` / `max` 必须显式映射才算支持，其余档位缺省（未写）即支持；`off` 的映射值是线上值（`none`）。宿主 `dsh-llm-pi-ai` 自带同一函数的副本，用它算模型选择器的档位，且 `reasoning: false` 的模型整个推理控件都没有——这就是按模板合成、写死 `reasoning: false` 的模型没有推理强度的原因。`MODEL_THINKING_LEVELS` 常量没有从包入口导出，本地表只能按 `keyof ThinkingLevelMap` 校验。
 - pi-ai `openai-completions` 的 `thinkingFormat: 'zai'` 只在 `compat.supportsReasoningEffort` 为真时才把映射后的档位放进 `reasoning_effort`：模板带 `supportsReasoningEffort: false` 时给合成模型编档位表只会得到一个无效控件。
 - models.dev 混有非对话模型（xAI 的 grok-imagine 图像 / 视频、OpenAI 的 embedding / image）：`type` 缺省即对话模型，显式类型里只有 `chat` 可用；输出模态必须只有 `text`。
@@ -36,7 +36,7 @@
 - **空字符串是合法应答**：prompt 契约没有必填标记，copilot flow 的「Enterprise URL，空 = github.com」靠空提交推进——登录对话框提交按钮不得因空输入禁用，`/answer` 只在缺 `value` 字段时才算形状错误。
 - 账号集合以记录为准：`sync()` 期间条目会被重建，异步结果（清单加载）必须在完成时按 key 找当前条目写入，不能持有发起时的条目对象。
 - 镜像快照晚于账号注册到达时清单停在 pi-ai 内置目录：`onChange` 必须 `reloadListings()`，且要等在途的加载结束再重跑，否则并入的是旧快照的结果。
-- `/models` 过滤后为空不是「账号没有模型」而是接口结果对不上（形状变化、鉴权问题）：必须回退不过滤，否则账号会凭空失去全部模型。
+- 模型列表接口返回空 id 列表、与目录对不上（过滤后为空）或接口失败不是「账号没有模型」：必须回退到目录成员，否则账号会凭空失去全部模型。
 - 路由冲突要按账号记账并在成功注册时清掉；只记不清会让释放路由键后的账号一直显示冲突。
 - 没有留下记录的登录尝试（取消 / 失败）要释放它预订的路由键与登录流程，否则 `ctx.authorization` 里会积累不存在账号的 flow。
 - 路由名会随记录变化（重新登录换成别的账号）：`commitRoutes` 对已注册的路由默认不重建，名字变了必须显式 `replace`；仅令牌轮换不能触发重新注册。
@@ -56,6 +56,6 @@
 - 路由冲突不得静默改名或抢占其他适配器的路由键。
 - 凭据键不得按用户名生成，也不得让用户为账号起名：登录流程与凭据写入在登录开始前就按这个键登记，而登录身份要到登录完成才知道；键的字符集也放不下用户名。
 - client 不自带 Provider 名词典：模型选择器里的路由名、账号行与登录弹窗必须是 Host 按界面语言取定的同一个字符串。
-- pi-ai 认识的模型不得用 models.dev 的推理档位 / 容量覆盖 pi-ai 的定义（协议参数按端点调过）；只凭 `/models` 接口出现、目录里没有的模型不进清单（没有元数据，无从合成档位）；合成模型的档位只能按 models.dev 的 effort 值推导，不得从模板外推。
+- 模型信息（名称、容量、输入、推理）、协议族 / 端点与推理档位在 models.dev 有数据时不得回退用 pi-ai 的定义覆盖；pi-ai 只提供协议实现模板与 models.dev 无数据时的兜底。只凭模型列表接口出现、目录里没有的模型不进清单（没有元数据）；缺少 reasoning_options 时不得从模板外推档位表。
 - Copilot 企业域名不能默认为 github.com，必须明确不支持。
 - 未公开接口（Codex / Copilot / ZCode 登录 / 智谱业务接口）响应变化时，禁止退回猜测数据——面板明确报告错误。

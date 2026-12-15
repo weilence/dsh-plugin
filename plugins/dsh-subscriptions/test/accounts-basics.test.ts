@@ -15,8 +15,8 @@ import type { AccountEnvelope, LoginTargetResolver } from '../src/accounts/crede
 import { nextRouteKey, routeDisplayName, suffixOf } from '../src/accounts/keys'
 import {
   buildAccountModels,
-  fetchLiveModelIds,
-  hasLiveFilter,
+  fetchSupportedModelIds,
+  hasModelsEndpoint,
   modelsDevModels,
   modelsDevProviderId,
 } from '../src/accounts/listing'
@@ -450,8 +450,10 @@ function devModel(id: string, extra: Partial<ModelsDevModel> = {}): ModelsDevMod
   }
 }
 
-function devCatalog(providers: { id: string; models: ModelsDevModel[] }[]): ModelsDevCatalog {
-  const entries = providers.map(({ id, models }) => ({ id, name: id, models }))
+function devCatalog(
+  providers: { id: string; models: ModelsDevModel[]; npm?: string; api?: string }[],
+): ModelsDevCatalog {
+  const entries = providers.map(({ id, models, ...protocol }) => ({ id, name: id, ...protocol, models }))
   return { providers: entries, providerById: new Map(entries.map((entry) => [entry.id, entry])) }
 }
 
@@ -497,21 +499,74 @@ describe('models.dev 目录选取', () => {
     expect(modelsDevModels(devCatalog([]), 'zai')).toEqual([])
     expect(modelsDevModels(devCatalog([]), 'openai-codex')).toBeUndefined()
   })
+
+  it('modelsDevModels 合并 Provider 级协议默认值与模型级 provider 覆写', () => {
+    const catalog = devCatalog([
+      {
+        id: 'zhipuai-coding-plan',
+        npm: '@ai-sdk/openai-compatible',
+        api: 'https://provider.example/openai/v1',
+        models: [
+          devModel('glm-a'),
+          devModel('glm-b', { protocol: { npm: '@ai-sdk/anthropic' } }),
+          devModel('glm-c', { protocol: { api: 'https://model.example/api' } }),
+        ],
+      },
+    ])
+    expect(modelsDevModels(catalog, 'zai-coding-cn')?.map((model) => [model.id, model.protocol])).toEqual([
+      ['glm-a', { npm: '@ai-sdk/openai-compatible', api: 'https://provider.example/openai/v1' }],
+      ['glm-b', { npm: '@ai-sdk/anthropic', api: 'https://provider.example/openai/v1' }],
+      ['glm-c', { npm: '@ai-sdk/openai-compatible', api: 'https://model.example/api' }],
+    ])
+  })
 })
 
 describe('账号模型清单', () => {
-  it('pi-ai 认识的模型原样沿用它的定义（目录里的名称、容量不覆盖），顺序以目录为准', () => {
-    const base = [fakeModel('a-1'), fakeModel('a-2', { name: 'kept' })]
+  it('模型信息与推理档位取 models.dev，协议实现参数与缓存 / 采样沿用 pi-ai 同 id 模板', () => {
+    const base = [
+      fakeModel('a-2', {
+        name: 'pi name',
+        contextWindow: 1000,
+        maxTokens: 100,
+        reasoning: true,
+        thinkingLevelMap: { low: 'low' },
+        promptCache: { short: 5 },
+      }),
+    ]
     const result = buildAccountModels(
       base,
       [
-        devModel('a-2', { name: 'dev name', limit: { context: 1, output: 2 } }),
-        devModel('a-3', { name: 'no template for this one' }),
+        devModel('a-2', {
+          name: 'dev name',
+          reasoning: true,
+          reasoningOptions: [effort('high')],
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          limit: { context: 2000, output: 300 },
+        }),
       ],
       undefined,
     )
-    expect(result.models[0]).toBe(base[1])
-    expect(result.models[0]?.name).toBe('kept')
+    expect(result.models[0]).toMatchObject({
+      id: 'a-2',
+      name: 'dev name',
+      reasoning: true,
+      input: ['text', 'image'],
+      contextWindow: 2000,
+      maxTokens: 300,
+      api: base[0]?.api,
+      baseUrl: base[0]?.baseUrl,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: null,
+        medium: null,
+        high: 'high',
+        xhigh: null,
+        max: null,
+      },
+      promptCache: { short: 5 },
+    })
+    expect(result.models[0]).not.toBe(base[0])
     expect(result.skipped).toEqual([])
   })
 
@@ -645,6 +700,78 @@ describe('账号模型清单', () => {
     ])
     expect(buildAccountModels(base, listed, new Set()).models).toEqual([])
   })
+
+  it('协议族与端点取 models.dev：npm 映射协议族、api 映射 baseUrl（anthropic 地址去掉 /v1 尾），档位取 reasoning_options', () => {
+    const base = [
+      fakeModel('claude-x', {
+        api: 'anthropic-messages',
+        baseUrl: 'https://fallback.example/anthropic',
+        thinkingLevelMap: { low: 'low' },
+      }),
+    ]
+    const { models } = buildAccountModels(
+      base,
+      [
+        devModel('claude-y', {
+          protocol: { npm: '@ai-sdk/anthropic', api: 'https://gateway.example/anthropic/v1' },
+          reasoning: true,
+          reasoningOptions: [effort('low', 'high')],
+          limit: { context: 1000, output: 100 },
+        }),
+      ],
+      undefined,
+    )
+    expect(models[0]).toMatchObject({
+      api: 'anthropic-messages',
+      baseUrl: 'https://gateway.example/anthropic',
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: 'low',
+        medium: null,
+        high: 'high',
+        xhigh: null,
+        max: null,
+      },
+    })
+  })
+
+  it('models.dev 协议族与 pi-ai 同 id 模型不同的时候按 models.dev 选同协议族模板', () => {
+    const base = [
+      fakeModel('m-1', { api: 'anthropic-messages', baseUrl: 'https://anthropic.example' }),
+      fakeModel('n-1', { api: 'openai-completions', baseUrl: 'https://openai.example/v1' }),
+    ]
+    const { models } = buildAccountModels(
+      base,
+      [
+        devModel('m-1', {
+          protocol: { npm: '@ai-sdk/openai-compatible', api: 'https://gateway.example/openai/v1' },
+        }),
+      ],
+      undefined,
+    )
+    expect(models[0]).toMatchObject({
+      api: 'openai-completions',
+      baseUrl: 'https://gateway.example/openai/v1',
+    })
+  })
+
+  it('未知 npm 包名不改变协议族，但 models.dev 的 api 地址仍决定 baseUrl', () => {
+    const base = [fakeModel('claude-x', { api: 'anthropic-messages', baseUrl: 'https://fallback.example' })]
+    const { models } = buildAccountModels(
+      base,
+      [
+        devModel('claude-y', {
+          protocol: { npm: '@openrouter/ai-sdk-provider', api: 'https://gateway.example/api/v1' },
+        }),
+      ],
+      undefined,
+    )
+    expect(models[0]).toMatchObject({
+      api: 'anthropic-messages',
+      baseUrl: 'https://gateway.example/api',
+    })
+  })
 })
 
 describe('模型列表接口过滤', () => {
@@ -652,7 +779,7 @@ describe('模型列表接口过滤', () => {
     const request = vi.fn<typeof fetch>(async () =>
       Response.json({ data: [{ id: 'a' }, { id: 'b' }, { id: 'a' }, { name: 'no-id' }] }),
     )
-    const ids = await fetchLiveModelIds(
+    const ids = await fetchSupportedModelIds(
       'https://api.example.com/',
       { apiKey: 'sk-test', headers: { 'x-tenant': 't1' } },
       { headers: { 'Editor-Version': 'vscode/1.107.0' }, fetch: request },
@@ -674,18 +801,18 @@ describe('模型列表接口过滤', () => {
   it('缺 data 数组与非 2xx 都抛错', async () => {
     const missing = vi.fn<typeof fetch>(async () => Response.json({}))
     await expect(
-      fetchLiveModelIds('https://api.example.com', { apiKey: 'k' }, { fetch: missing }),
+      fetchSupportedModelIds('https://api.example.com', { apiKey: 'k' }, { fetch: missing }),
     ).rejects.toThrow('模型列表响应缺少 data 数组')
     const http = vi.fn<typeof fetch>(async () => new Response('secret-body', { status: 503 }))
     await expect(
-      fetchLiveModelIds('https://api.example.com', { apiKey: 'k' }, { fetch: http }),
+      fetchSupportedModelIds('https://api.example.com', { apiKey: 'k' }, { fetch: http }),
     ).rejects.toThrow('answered 503')
   })
 
-  it('hasLiveFilter 只认接口结果代表账号可用模型的 Provider', () => {
+  it('hasModelsEndpoint 只认接口返回支持模型 id 列表的 Provider', () => {
     for (const id of ['zai-coding-cn', 'zai', 'openrouter', 'xai', 'github-copilot', 'opencode-go']) {
-      expect(hasLiveFilter(id)).toBe(true)
+      expect(hasModelsEndpoint(id)).toBe(true)
     }
-    for (const id of ['anthropic', 'openai-codex', 'nope']) expect(hasLiveFilter(id)).toBe(false)
+    for (const id of ['anthropic', 'openai-codex', 'nope']) expect(hasModelsEndpoint(id)).toBe(false)
   })
 })

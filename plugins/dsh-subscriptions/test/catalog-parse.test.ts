@@ -64,4 +64,34 @@ describe('parseCatalogWire', () => {
     expect(() => parseCatalogWire([])).toThrow('models.dev 目录根节点不是对象')
     expect(() => parseCatalogWire({ a: { name: 'no models' } })).toThrow('没有有效 Provider')
   })
+
+  it('解析 Provider 级与模型级协议字段：npm / api 与模型级 provider 覆写', () => {
+    const catalog = parseCatalogWire({
+      gateway: {
+        id: 'gateway',
+        name: 'Gateway',
+        npm: '@ai-sdk/openai-compatible',
+        api: 'https://gw.example/openai/v1',
+        models: {
+          a: {
+            id: 'a',
+            provider: { npm: '@ai-sdk/anthropic', api: 'https://gw.example/anthropic/v1' },
+          },
+          b: { id: 'b', provider: { api: 'https://model.example/api' } },
+        },
+      },
+    })
+    const provider = catalog.providerById.get('gateway')
+    expect(provider).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      api: 'https://gw.example/openai/v1',
+    })
+    expect(provider?.models.find((model) => model.id === 'a')?.protocol).toEqual({
+      npm: '@ai-sdk/anthropic',
+      api: 'https://gw.example/anthropic/v1',
+    })
+    expect(provider?.models.find((model) => model.id === 'b')?.protocol).toEqual({
+      api: 'https://model.example/api',
+    })
+  })
 })

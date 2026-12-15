@@ -18,7 +18,7 @@
 - 路由键自动编号（`<providerId>`、`-2`、`-3`…）：添加账号不让用户起名，凭据键不按用户名生成（键在登录开始前必须确定，且字符集放不下用户名）；路由名 = Provider 的界面语言名 + 括号后缀（登录用户名优先，没有则键后缀）；路由冲突（`DUPLICATE_ADAPTER`）按账号报告原因，禁止静默改名。
 - 登录一律走官方 `ctx.authorization`（`registerFlow` + `begin`）：decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝；空字符串是合法应答（提交按钮不得因空输入禁用）。
 - 智谱账号的请求鉴权是项目 PAT（`zhipu/project-token.ts`）：同时供给官方适配器的 `resolveApiKey` 与 pi-ai 的 `apiKey` 选项（缺任一侧请求都会判「未配置」）；PAT 只缓存在内存，鉴权失败（`AUTH`）即作废。
-- 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型），有模型列表接口的 Provider 再经 `/models` 过滤——接口只做过滤、失败或过滤后为空即不过滤；pi-ai 认识的模型沿用 pi-ai 的协议定义与档位表，不认识的按同族内置模型为模板合成，档位只按 models.dev 的 effort 值、以 pi-ai 的档位表约定推导。
+- 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型）：有模型列表接口的 Provider 以接口返回的 id 列表为成员，模型信息（名称、容量、输入、推理）、协议族与端点、推理档位都取 models.dev（协议族按 npm 包映射、端点按 api 地址）；没有接口的 Provider 直接用 models.dev 目录；pi-ai 只在 models.dev 没有该 Provider 数据（既无模型列表接口也不在 models.dev 的 Provider，如 openai-codex、radius）或目录暂不可用时兜底内置模型列表与模型信息，并为 models.dev 条目提供协议实现模板（协议参数、缓存与采样能力）。
 - 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与 catalog 对齐。
 - 网页 provider 随账号记录生灭：`applyRecords()` 重建账号集并提交路由后对账，`setLanguage()` 换名时同样对账；provider 只在记录在册时注册，`available()` 恒真且不发网络、`ready` 缺省即就绪——PAT 签发失败在调用时以 `WebError` 明确报错，不预先探测。
 - 路由显示名以 Host 为唯一来源并随界面语言：名字表在 `accounts/names.ts`，client 启动 / 语言切换 / 连接重建时上报界面语言，Host 换名后 `replace` 重注册（重新登录换成别的账号时同样）；client 不自带 Provider 名词典，账号行与登录弹窗只显示 Host 下发的字符串。
@@ -33,7 +33,7 @@
 - `src/accounts/relay.ts`：`AuthAttemptRelay`——flow 交互 ↔ 事件缓冲中继（seq 跨尝试单调递增；answer / decline / 撤回 / 结算各有事件）。
 - `src/accounts/flows.ts`：pi-ai 登录事件 → seam 通知、pi-ai 问题 → seam 问题的转写（Host 补的默认提示带 `hint`）。
 - `src/accounts/keys.ts`：路由键（自动编号、键后缀）与路由名的纯函数。
-- `src/accounts/listing.ts`：清单来源——models.dev 目录选取（账号 Provider → 目录映射、只留文本输出的非 deprecated 对话模型）、`/models` 接口过滤、pi-ai 认识的模型沿用其定义 / 不认识的按同族模板合成（推理档位取 models.dev 的 effort）。
+- `src/accounts/listing.ts`：清单来源——有模型列表接口时接口 id 定成员；models.dev 目录按 id 提供模型信息、协议族（npm）、端点（api）与推理档位（reasoning_options），没有接口直接用目录；models.dev 没有该 Provider 数据时由 pi-ai 内置目录兜底（模型列表与模型信息）；pi-ai 内置模型还提供协议实现模板（同协议族同 id 优先 / 同族模板合成）。
 - `src/accounts/pi-ai.ts`：定位宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai 并加载其 `providers/all`（失败退回插件自带副本）。
 - `src/accounts/names.ts`：Provider 的界面语言名表（中 / 英）与语言标签归并成取名语言（zh 系 → 中文，其余 → 英文）；未收录的 Provider 由调用方回退 pi-ai Provider 名。
 - `src/accounts/wire.ts`：Host↔client 的 isomorphic wire 契约与路径常量（client 经 type-only 引用共享）。
@@ -96,11 +96,11 @@
 
 ## 模型清单
 
-- 来源是 models.dev 目录：按账号 Provider 取目录（`MODELS_DEV_PROVIDER`：`zai-coding-cn`→`zhipuai-coding-plan`、`zai`→`zai-coding-plan`、`kimi-coding`→`kimi-code-plan-cn`，`github-copilot` / `anthropic` / `openai` / `meta` / `openrouter` / `xai` / `opencode-go` 同名），只留文本输出的对话模型（排除显式的 embedding / image / video 等类型与非 text 输出）与未标记 `deprecated` 的条目。pi-ai 内置目录里有、models.dev 没收录的模型不再出现。`openai-codex`、`radius` models.dev 未收录：设计内只有 pi-ai 内置目录，不标降级。
-- 模型定义：pi-ai 内置目录认识的模型原样沿用 pi-ai 的定义——协议参数按端点调过，推理档位表不拿 models.dev 的覆盖（pi-ai 会按端点把个别档位显式置 `null`，如 Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max）；pi-ai 不认识的以同族内置模型为协议模板合成（`templateFor`：与 id 逐位相同的前缀 token 数优先，其次共有 token 数，并列取目录里靠后的），id / 名称 / 容量 / 输入 / 推理取 models.dev，成本记 0，模板的缓存与采样参数不外推。找不到同族模板（首个 token 就不同）的模型无法判定协议，跳过并记宿主日志。
-- 推理档位：合成模型的 `thinkingLevelMap` 按 models.dev 的 `reasoning_options.effort` 值推导，约定与 pi-ai 自己的档位表一致——支持的档位映射到同名线上值、`none` 对应 `off`、其余显式 `null`；没有 effort（toggle / budget_tokens）或模板协议不承载 `reasoning_effort`（`supportsReasoningEffort: false`）的按开关处理、不编档位表。档位经 pi-ai 的 `getSupportedThinkingLevels` 抵达宿主模型选择器，也随账号目录下发（`models[].levels`）。
-- 过滤：有模型列表接口、且接口结果代表该账号可用模型的 Provider（`LIVE_FILTER_PROVIDERS`：`zai-coding-cn` / `zai` / `openrouter` / `xai` / `github-copilot` / `opencode-go`）用账号的有效凭据 `GET {baseUrl}/models` 取 id 集合，目录清单只留接口里有的；请求带 Provider 内置模型的请求头（Copilot 要求客户端标识头）。接口失败只是不过滤（宿主日志，不标降级）；过滤后为空视为接口结果对不上，同样不过滤。过滤接口与模型请求不同源的 Provider 走 `LIVE_FILTER_BASE_URL` 覆盖（`opencode-go` 的模型请求在 `/inference/go/*`，清单在公开的 `/inference/v1`）。
-- 降级：models.dev 未就绪（镜像尚无快照）时暂用 pi-ai 内置目录并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样暂用并带 `catalog_empty`。面板以警示胶囊呈现，正常状态没有来源标签。
+- 成员来源分层：有模型列表接口的 Provider（`MODELS_ENDPOINT_PROVIDERS`：`zai-coding-cn` / `zai` / `openrouter` / `xai` / `github-copilot` / `opencode-go`）用账号的有效凭据 `GET {baseUrl}/models` 取该账号支持的模型 id 列表，以它为成员；请求带 Provider 内置模型的请求头（Copilot 要求客户端标识头），接口与模型请求不同源的走 `MODELS_ENDPOINT_BASE_URL` 覆盖（`opencode-go` 的模型请求在 `/inference/go/*`，列表在公开的 `/inference/v1`）。没有该接口的 Provider 直接用 models.dev 该 Provider 的目录（按 `MODELS_DEV_PROVIDER` 映射：`zai-coding-cn`→`zhipuai-coding-plan`、`zai`→`zai-coding-plan`、`kimi-coding`→`kimi-code-plan-cn`，`github-copilot` / `anthropic` / `openai` / `meta` / `openrouter` / `xai` / `opencode-go` 同名），只留文本输出的对话模型（排除显式的 embedding / image / video 等类型与非 text 输出）与未标记 `deprecated` 的条目。`openai-codex`、`radius` models.dev 未收录：没有目录数据，由 pi-ai 内置目录兜底，不标降级。
+- 模型信息与协议：每个成员 id 到 models.dev 该 Provider 的目录查模型信息，名称、容量、输入模态、推理标记取目录；协议族取目录的模型级 `provider` 覆写或 Provider 级 `npm`（经 `NPM_API` 映射：`@ai-sdk/anthropic`→`anthropic-messages`、`@ai-sdk/google`→`google-generative-ai`、`@ai-sdk/openai` / `@ai-sdk/xai`→`openai-responses`、`@ai-sdk/openai-compatible`→`openai-completions`，未知包名沿用模板协议族），端点地址取 `api`（`anthropic-messages` 去掉末尾 `/v1` 以符合 pi-ai SDK 的路径约定），缺省项才回退 pi-ai 模板的协议族 / baseUrl。pi-ai 内置模型只提供协议实现模板：同协议族同 id 模型优先（保留其缓存 / 采样参数与成本），否则选同协议族同族模板合成（`templateFor`：与 id 逐位相同的前缀 token 数优先，其次共有 token 数，并列取目录里靠后的；合成模型不外推缓存 / 采样参数、成本记 0）；找不到任何模板的模型跳过并记宿主日志。目录里有该模型时即使 pi-ai 内置目录也认识，也以目录信息为准（名称、容量、输入、推理）；接口返回但目录里没有的 id 不进清单。models.dev 没有该 Provider 数据时整套模型列表与模型信息（含名称、协议、档位）都用 pi-ai 内置目录。
+- 推理档位：所有成员模型的 `thinkingLevelMap` 都按 models.dev 的 `reasoning_options.effort` 值推导（不再沿用 pi-ai 的档位表），约定与 pi-ai 自己的档位表一致——支持的档位映射到同名线上值、`none` 对应 `off`、其余显式 `null`；没有 effort（toggle / budget_tokens）或模板协议不承载 `reasoning_effort`（`supportsReasoningEffort: false`）的按开关处理、不编档位表。档位经 pi-ai 的 `getSupportedThinkingLevels` 抵达宿主模型选择器，也随账号目录下发（`models[].levels`）。
+- 回退：模型列表接口失败或返回空列表时不标降级（记宿主日志），成员回退到 models.dev 目录；接口 id 与目录对不上（过滤后为空）同样回退到不过滤的目录成员，避免账号凭空没有模型。
+- 降级：models.dev 未就绪（镜像尚无快照）时用 pi-ai 内置目录兜底并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样用内置目录兜底并带 `catalog_empty`；兜底时接口取到的 id 仍约束内置目录（过滤后为空则不过滤）。面板以警示胶囊呈现，正常状态没有来源标签。
 - 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`。
 
 ## 网页搜索与获取
@@ -139,7 +139,7 @@
 - 拍板决策：账号路由在运行期直接注册 `ctx.llm`，不落任何设置——与官方 DeepSeek 账号的模式一致，退出登录即消失，不污染 `llm-pi-ai` 用户层；代价是路由不进配置文件，其他工具无法从设置里发现它。
 - 拍板决策：手填模式整体移除，官方「模型」设置页恢复并存；两者以路由键互斥，冲突按账号报告而不抢占。
 - 拍板决策：智谱订阅型 Provider 用 ZCode 的浏览器授权登录（智谱没有面向第三方的 OAuth）——登录协议与 PAT 链按 ZCode 开源实现（Apache-2.0）对齐，服务端改动时登录会以明确错误失败；DSH 会在用户的智谱账号下创建 / 复用名为 `zcode-api-key` 的 Key。
-- 拍板决策：账号清单以 models.dev 目录为准（比 pi-ai 内置目录更新：Copilot 的 mai-code-2、智谱的 glm-5.4 都只在它那里），`/models` 接口只做过滤不做来源——接口独有的模型没有目录元数据，合成不出推理档位。pi-ai 认识的模型沿用 pi-ai 的协议定义，不认识的按同族模板合成；pi-ai 内置目录有而 models.dev 没收录的模型（Copilot 的 gpt-5.5、gemini-3.5~3.7-flash，智谱的 glm-4.6v 等）不再出现，用户确认接受。
+- 拍板决策：模型清单分层取数——有模型列表接口的 Provider 以接口返回的 id 列表定成员，随后模型信息（名称、容量、输入、推理）、协议族与端点、推理档位都从 models.dev 取；没有列表接口的 Provider 直接用 models.dev 数据；只有 models.dev 没有该 Provider 数据（未收录，如厂商无模型列表接口且 models.dev 也没有的 openai-codex / radius；或镜像不可用 / 目录为空）时才整体使用 pi-ai 内置模型列表与模型信息。pi-ai 仅提供协议实现模板（同协议族同 id 或同族模板的缓存 / 采样 / 成本等实现参数，缺失字段兜底），不再决定 models.dev 条目的名称、协议族、端点或档位；旧规则「pi-ai 认识的模型原样沿用整份定义 / 档位表取 pi-ai」被否（目录名称曾被 pi-ai 旧快照覆盖，如 OpenCode Go 的 deepseek-v4.1-flash 显示 1017 而非 1214）。接口返回而目录没有的 id 不进清单；models.dev 未收录的 Provider 不标降级。
 - 拍板决策：路由显示名以 Host 为唯一来源并随界面语言——宿主给第三方路由的名字是注册时定下的单个字符串、宿主侧没有语言服务，所以由 client 上报界面语言、Host 换名重注册。「固定单一语言」与「两处都用 pi-ai 原名」被否：前者在另一种语言的界面里出现错语言的品牌名，后者是 API 目录名（OpenAI Codex (legacy)）不适合订阅场景。代价：宿主刚启动时先显示英文名，多个浏览器语言不同时后到者胜。
 - 拍板决策：添加账号不让用户起名，凭据记录保持一条记录一个账号、键自动编号——同 Provider 的多账号靠登录身份区分，路由名直接带用户名。「登录后按用户名改键」被否：键在登录前必须定下，中文名转不出合法键，重新登录成别的账号时键会变（固定到旧键的会话失效）。「payload 改成账号数组」被否：pi-ai 按 Provider 写凭据、官方授权面按记录键确认提交、变更事件只带记录键，共用记录会让它们互相干扰。OAuth 账号暂用序号兜底，为它们补用户名要逐个 Provider 查用户信息接口，暂不做。
 - 拍板决策：智谱用量只对传输类失败回退最近成功数据，判据是 fetch 抛 TypeError / DOMException（DNS、断连、超时）——拿到应答后的业务失败（`success:false`）与解析失败（坏 JSON、体积超限）如实上报，避免上游格式变更或凭据问题被旧数据永久掩盖。不加请求内重试：client 15 秒轮询本身就是重试环，失败后按 30 秒节流重试，网络恢复最多迟一个节流周期被发现。

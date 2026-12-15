@@ -40,6 +40,9 @@ function parseModel(key: string, raw: unknown): ModelsDevModel | null {
   if (!id) return null
   const modalities = record(item.modalities)
   const limit = record(item.limit)
+  const provider = record(item.provider)
+  const npm = string(provider?.npm)
+  const api = string(provider?.api)
   return {
     id,
     name: string(item.name) ?? id,
@@ -55,6 +58,9 @@ function parseModel(key: string, raw: unknown): ModelsDevModel | null {
       context: positiveInt(limit?.context),
       output: positiveInt(limit?.output),
     },
+    ...(npm === undefined && api === undefined
+      ? {}
+      : { protocol: { ...(npm === undefined ? {} : { npm }), ...(api === undefined ? {} : { api }) } }),
   }
 }
 
@@ -74,7 +80,15 @@ export function parseCatalogWire(raw: unknown): ModelsDevCatalog {
       if (model) models.push(model)
     }
     models.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
-    providers.push({ id, name: string(item.name) ?? id, models })
+    const npm = string(item.npm)
+    const api = string(item.api)
+    providers.push({
+      id,
+      name: string(item.name) ?? id,
+      ...(npm === undefined ? {} : { npm }),
+      ...(api === undefined ? {} : { api }),
+      models,
+    })
   }
   if (providers.length === 0) throw new Error('models.dev 目录中没有有效 Provider')
   providers.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))

@@ -23,16 +23,16 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，�
 
 ### 支持的 Provider
 
-| Provider                                      | 登录方式                  | 模型清单                                              | 用量                         |
-| --------------------------------------------- | ------------------------- | ----------------------------------------------------- | ---------------------------- |
-| 智谱 GLM Coding Plan（国内，`zai-coding-cn`） | ZCode 浏览器授权          | models.dev 目录，经 `/models` 过滤                    | 5 小时 / 每周 / 工具调用额度 |
-| Z.ai GLM Coding Plan（国际，`zai`）           | ZCode 浏览器授权          | models.dev 目录，经 `/models` 过滤                    | —                            |
-| GitHub Copilot                                | pi-ai OAuth（设备码）     | models.dev 目录，经 `/models` 过滤                    | 套餐高级请求额度             |
-| ChatGPT / Codex（`openai-codex`）             | pi-ai OAuth               | pi-ai 内置目录（models.dev 未收录）                   | 订阅限额窗口                 |
-| OpenCode Go（`opencode-go`）                  | OpenCode Console 设备授权 | models.dev 目录，经 `/models` 过滤                    | —                            |
-| Claude Pro/Max、OpenAI、Kimi Code、xAI 等     | pi-ai OAuth               | models.dev 目录；OpenRouter / xAI 另经 `/models` 过滤 | —                            |
+| Provider                                      | 登录方式                  | 模型清单                                          | 用量                         |
+| --------------------------------------------- | ------------------------- | ------------------------------------------------- | ---------------------------- |
+| 智谱 GLM Coding Plan（国内，`zai-coding-cn`） | ZCode 浏览器授权          | 模型接口 id 定成员，models.dev 取信息             | 5 小时 / 每周 / 工具调用额度 |
+| Z.ai GLM Coding Plan（国际，`zai`）           | ZCode 浏览器授权          | 模型接口 id 定成员，models.dev 取信息             | —                            |
+| GitHub Copilot                                | pi-ai OAuth（设备码）     | 模型接口 id 定成员，models.dev 取信息             | 套餐高级请求额度             |
+| ChatGPT / Codex（`openai-codex`）             | pi-ai OAuth               | pi-ai 内置目录（models.dev 无数据）               | 订阅限额窗口                 |
+| OpenCode Go（`opencode-go`）                  | OpenCode Console 设备授权 | 模型接口 id 定成员，models.dev 取信息             | —                            |
+| Claude Pro/Max、OpenAI、Kimi Code、xAI 等     | pi-ai OAuth               | models.dev 目录；xAI / OpenRouter 先取模型接口 id | —                            |
 
-模型清单以 models.dev 目录为准（只收文本输出的对话模型，剔除已标记 deprecated 的条目），比 pi-ai 内置目录更新；有模型列表接口的 Provider 再按接口返回过滤。pi-ai 认识的模型沿用 pi-ai 的协议定义，pi-ai 尚未收录的（如 Copilot 的 mai-code-2、智谱的 glm-5.4）按同族模型的协议合成，推理档位取自 models.dev。
+模型清单分层取数：有模型列表接口的 Provider（智谱、Copilot、OpenCode Go、xAI、OpenRouter）先用账号凭据取接口返回的 id 列表，再按 id 从 models.dev 查模型信息；没有该接口的 Provider 直接使用 models.dev 目录（只收文本输出的对话模型，剔除已标记 deprecated 的条目）；models.dev 没有该 Provider 的数据时（如 `openai-codex`）才整体回退到 pi-ai 内置模型列表与信息。只要 models.dev 有模型数据，模型的名称、容量、输入模态、推理标记、推理档位、协议族与端点都取目录（协议族按其 npm 字段映射、端点取 api）；pi-ai 内置模型只提供协议实现模板（同协议族同 id 模型优先，否则按同族模型的协议合成，如 Copilot 的 mai-code-2、智谱的 glm-5.4）。
 
 Provider 的名字随界面语言：账号列表、登录弹窗与模型选择器显示的是同一个名字（中文界面「智谱 GLM Coding Plan」，英文界面「Zhipu GLM Coding Plan」）。宿主刚启动、页面连上来之前，模型选择器先显示英文名。
 

@@ -33,9 +33,9 @@ import { notifyPiAiEvent, restatePiAiPrompt } from './flows'
 import { nextRouteKey, RECORD_SCOPE, routeDisplayName, suffixOf } from './keys'
 import {
   buildAccountModels,
-  fetchLiveModelIds,
-  hasLiveFilter,
-  LIVE_FILTER_BASE_URL,
+  fetchSupportedModelIds,
+  hasModelsEndpoint,
+  MODELS_ENDPOINT_BASE_URL,
   modelsDevModels,
   modelsDevProviderId,
 } from './listing'
@@ -58,7 +58,7 @@ export interface AccountProvider {
   kind: AccountKind
   /** pi-ai 给这种登录起的名字：官方授权面登记登录流程时用。 */
   loginLabel: string
-  /** pi-ai 的内置 Provider：端点、协议与静态目录都取自它。 */
+  /** pi-ai 的内置 Provider：协议实现模板与静态目录；协议族与端点可由 models.dev 覆写。 */
   family: Provider
   /** zcode 来源的登录 Provider 与业务接口族。 */
   zcode?: { loginProvider: ZcodeLoginProvider; family: ZhipuFamily }
@@ -617,23 +617,29 @@ export class AccountRuntime {
     const base = provider.family.getModels()
     const loadedAt = Date.now()
     const listed = modelsDevModels(this.modelsDev(), provider.id)
+    const endpointIds = await this.modelsEndpointIds(entry)
+    // pi-ai 内置目录兜底时，模型列表接口取到的 id 仍约束成员；对不上（过滤后为空）则不过滤。
+    const fallbackModels = () => {
+      if (endpointIds === undefined || endpointIds.size === 0) return base
+      const filtered = base.filter((model) => endpointIds.has(model.id))
+      return filtered.length > 0 ? filtered : base
+    }
     if (listed === undefined || listed.length === 0) {
-      // models.dev 未收录的 Provider 只有内置目录；其余是目录不可用，暂用内置目录并带出原因。
-      if (listed === undefined && modelsDevProviderId(provider.id) === undefined)
-        return { loadedAt, models: base }
+      // models.dev 没有该 Provider 的数据：pi-ai 内置目录兜底，接口取到的 id 仍约束成员。
+      const models = fallbackModels()
+      if (modelsDevProviderId(provider.id) === undefined) return { loadedAt, models }
       return {
         loadedAt,
-        models: base,
+        models,
         degraded: {
           code: listed === undefined ? 'catalog_unavailable' : 'catalog_empty',
           detail: this.modelsDevError(),
         },
       }
     }
-    const liveIds = await this.liveModelIds(entry)
-    let result = buildAccountModels(base, listed, liveIds)
-    // 过滤后为空说明接口结果对不上（形状变化或鉴权问题），按失败处理：不过滤。
-    if (result.models.length === 0 && liveIds !== undefined)
+    let result = buildAccountModels(base, listed, endpointIds)
+    // 接口 id 与目录对不上（过滤后为空）时回退到不过滤的目录成员，避免账号凭空没有模型。
+    if (result.models.length === 0 && endpointIds !== undefined)
       result = buildAccountModels(base, listed, undefined)
     if (result.skipped.length > 0) {
       this.ctx.logger.warn(
@@ -641,26 +647,26 @@ export class AccountRuntime {
       )
     }
     if (result.models.length === 0) {
-      return { loadedAt, models: base, degraded: { code: 'catalog_empty', detail: undefined } }
+      return { loadedAt, models: fallbackModels(), degraded: { code: 'catalog_empty', detail: undefined } }
     }
     return { loadedAt, models: result.models }
   }
 
-  /** 有模型列表接口的 Provider 用账号凭据取可用模型 id；失败只是过滤不了，不阻塞清单。 */
-  private async liveModelIds(entry: AccountEntry): Promise<ReadonlySet<string> | undefined> {
+  /** 有模型列表接口的 Provider 用账号凭据取支持的模型 id；失败只是无法确定成员，回退到目录。 */
+  private async modelsEndpointIds(entry: AccountEntry): Promise<ReadonlySet<string> | undefined> {
     const { family } = entry.provider
-    if (!hasLiveFilter(entry.provider.id)) return undefined
+    if (!hasModelsEndpoint(entry.provider.id)) return undefined
     try {
-      // OpenCode Go 的过滤接口与模型请求不同源，走显式覆盖表。
-      const baseUrl = LIVE_FILTER_BASE_URL[entry.provider.id] ?? family.baseUrl
+      // OpenCode Go 的模型列表接口与模型请求不同源，走显式覆盖表。
+      const baseUrl = MODELS_ENDPOINT_BASE_URL[entry.provider.id] ?? family.baseUrl
       if (baseUrl === undefined || baseUrl === '') return undefined
-      return await fetchLiveModelIds(baseUrl, await this.authOf(entry), {
+      return await fetchSupportedModelIds(baseUrl, await this.authOf(entry), {
         headers: family.getModels()[0]?.headers,
         fetch: this.fetcher,
       })
     } catch (error) {
       this.ctx.logger.warn(
-        `dsh-subscriptions: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`,
+        `dsh-subscriptions: model list for "${entry.key}" could not be fetched; falling back: ${errMsg(error)}`,
       )
       return undefined
     }

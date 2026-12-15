@@ -2,7 +2,7 @@ import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import type { Api, Model, ModelAuth, ThinkingLevelMap } from '@earendil-works/pi-ai'
 import type { ModelsDevCatalog, ModelsDevModel } from '../catalog/types'
 
-/** 账号 Provider 在 models.dev 里的目录；未收录的 Provider（openai-codex、radius）只有 pi-ai 内置目录。 */
+/** 账号 Provider 在 models.dev 里的目录；未收录的 Provider（openai-codex、radius）由 pi-ai 内置目录兜底。 */
 const MODELS_DEV_PROVIDER: Record<string, string> = {
   'zai-coding-cn': 'zhipuai-coding-plan',
   zai: 'zai-coding-plan',
@@ -16,8 +16,8 @@ const MODELS_DEV_PROVIDER: Record<string, string> = {
   'opencode-go': 'opencode-go',
 }
 
-/** 模型列表接口返回的就是该账号可用模型的 Provider：目录清单再经它过滤。 */
-const LIVE_FILTER_PROVIDERS = new Set([
+/** 有模型列表接口的 Provider：接口返回的 id 列表决定该账号支持哪些模型，模型信息再去 models.dev 查。 */
+const MODELS_ENDPOINT_PROVIDERS = new Set([
   'zai-coding-cn',
   'zai',
   'openrouter',
@@ -26,8 +26,8 @@ const LIVE_FILTER_PROVIDERS = new Set([
   'opencode-go',
 ])
 
-/** 过滤接口与模型请求不同源的 Provider：过滤请求发这里（缺省用 pi-ai Provider 的 baseUrl）。 */
-export const LIVE_FILTER_BASE_URL: Record<string, string> = {
+/** 模型列表接口与模型请求不同源的 Provider：列表请求发这里（缺省用 pi-ai Provider 的 baseUrl）。 */
+export const MODELS_ENDPOINT_BASE_URL: Record<string, string> = {
   // OpenCode Go 的模型请求在 /inference/go/*，模型清单在公开的 /inference/v1。
   'opencode-go': 'https://opencode.ai/inference/v1',
 }
@@ -89,8 +89,8 @@ export function modelsDevProviderId(providerId: string): string | undefined {
   return MODELS_DEV_PROVIDER[providerId]
 }
 
-export function hasLiveFilter(providerId: string): boolean {
-  return LIVE_FILTER_PROVIDERS.has(providerId)
+export function hasModelsEndpoint(providerId: string): boolean {
+  return MODELS_ENDPOINT_PROVIDERS.has(providerId)
 }
 
 /** models.dev 里能当对话模型用的条目：文本输出、未标记 deprecated；embedding / image / video 等类型显式排除。 */
@@ -110,11 +110,23 @@ export function modelsDevModels(
 ): readonly ModelsDevModel[] | undefined {
   const target = modelsDevProviderId(providerId)
   if (catalog === null || target === undefined) return undefined
-  return (catalog.providerById.get(target)?.models ?? []).filter(isChatModel)
+  const provider = catalog.providerById.get(target)
+  if (provider === undefined) return []
+  return provider.models.filter(isChatModel).map((model) => {
+    const npm = model.protocol?.npm ?? provider.npm
+    const api = model.protocol?.api ?? provider.api
+    if (npm === model.protocol?.npm && api === model.protocol?.api) return model
+    return {
+      ...model,
+      ...(npm === undefined && api === undefined
+        ? {}
+        : { protocol: { ...(npm === undefined ? {} : { npm }), ...(api === undefined ? {} : { api }) } }),
+    }
+  })
 }
 
-/** 用账号的有效凭据请求 Provider 的模型列表接口，取模型 id 集合；任何失败都抛出，由调用方决定是否过滤。 */
-export async function fetchLiveModelIds(
+/** 用账号的有效凭据请求 Provider 的模型列表接口，取模型 id 集合；任何失败都抛出，由调用方回退到目录。 */
+export async function fetchSupportedModelIds(
   baseUrl: string,
   auth: ModelAuth,
   options: { headers?: Record<string, string>; fetch?: typeof fetch } = {},
@@ -208,9 +220,57 @@ function thinkingLevelMapOf(model: ModelsDevModel, template: Model<Api>): Thinki
   return map
 }
 
-/** 以同族模板的协议参数为底，id / 名称 / 容量 / 输入 / 推理取 models.dev；成本按订阅记 0。 */
-function synthesize(template: Model<Api>, model: ModelsDevModel): Model<Api> {
-  // 模板里与具体模型绑定的能力不外推：缓存与采样参数清空。
+/** models.dev 的协议包 npm 到 pi-ai 协议族的对应；未知包名由 pi-ai 模板决定协议族。 */
+const NPM_API: Record<string, Api> = {
+  '@ai-sdk/anthropic': 'anthropic-messages',
+  '@ai-sdk/google': 'google-generative-ai',
+  '@ai-sdk/openai': 'openai-responses',
+  '@ai-sdk/xai': 'openai-responses',
+  '@ai-sdk/openai-compatible': 'openai-completions',
+}
+
+function apiOfNpm(npm: string | undefined): Api | undefined {
+  return npm === undefined ? undefined : NPM_API[npm]
+}
+
+function catalogBaseUrl(url: string | undefined, api: Api): string | undefined {
+  if (url === undefined || url === '') return undefined
+  const trimmed = url.replace(/\/+$/, '')
+  // pi-ai 的 anthropic-messages 端点自己拼接 /v1/messages，models.dev 的 api 地址带 /v1。
+  return api === 'anthropic-messages' ? trimmed.replace(/\/v1$/, '') : trimmed
+}
+
+/** 选协议模板：优先与 models.dev 协议族同族的 pi-ai 模型，其次同 id 或同族模型；pi-ai 是协议实现的兜底。 */
+function catalogTemplate(
+  base: readonly Model<Api>[],
+  item: ModelsDevModel,
+  devApi: Api | undefined,
+): { template: Model<Api>; exact: boolean } | undefined {
+  if (devApi !== undefined) {
+    const exact = base.find((model) => model.id === item.id && model.api === devApi)
+    if (exact !== undefined) return { template: exact, exact: true }
+    const sameApi = base.filter((model) => model.api === devApi)
+    const template = templateFor(sameApi, item.id) ?? sameApi[0]
+    if (template !== undefined) return { template, exact: false }
+  }
+  const exact = base.find((model) => model.id === item.id)
+  if (exact !== undefined) return { template: exact, exact: true }
+  const template = templateFor(base, item.id)
+  return template === undefined ? undefined : { template, exact: false }
+}
+
+/**
+ * 模型的协议族、端点与档位取 models.dev，协议实现参数由 pi-ai 模板提供；同 id 同协议族的模板保留
+ * 模型专属的缓存 / 采样参数与成本，合成模板不外推这些能力并按订阅成本记 0。
+ */
+function fromCatalog(
+  template: Model<Api>,
+  model: ModelsDevModel,
+  exact: boolean,
+  api: Api,
+  baseUrl: string,
+): Model<Api> {
+  const levels = thinkingLevelMapOf(model, template)
   const {
     id,
     name,
@@ -223,31 +283,49 @@ function synthesize(template: Model<Api>, model: ModelsDevModel): Model<Api> {
     promptCache,
     samplingParams,
     samplingParamsByThinkingLevel,
+    api: templateApi,
+    baseUrl: templateBaseUrl,
     ...protocol
   } = template
-  const levels = thinkingLevelMapOf(model, template)
-  return {
+  const catalogInput: Model<Api>['input'] = model.modalities.input.includes('image')
+    ? ['text', 'image']
+    : ['text']
+  const built = {
     ...protocol,
+    api,
+    baseUrl,
     id: model.id,
     name: model.name,
     reasoning: model.reasoning,
     ...(levels === undefined ? {} : { thinkingLevelMap: levels }),
-    input: model.modalities.input.includes('image') ? ['text', 'image'] : ['text'],
+    input: catalogInput,
     contextWindow: model.limit.context ?? contextWindow,
     maxTokens: model.limit.output ?? maxTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  }
+  if (!exact) {
+    return {
+      ...built,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }
+  }
+  return {
+    ...built,
+    cost,
+    ...(promptCache === undefined ? {} : { promptCache }),
+    ...(samplingParams === undefined ? {} : { samplingParams }),
+    ...(samplingParamsByThinkingLevel === undefined ? {} : { samplingParamsByThinkingLevel }),
   }
 }
 
 export interface AccountModels {
   models: Model<Api>[]
-  /** 找不到同族模板、无法判定协议而跳过的模型 id。 */
+  /** 找不到协议实现模板（无法判定协议）而跳过的模型 id。 */
   skipped: string[]
 }
 
 /**
- * 账号清单 = models.dev 的对话模型（经 liveIds 过滤）。pi-ai 认识的模型原样沿用它的定义：
- * 协议参数按端点调过，档位表不拿 models.dev 的覆盖；不认识的以同族内置模型为模板合成。
+ * 账号清单 = models.dev 的对话模型（有模型列表接口时按接口 id 约束成员）。每条模型信息取 models.dev；
+ * 协议族、端点与推理档位也取 models.dev（缺省项才回退 pi-ai）；pi-ai 内置模型提供协议实现模板。
  */
 export function buildAccountModels(
   base: readonly Model<Api>[],
@@ -257,14 +335,15 @@ export function buildAccountModels(
   const result: AccountModels = { models: [], skipped: [] }
   for (const item of listed) {
     if (liveIds !== undefined && !liveIds.has(item.id)) continue
-    const known = base.find((model) => model.id === item.id)
-    if (known !== undefined) {
-      result.models.push(known)
+    const devApi = apiOfNpm(item.protocol?.npm)
+    const choice = catalogTemplate(base, item, devApi)
+    if (choice === undefined) {
+      result.skipped.push(item.id)
       continue
     }
-    const template = templateFor(base, item.id)
-    if (template === undefined) result.skipped.push(item.id)
-    else result.models.push(synthesize(template, item))
+    const api = devApi ?? choice.template.api
+    const baseUrl = catalogBaseUrl(item.protocol?.api, api) ?? choice.template.baseUrl
+    result.models.push(fromCatalog(choice.template, item, choice.exact, api, baseUrl))
   }
   return result
 }

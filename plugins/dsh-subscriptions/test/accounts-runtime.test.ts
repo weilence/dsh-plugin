@@ -502,7 +502,7 @@ describe('智谱账号', () => {
       jsonResponse({ data: [{ id: 'glm-5.3' }, { id: 'glm-5.4' }, { id: 'glm-live' }] }),
     )
     const catalog = devCatalog('zhipuai-coding-plan', [
-      devModel('glm-5.3'),
+      devModel('glm-5.3', { name: 'GLM-5.3', reasoning: true }),
       devModel('glm-5.4', {
         name: 'GLM-5.4',
         reasoning: true,
@@ -916,7 +916,7 @@ describe('模型清单降级与刷新', () => {
     failing.mockClear()
   })
 
-  it('目录未就绪：已映射的 Provider 暂用内置目录并带镜像原因，不发过滤请求；未映射的 Provider 本就只有内置目录', async () => {
+  it('目录未就绪：已映射的 Provider 用内置目录兜底并带镜像原因，接口 id 仍约束成员；未映射的 Provider 本就只有内置目录', async () => {
     const host = fakeHost()
     host.putAccount('openrouter', oauthRecord('openrouter'))
     host.putAccount('openai-codex', oauthRecord('openai-codex'))
@@ -927,7 +927,8 @@ describe('模型清单降级与刷新', () => {
     await runtime.sync()
     await listed(runtime, 'openrouter')
     await listed(runtime, 'openai-codex')
-    expect(failing).not.toHaveBeenCalled()
+    // 已映射且有模型列表接口的 Provider 仍会尝试接口；接口失败则不过滤。
+    expect(failing).toHaveBeenCalledTimes(1)
     expect(accountOf(runtime, 'openrouter')).toMatchObject({
       degraded: { code: 'catalog_unavailable', detail: 'models.dev 返回 HTTP 503' },
       models: [{ id: 'openrouter-m1' }, { id: 'openrouter-m2' }],
@@ -943,6 +944,7 @@ describe('模型清单降级与刷新', () => {
     const host = fakeHost()
     host.putAccount('xai', oauthRecord('xai'))
     const runtime = createRuntime(host, [fakeProvider('xai')], {
+      fetch: failing,
       modelsDev: () =>
         devCatalog('xai', [
           devModel('grok-imagine-image', {
@@ -960,7 +962,7 @@ describe('模型清单降级与刷新', () => {
     })
   })
 
-  it('过滤接口失败只是不过滤：清单仍取目录、不标降级；过滤后为空也按失败处理', async () => {
+  it('模型列表接口失败回退到目录、不标降级；接口 id 与目录对不上时也回退到目录', async () => {
     const host = fakeHost()
     host.putAccount('openrouter', oauthRecord('openrouter'))
     const runtime = createRuntime(host, [fakeProvider('openrouter')], {
@@ -973,7 +975,7 @@ describe('模型清单降级与刷新', () => {
     expect(failing.mock.calls[0]?.[0]).toBe('https://openrouter.test/v1/models')
     expect(new Headers(failing.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer stored')
     expect(host.logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('model list filter for "openrouter" is skipped'),
+      expect.stringContaining('model list for "openrouter" could not be fetched; falling back'),
     )
     expect(accountOf(runtime, 'openrouter')?.degraded).toBeUndefined()
     expect(accountOf(runtime, 'openrouter')?.models?.map((model) => [model.id, model.name])).toEqual([
@@ -1024,11 +1026,66 @@ describe('模型清单降级与刷新', () => {
     ])
   })
 
+  it('有模型列表接口时接口 id 决定成员、models.dev 决定模型信息：pi-ai 已知模型也取目录名称', async () => {
+    const host = fakeHost()
+    host.putAccount('openrouter', oauthRecord('openrouter'))
+    const listing = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ data: [{ id: 'openrouter-m1' }, { id: 'openrouter-live-only' }] }),
+    )
+    const runtime = createRuntime(host, [fakeProvider('openrouter')], {
+      modelsDev: () =>
+        devCatalog('openrouter', [
+          devModel('openrouter-m1', { name: 'Catalog Name', limit: { context: 1234, output: 567 } }),
+          devModel('openrouter-m2', { name: 'Catalog Other' }),
+        ]),
+      fetch: listing,
+    })
+    await runtime.sync()
+    await listed(runtime, 'openrouter')
+    expect(accountOf(runtime, 'openrouter')).toMatchObject({
+      degraded: undefined,
+      models: [{ id: 'openrouter-m1', name: 'Catalog Name', contextWindow: 1234, maxTokens: 567 }],
+    })
+  })
+
+  it('没有模型列表接口时直接用 models.dev 的数据，不发列表请求', async () => {
+    const host = fakeHost()
+    host.putAccount('anthropic', oauthRecord('anthropic'))
+    const listing = vi.fn<typeof fetch>(async () => jsonResponse({ data: [] }))
+    const runtime = createRuntime(host, [fakeProvider('anthropic')], {
+      modelsDev: () => devCatalog('anthropic', [devModel('anthropic-m1', { name: 'Catalog Name' })]),
+      fetch: listing,
+    })
+    await runtime.sync()
+    await listed(runtime, 'anthropic')
+    expect(listing).not.toHaveBeenCalled()
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      degraded: undefined,
+      models: [{ id: 'anthropic-m1', name: 'Catalog Name' }],
+    })
+  })
+
+  it('models.dev 没有数据时用 pi-ai 内置目录兜底，模型列表接口的 id 仍约束成员', async () => {
+    const host = fakeHost()
+    host.putAccount('openrouter', oauthRecord('openrouter'))
+    const listing = vi.fn<typeof fetch>(async () => jsonResponse({ data: [{ id: 'openrouter-m2' }] }))
+    const runtime = createRuntime(host, [fakeProvider('openrouter')], { fetch: listing })
+    await runtime.sync()
+    await listed(runtime, 'openrouter')
+    expect(accountOf(runtime, 'openrouter')).toMatchObject({
+      degraded: { code: 'catalog_unavailable' },
+      models: [{ id: 'openrouter-m2' }],
+    })
+  })
+
   it('目录快照变化后 reloadListings 重建清单并广播', async () => {
     let current: ModelsDevCatalog | null = null
     const host = fakeHost()
     host.putAccount('xai', oauthRecord('xai'))
-    const runtime = createRuntime(host, [fakeProvider('xai')], { modelsDev: () => current })
+    const runtime = createRuntime(host, [fakeProvider('xai')], {
+      fetch: failing,
+      modelsDev: () => current,
+    })
     await runtime.sync()
     await listed(runtime, 'xai')
     expect(accountOf(runtime, 'xai')?.degraded).toMatchObject({ code: 'catalog_unavailable' })
