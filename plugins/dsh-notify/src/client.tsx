@@ -179,7 +179,17 @@ function NotifySection({ t }: NotifySectionProps) {
   )
 }
 
-export const inject: string[] = ['remote', 'sessions', 'uiSession', 'uiWorkspace', 'slots', 'locale']
+// uiSession.sessionStatus 由官方 session-status 插件挂到 uiSession 上的独立服务，
+// 读取它的插件必须显式注入子服务路径，只注入 uiSession 会在取属性时被拒。
+export const inject: string[] = [
+  'remote',
+  'sessions',
+  'uiSession',
+  'uiSession.sessionStatus',
+  'uiWorkspace',
+  'slots',
+  'locale',
+]
 
 export function apply(ctx: ClientContext) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-notify: copy dictionaries')
