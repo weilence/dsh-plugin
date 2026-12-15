@@ -5,7 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { apply } from '../src/client'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Button: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Button: () => null, Switch: () => null }))
 vi.mock('@dsh-plugins/client-ui/tone', () => ({ ToneChip: () => null }))
 
 const { notifications } = vi.hoisted(() => ({ notifications: [] as { title: string; body: string }[] }))

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ToneChip } from '@dsh-plugins/client-ui/tone'
 // Type-only：ctx.remote / ctx.uiSession / ctx.sessions / ctx.uiWorkspace /
 // ctx.slots / ctx.locale 与 plugins.bundle.config 槽位的 Context 声明合并。
@@ -56,7 +56,9 @@ function showNotification(title: string, body: string, onClick?: () => void): vo
       // 点击通知自带应用激活，自定义头让跨站 POST 折在 CORS 预检。
       if (location.protocol === 'dsh-app:') {
         void fetch('/dsh-notify/activate', { method: 'POST', headers: { 'x-dsh-notify': '1' } }).catch(
-          () => {},
+          (error: unknown) => {
+            console.error('[dsh-notify] activate request failed', error)
+          },
         )
       }
     }
@@ -127,9 +129,9 @@ function NotifySection({ t }: NotifySectionProps) {
     denied: { text: t('permission.denied'), tone: 'err' as const },
   }[permission]
 
-  const onToggle = (): void => {
-    notifyEnabled = !notifyEnabled
-    setEnabled(notifyEnabled)
+  const onToggle = (next: boolean): void => {
+    notifyEnabled = next
+    setEnabled(next)
   }
 
   const onRequest = async (): Promise<void> => {
@@ -148,6 +150,7 @@ function NotifySection({ t }: NotifySectionProps) {
         <span className={styles.title}>{t('panel.switchTitle')}</span>
         <ToneChip tone={chip.tone}>{chip.text}</ToneChip>
       </div>
+      {permission === 'denied' && <p className={styles.desc}>{t('permission.deniedHint')}</p>}
       <div className={styles.row}>
         {permission === 'default' && (
           <Button
@@ -161,9 +164,7 @@ function NotifySection({ t }: NotifySectionProps) {
             {busy ? t('panel.requesting') : t('panel.requestPermission')}
           </Button>
         )}
-        <Button variant="outline" size="sm" onClick={onToggle}>
-          {enabled ? t('panel.enabled') : t('panel.disabled')}
-        </Button>
+        <Switch checked={enabled} onChange={onToggle} label={t('panel.switchTitle')} />
         <Button
           variant="outline"
           size="sm"
@@ -183,11 +184,6 @@ export const inject: string[] = ['remote', 'sessions', 'uiSession', 'uiWorkspace
 export function apply(ctx: ClientContext) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-notify: copy dictionaries')
   const t = ctx.locale.bind(NS)
-
-  // 首次激活主动请求一次权限（best effort；仅 default 状态），结果无需回写。
-  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-    void requestPermission()
-  }
 
   // 事件订阅归属插件 fiber，卸载时自动退订。
   ctx.effect(() => {

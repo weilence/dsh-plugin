@@ -25,12 +25,11 @@ export const zh = {
   'panel.testTitle': 'DSH：测试通知',
   'panel.requesting': '请求中…',
   'panel.requestPermission': '请求通知权限',
-  'panel.enabled': '通知：开',
-  'panel.disabled': '通知：关',
   'permission.unsupported': '浏览器不支持',
   'permission.default': '未授权',
   'permission.granted': '已授权',
   'permission.denied': '已被拒绝',
+  'permission.deniedHint': '通知权限已被拒绝，请在浏览器站点设置中允许通知后刷新页面',
 } as const
 
 export type NotifyKey = keyof typeof zh
@@ -54,12 +53,12 @@ export const en: { [Key in NotifyKey]: string } = {
   'panel.testTitle': 'DSH: test notification',
   'panel.requesting': 'Requesting…',
   'panel.requestPermission': 'Request notification permission',
-  'panel.enabled': 'Notifications: on',
-  'panel.disabled': 'Notifications: off',
   'permission.unsupported': 'Unsupported browser',
   'permission.default': 'Not granted',
   'permission.granted': 'Granted',
   'permission.denied': 'Denied',
+  'permission.deniedHint':
+    'Notification permission has been denied. Allow notifications for this site in the browser site settings, then reload the page',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
