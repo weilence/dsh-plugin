@@ -869,3 +869,64 @@ describe('pi-ai 登录事件转写', () => {
     expect(restatePiAiPrompt({ type: 'secret', message: 's' })).toEqual({ kind: 'secret', message: 's' })
   })
 })
+
+describe('智谱 web provider', () => {
+  it('sync 后每个国内智谱账号注册一对 provider（id 内嵌路由键、标题带用户名），退出登录即注销', async () => {
+    const host = fakeHost()
+    host.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    host.putAccount('zai-coding-cn-2', zcodeRecord('zai-coding-cn'))
+    const runtime = createRuntime(host, [fakeZcodeProvider('zai-coding-cn')], { web: host.web })
+    await runtime.sync()
+    expect([...host.web.search.keys()]).toEqual([
+      'zhipu-search:zai-coding-cn',
+      'zhipu-search:zai-coding-cn-2',
+    ])
+    expect(host.web.search.get('zhipu-search:zai-coding-cn')?.title).toBe(
+      'Zhipu Web Search (user@example.com)',
+    )
+    expect(host.web.fetch.get('zhipu-fetch:zai-coding-cn-2')?.title).toBe(
+      'Zhipu Web Reader (user@example.com)',
+    )
+    await runtime.signOut('zai-coding-cn-2')
+    expect([...host.web.search.keys()]).toEqual(['zhipu-search:zai-coding-cn'])
+  })
+
+  it('国际 zai 账号不注册（MCP 端点仅验证过国内侧），重登换用户名后注销重注册', async () => {
+    const host = fakeHost()
+    host.putAccount('zai', zcodeRecord('zai'))
+    const runtime = createRuntime(host, [fakeZcodeProvider('zai')], { web: host.web })
+    await runtime.sync()
+    expect(host.web.search.size).toBe(0)
+    expect(host.web.fetch.size).toBe(0)
+
+    const cnHost = fakeHost()
+    cnHost.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    const cnRuntime = createRuntime(cnHost, [fakeZcodeProvider('zai-coding-cn')], { web: cnHost.web })
+    await cnRuntime.sync()
+    const first = cnHost.web.search.get('zhipu-search:zai-coding-cn')
+    expect(first?.title).toBe('Zhipu Web Search (user@example.com)')
+    cnHost.putAccount(
+      'zai-coding-cn',
+      zcodeRecord('zai-coding-cn', { accessToken: 'zcode-token', profile: { name: 'other' } }),
+    )
+    await cnRuntime.sync()
+    expect(cnHost.web.search.get('zhipu-search:zai-coding-cn')?.title).toBe('Zhipu Web Search (other)')
+    expect(cnHost.web.search.get('zhipu-search:zai-coding-cn')).not.toBe(first)
+  })
+
+  it('界面语言切换换标题；无 web 服务时对账整体缺席', async () => {
+    const host = fakeHost()
+    host.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    const runtime = createRuntime(host, [fakeZcodeProvider('zai-coding-cn')], { web: host.web })
+    await runtime.sync()
+    runtime.setLanguage('zh')
+    expect(host.web.search.get('zhipu-search:zai-coding-cn')?.title).toBe('智谱联网搜索 (user@example.com)')
+    expect(host.web.fetch.get('zhipu-fetch:zai-coding-cn')?.title).toBe('智谱网页阅读 (user@example.com)')
+
+    const plainHost = fakeHost()
+    plainHost.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    const plainRuntime = createRuntime(plainHost, [fakeZcodeProvider('zai-coding-cn')])
+    await plainRuntime.sync()
+    expect(plainRuntime.directory().accounts).toHaveLength(1)
+  })
+})

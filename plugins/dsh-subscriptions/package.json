@@ -72,6 +72,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "2.0.0",
     "@earendil-works/pi-ai": "^1.9.0"
   },
   "devDependencies": {
@@ -92,6 +93,7 @@
     "@deepseek-ai/dsh-llm": "catalog:",
     "@deepseek-ai/dsh-llm-pi-ai": "catalog:",
     "@deepseek-ai/dsh-session": "catalog:",
+    "@deepseek-ai/dsh-web": "catalog:",
     "@dsh-plugins/client-ui": "workspace:*",
     "@dsh-plugins/shared": "workspace:*",
     "@dsh-plugins/tsdown-config": "workspace:*",

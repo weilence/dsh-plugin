@@ -5,6 +5,7 @@ import type { CredentialKey } from '@deepseek-ai/dsh-credentials'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-web'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { registerAccountRoutes } from './accounts/bridge'
@@ -18,7 +19,7 @@ import { CatalogMirror } from './mirror'
 import { createUsageService } from './usage'
 import type { ProviderUsage } from './usage/types'
 
-export const inject: string[] = ['webServer']
+export const inject: string[] = ['webServer', 'web']
 
 /** models.dev 镜像按 ETag 只解析一次；镜像未就绪或解析失败返回 null，清单层暂用 pi-ai 内置目录。 */
 function modelsDevReader(mirror: CatalogMirror, onWarn: (message: string) => void) {
@@ -91,9 +92,12 @@ function apply(ctx: Context) {
           ctx: scoped,
           piAi,
           providers: accountProvidersOf(piAi.builtinProviders()),
-          modelsDev: modelsDevReader(mirror, (message) => scoped.logger.warn(`dsh-subscriptions: ${message}`)),
+          modelsDev: modelsDevReader(mirror, (message) =>
+            scoped.logger.warn(`dsh-subscriptions: ${message}`),
+          ),
           modelsDevError: () => mirror.snapshot().lastError ?? undefined,
           language,
+          web: scoped.web,
         }),
     )
     runtime = () => ready
@@ -132,7 +136,8 @@ function apply(ctx: Context) {
         }
         return instance.sync()
       },
-      (error: unknown) => scoped.logger.warn(`dsh-subscriptions: account runtime failed to start: ${errMsg(error)}`),
+      (error: unknown) =>
+        scoped.logger.warn(`dsh-subscriptions: account runtime failed to start: ${errMsg(error)}`),
     )
   })
 }

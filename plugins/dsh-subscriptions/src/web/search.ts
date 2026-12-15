@@ -99,12 +99,12 @@ export function parseSearchResult(result: {
 /** 一次智谱联网搜索：入参是查询串，返回 web 服务同构的来源列表。 */
 export type ZhipuSearch = (query: string, signal?: AbortSignal) => Promise<WebSearchResult>
 
-export function createZhipuSearch(resolveKey: () => Promise<string>, endpoint = SEARCH_URL): ZhipuSearch {
+export function createZhipuSearch(resolveToken: () => Promise<string>, endpoint = SEARCH_URL): ZhipuSearch {
   return async (query, signal): Promise<WebSearchResult> => {
     if (signal?.aborted) throw new WebError('智谱搜索已取消', 'WEB_ABORTED')
-    const key = await resolveKey()
+    const key = await resolveToken()
     if (signal?.aborted) throw new WebError('智谱搜索已取消', 'WEB_ABORTED')
-    const client = new Client({ name: 'dsh-zhipu-tools', version: '0.1.0' })
+    const client = new Client({ name: 'dsh-subscriptions', version: '0.1.0' })
     const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
       requestInit: { headers: { Authorization: `Bearer ${key}` }, redirect: 'error' },
     })

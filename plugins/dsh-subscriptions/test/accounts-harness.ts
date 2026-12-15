@@ -261,12 +261,41 @@ export function fakeHost() {
   const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }
   const ctx = { credentials, authorization, llm, logger, on, emit, get: () => undefined }
 
+  // 宿主 web 服务的注册表替身：按能力记录在册 provider，重复 id 与重复注销都报错。
+  const web = (() => {
+    const capability = () => {
+      const registered = new Map<string, { id: string; title?: string }>()
+      return {
+        registered,
+        register(provider: { id: string; title?: string }) {
+          if (registered.has(provider.id)) throw new Error(`duplicate web provider "${provider.id}"`)
+          registered.set(provider.id, provider)
+          let released = false
+          return () => {
+            if (released) return
+            released = true
+            registered.delete(provider.id)
+          }
+        },
+      }
+    }
+    const search = capability()
+    const fetch = capability()
+    return {
+      registerSearchProvider: search.register,
+      registerFetchProvider: fetch.register,
+      search: search.registered,
+      fetch: fetch.registered,
+    }
+  })()
+
   return {
     ctx,
     records,
     flows,
     llm,
     authorization,
+    web,
     logger,
     emitted,
     /** 本插件适配器实例：路由提交时经 registerAdapter 送达宿主的那个对象。 */
@@ -299,6 +328,7 @@ export function createRuntime(
     modelsDev?: () => ModelsDevCatalog | null
     modelsDevError?: () => string | undefined
     language?: UiLanguage
+    web?: unknown
     fetch?: typeof fetch
   } = {},
 ): AccountRuntime {
@@ -309,6 +339,9 @@ export function createRuntime(
     modelsDev: options.modelsDev ?? (() => null),
     ...(options.modelsDevError === undefined ? {} : { modelsDevError: options.modelsDevError }),
     ...(options.language === undefined ? {} : { language: options.language }),
+    ...(options.web === undefined
+      ? {}
+      : { web: options.web as ConstructorParameters<typeof AccountRuntime>[0]['web'] }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   })
 }

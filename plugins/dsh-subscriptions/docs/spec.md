@@ -1,10 +1,11 @@
 # docs/spec.md——功能与行为规格
 
-本文件承载 dsh-subscriptions 的功能与行为规格：插件定位、实现约束、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
+本文件承载 dsh-subscriptions 的功能与行为规格：插件定位、实现约束、结构导览、账号模型与凭据契约、HTTP 面与 wire 契约、登录流程、路由注册、模型清单、网页搜索与获取、智谱 PAT 链、用量适配与展示语义，文末「取舍」节记录已拍板的决策与理由。陷阱与防错理由见 [traps.md](traps.md)，测试地图见 [tests.md](tests.md)。
 
 ## 定位
 
 - 订阅账号插件（settings.section id `dsh-subscriptions`，面板标题「订阅账号」）：用户在网页登录订阅型 Provider，host half 在运行期把账号注册为 `ctx.llm` 路由（`registerAdapter`），模型清单随之出现在会话的模型选择器；不写任何 `llm-pi-ai` 设置。
+- 国内智谱账号（`zai-coding-cn`）另向 `ctx.web` 注册一对网页搜索 / 阅读 provider，成为官方「网页搜索与获取」设置页可点名的后端（见「网页搜索与获取」节）；原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件。
 - 登录来源两类：`oauth` = pi-ai 内置 Provider 自带的 OAuth（github-copilot / openai-codex / anthropic / openrouter / kimi-coding / xai / meta 等）；`zcode` = 智谱两个 Provider（`zai-coding-cn` / `zai`）在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权。
 - 同一 Provider 支持多个账号：路由键自动编号（`<providerId>`、`<providerId>-2`、`-3`…），添加时不给账号起名；账号靠登录身份区分——智谱账号的路由名带登录用户名，没有用户名的 OAuth 账号用序号。
 - 官方「模型」设置页（`ui-settings-models`）原样并存：API Key 型 Provider 在那里手填；路由键与官方手填 Provider 同名时本插件的账号报冲突，不改名、不抢占。
@@ -19,6 +20,7 @@
 - 智谱账号的请求鉴权是项目 PAT（`zhipu/project-token.ts`）：同时供给官方适配器的 `resolveApiKey` 与 pi-ai 的 `apiKey` 选项（缺任一侧请求都会判「未配置」）；PAT 只缓存在内存，鉴权失败（`AUTH`）即作废。
 - 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型），有模型列表接口的 Provider 再经 `/models` 过滤——接口只做过滤、失败或过滤后为空即不过滤；pi-ai 认识的模型沿用 pi-ai 的协议定义与档位表，不认识的按同族内置模型为模板合成，档位只按 models.dev 的 effort 值、以 pi-ai 的档位表约定推导。
 - 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与 catalog 对齐。
+- 网页 provider 随账号记录生灭：`applyRecords()` 重建账号集并提交路由后对账，`setLanguage()` 换名时同样对账；provider 只在记录在册时注册，`available()` 恒真且不发网络、`ready` 缺省即就绪——PAT 签发失败在调用时以 `WebError` 明确报错，不预先探测。
 - 路由显示名以 Host 为唯一来源并随界面语言：名字表在 `accounts/names.ts`，client 启动 / 语言切换 / 连接重建时上报界面语言，Host 换名后 `replace` 重注册（重新登录换成别的账号时同样）；client 不自带 Provider 名词典，账号行与登录弹窗只显示 Host 下发的字符串。
 - Host↔client 传语义不传文案：Host 补的登录提示带 `hint`（`openLink` / `enterCode`）由 client 按词典渲染，Provider 自带的说明原样展示，Host 原因用 `{text}` 原样展示。
 
@@ -40,6 +42,7 @@
 - `src/mirror.ts`：models.dev 目录镜像——GET + If-None-Match、6 小时周期、退避重试、快照持久化到 `$DSH_HOME/cache/dsh-subscriptions/`；快照变化（装载持久化快照 / 远端更新）经 `onChange` 通知清单层重建，目录本体不下发给 client。
 - `src/catalog/`：models.dev wire 解析（parse）与类型（types）。
 - `src/usage/`：按账号路由键查询的 Provider 分型用量（zhipu / codex / copilot 适配 + 服务层缓存，语义见「用量适配与展示语义」）。
+- `src/web/`：按账号的网页搜索 / 阅读——`search.ts` / `reader.ts`（智谱 MCP 端点调用与严格结果解析，凭据按账号解析）、`providers.ts`（web 服务接口适配）、`registry.ts`（对账注册：增注册、退注销、换名注销重注册）、`shared.ts`（provider id / 标题基名 / 选中说明 / 未知形状描述）。
 - `src/client/index.ts`：client half 入口——词典注册、`AccountStore`、界面语言上报、三个 slot（`settings.section` 面板、`conversation.input.right` 用量胶囊、`shell.overlay` 常驻通知）——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
 - `src/client/language.ts`：`reportUiLanguage`——启动、语言快照变化与连接重建时向 Host 上报界面语言（串行上报，失败不记为已上报），Host 换名后刷新账号目录。
 - `src/client/store.ts`：`AccountStore`——账号目录以 Host 为准（订阅 `credentials/record-updated` / `llm/adapters-updated` / `llm/models-updated`），登录尝试由 700ms 事件轮询循环独占持有，页面刷新后采纳 Host 仍在进行的登录；一次性通知经 `NoticeRelay` 送壳层常驻显示点（机制见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
@@ -97,6 +100,13 @@
 - 降级：models.dev 未就绪（镜像尚无快照）时暂用 pi-ai 内置目录并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样暂用并带 `catalog_empty`。面板以警示胶囊呈现，正常状态没有来源标签。
 - 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`。
 
+## 网页搜索与获取
+
+- 每个国内智谱账号（`zcode` family `bigmodel`，即 `zai-coding-cn`）一对 provider：搜索 `zhipu-search:<路由键>`、阅读 `zhipu-fetch:<路由键>`——id 内嵌路由键，多账号各一条且点名稳定；标题 = 基名（zh「智谱联网搜索 / 智谱网页阅读」、en「Zhipu Web Search / Zhipu Web Reader」，按注册时的界面语言取一）+ 括号后缀，与路由名同一套规则（登录用户名优先，无则路由键后缀）。
+- 对账时机：`sync()` → `applyRecords()` 之后与 `setLanguage()` 时——新增账号注册、退出账号注销、标题变化的注销重注册；对账目标按路由键排序，注册顺序稳定。注册失败记宿主日志、本对不入册，下次对账重试；fetch 侧注册失败回滚已注册的搜索侧。
+- 凭据：搜索 / 阅读调用经 `webToken(路由键)` → `zhipuCredential` → `projectToken` 取 PAT——与模型路由、用量查询共用同一份缓存与签发链；模型请求 `AUTH` 失败作废 PAT 缓存的逻辑同样惠及搜索 / 阅读。
+- 范围：`zai` 国际账号不注册（`open.bigmodel.cn` 的 MCP 端点只验证过国内侧）；原 `dsh-zhipu-tools` 的环境变量 Key 通道（`ZAI_CODING_CN_API_KEY`）已随插件删除移除。
+
 ## 智谱 PAT 链
 
 - 智谱两个 Provider 的模型请求不用 ZCode 登录令牌，而用项目级短期 PAT：`zai-coding-cn` 走 `bigmodel` 业务域（`https://bigmodel.cn`），`zai` 走 `zai` 业务域（`https://api.z.ai`）。
@@ -125,3 +135,4 @@
 - 拍板决策：添加账号不让用户起名，凭据记录保持一条记录一个账号、键自动编号——同 Provider 的多账号靠登录身份区分，路由名直接带用户名。「登录后按用户名改键」被否：键在登录前必须定下，中文名转不出合法键，重新登录成别的账号时键会变（固定到旧键的会话失效）。「payload 改成账号数组」被否：pi-ai 按 Provider 写凭据、官方授权面按记录键确认提交、变更事件只带记录键，共用记录会让它们互相干扰。OAuth 账号暂用序号兜底，为它们补用户名要逐个 Provider 查用户信息接口，暂不做。
 - 拍板决策：智谱用量只对传输类失败回退最近成功数据，判据是 fetch 抛 TypeError / DOMException（DNS、断连、超时）——拿到应答后的业务失败（`success:false`）与解析失败（坏 JSON、体积超限）如实上报，避免上游格式变更或凭据问题被旧数据永久掩盖。不加请求内重试：client 15 秒轮询本身就是重试环，失败后按 30 秒节流重试，网络恢复最多迟一个节流周期被发现。
 - 拍板决策：Codex 用量直连 `/backend-api/wham/usage` 是权宜方案——当前 DSH 没有由 `llm-pi-ai` 提供的只读用量接口；后续若宿主提供，应优先移除这段直连。
+- 拍板决策：网页搜索 / 阅读 provider 按账号一对、id 内嵌路由键、标题带账号标识（原 dsh-zhipu-tools 是插件级单 provider + 环境变量 Key）——多账号各自点名、计费归属清晰；「单 provider、调用时挑账号」被否：账号选择对用户不可见，下拉也无法区分账号。provider 随记录生灭、`available()` 恒真：账号退出即注销，比凭据缺席标记更直白。`zai` 国际账号暂缓——MCP 端点未验证，不猜端点。

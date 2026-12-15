@@ -25,6 +25,7 @@
 - 官方 `discoverModels` 对带 `provider` 且安装目录有模型的 route 直接以注册表回答、不访问 endpoint——所以账号路由的清单只能由本插件自己拉取并经 `piProvider.getModels()` 注入。
 - 宿主给第三方路由的名字是注册那一刻定下的单个字符串（`LlmProviderInfo.name`，官方 `prepareRoutes` 只在注册 / `replace` 时读 `providerInfo()`），模型选择器原样显示；宿主只对自己的 `deepseek-account` 按词典本地化，没有可覆盖分组标签的插槽，宿主侧也没有语言服务（`ctx.locale` 只存在于 client 包）——第三方路由名要随界面语言，只能 client 上报语言、Host 换名后 `replace`。
 - pi-ai 给 Provider 起的是 API 目录名（`zai-coding-cn` 叫 Z.AI Coding CN、`openai-codex` 叫 OpenAI Codex (legacy)），不适合订阅场景；智谱国内（models.dev `zhipuai-coding-plan`，open.bigmodel.cn）与国际（`zai-coding-plan`，api.z.ai）是智谱 / Z.ai 两个品牌，不能混用。
+- 官方 web seam 的 provider `id` 是能力内唯一的自由字符串（注册 / 注销各自发 `web/providers-changed`，设置页下拉动态刷新）；`title` 是单字符串快照、插件 provider 无多语言路径，界面语言变化要注销重注册；`available()` 必须廉价且不发网络；`ready` 缺省即就绪，按账号签发 PAT 的失败留给调用时报错。
 
 ## 易错点
 
@@ -36,6 +37,7 @@
 - 路由冲突要按账号记账并在成功注册时清掉；只记不清会让释放路由键后的账号一直显示冲突。
 - 没有留下记录的登录尝试（取消 / 失败）要释放它预订的路由键与登录流程，否则 `ctx.authorization` 里会积累不存在账号的 flow。
 - 路由名会随记录变化（重新登录换成别的账号）：`commitRoutes` 对已注册的路由默认不重建，名字变了必须显式 `replace`；仅令牌轮换不能触发重新注册。
+- web provider 的对账在 `applyRecords()` 与 `setLanguage()` 两处触发，不在 `retryConflicts()`（账号集合没变）；对账目标按路由键排序，注册顺序才稳定。注册失败只记日志、本对不入册，下次对账重试；fetch 侧注册失败要回滚已注册的搜索侧，不能留半对。
 - 面板的操作反馈（退出失败等）与「目录不可达」共用一个错误区：目录加载成功只能清掉后者，否则操作失败的原因会被随后的目录刷新立刻抹掉。
 - Host 补的登录提示只有宿主语言：必须带 `hint` 让 client 按词典渲染；Provider 自带的说明（英文）原样展示。
 - 界面语言切换后只改 profiles 不够：注册表里的名字是注册时的快照，必须 `replace` 已注册的路由。client 上报失败不能记为已上报，连接重建（Host 可能已重启）要重新上报；宿主刚启动、浏览器连上来之前选择器先显示英文名，多个浏览器语言不同时后到者胜。

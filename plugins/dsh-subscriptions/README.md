@@ -1,6 +1,6 @@
 # @weilence/dsh-subscriptions
 
-DSH web 插件：设置页新增「订阅账号」菜单，像官方 DeepSeek 账号一样**登录即用**——在网页登录订阅型 Provider 后，账号及其可用模型自动出现在会话的模型选择器，不需要手填 Provider / 模型 / 密钥。支持 pi-ai 自带 OAuth 的 Provider（GitHub Copilot、ChatGPT/Codex、Claude Pro/Max、OpenRouter、Kimi Code、xAI 等）与智谱 GLM Coding Plan（经 ZCode 的浏览器授权），同一 Provider 可以登录多个账号。
+DSH web 插件：设置页新增「订阅账号」菜单，像官方 DeepSeek 账号一样**登录即用**——在网页登录订阅型 Provider 后，账号及其可用模型自动出现在会话的模型选择器，不需要手填 Provider / 模型 / 密钥。支持 pi-ai 自带 OAuth 的 Provider（GitHub Copilot、ChatGPT/Codex、Claude Pro/Max、OpenRouter、Kimi Code、xAI 等）与智谱 GLM Coding Plan（经 ZCode 的浏览器授权），同一 Provider 可以登录多个账号。国内智谱账号同时为官方「网页搜索与获取」页各提供一对联网搜索 / 网页阅读 provider（原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件）。
 
 API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，两页并存。
 
@@ -12,6 +12,7 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，�
 - **账号行**：展示路由名与模型数；点击行头展开该账号的模型表（名称 / ID、上下文、最大输出、输入模态、可选推理档位）。models.dev 目录不可用时以警示说明暂用内置目录。操作：**重新登录**（换账号或令牌失效）、**刷新模型**、**退出登录**（需确认；固定到该账号的会话在重新登录前无法继续对话）。
 - **路由与模型**：登录成功后账号成为一条模型路由，模型清单自动注入模型选择器。智谱账号的路由名带登录用户名（「智谱 GLM Coding Plan (用户名)」），没有用户名的账号（Copilot 等 OAuth 账号）用序号区分（「GitHub Copilot (2)」）。退出登录即移除路由，不写任何配置文件。
 - **多账号**：同一 Provider 可以登录多个账号，靠登录身份区分，各自独立登录、独立退出；会话的模型选择器按账号分别列出。添加第二个智谱账号前，先在浏览器里切换智谱的登录态（或用无痕窗口），否则授权的仍是当前账号。
+- **网页搜索与获取（仅国内智谱账号）**：每个 `zai-coding-cn` 账号自动提供一对 provider（id `zhipu-search:<路由键>` / `zhipu-fetch:<路由键>`），在官方「网页搜索与获取」设置页点名即用，下拉标题带账号标识（登录用户名优先，与模型路由名同一套规则），消耗该账号 Coding Plan 的搜索 / 阅读额度。登录即出现在下拉、退出登录即消失；国际 `zai` 账号的 MCP 端点未验证，暂不提供。
 
 **会话输入框用量胶囊**
 
@@ -37,9 +38,14 @@ Provider 的名字随界面语言：账号列表、登录弹窗与模型选择�
 
 智谱没有面向第三方的 OAuth：登录走 ZCode 的浏览器授权（与 ZCode CLI 同一协议），授权后本插件在智谱账号下创建或复用名为 `zcode-api-key` 的 API Key，并用它签发短期项目访问令牌（PAT）供模型请求与用量查询使用。令牌只缓存在宿主内存，过期或被拒绝时自动重新签发；浏览器不接触任何令牌。
 
+### 网页搜索与获取
+
+- **provider 随账号生灭**：账号登录（记录落盘）即在官方设置页出现对应的一对 provider，退出登录即从下拉消失；已点名的 provider 消失后 `web_search` / `web_fetch` 明确报错（`WEB_PROVIDER_CONFIGURED_MISSING`），在官方页改选或重新登录即恢复。
+- **凭据为账号 PAT**：搜索 / 阅读请求与模型路由、用量查询共用同一份项目 PAT（按登录用户名区分多账号），不再支持独立的 API Key 环境变量通道——原 `dsh-zhipu-tools` 的 `ZAI_CODING_CN_API_KEY` 用法随插件删除而移除，从旧插件迁移的用户需登录订阅账号并在官方页重新点名。
+
 ## 用量查询与凭据
 
-- **智谱**：用 PAT 请求配额接口。用量查询独立于 `dsh-zhipu-tools` 的 MCP 挂载。
+- **智谱**：用 PAT 请求配额接口；与网页搜索 / 阅读共用同一份 PAT。
 - **Codex**：用账号的 ChatGPT 订阅登录令牌直接查询用量窗口，**不需要安装或登录 Codex CLI**。该查询地址来自 [Codex 开源实现](../../docs/research/codex-direct-usage.md)，并非 OpenAI 对第三方承诺兼容的公开 REST 接口；后端地址或响应格式变化时，面板将明确报告错误。
 - **Copilot**：用账号的 GitHub OAuth 凭据请求 `GET https://api.github.com/copilot_internal/user`，读取 `quota_snapshots.premium_interactions` 的剩余比例、额度和重置时间。**无需配置 `COPILOT_BILLING_TOKEN`，也无需安装 Copilot CLI 或 SDK。**该接口未公开，字段、授权策略可能变化；失败时展示原因，不退回历史账单或猜测额度。当前仅支持 `github.com` 登录，不支持 GitHub Enterprise 域名。此额度不是会话／每周限额，也不得视为可计费余额。
 
@@ -56,6 +62,7 @@ dsh plugin --profile <name> add @weilence/dsh-subscriptions
 宿主还需要挂载以下标准组件：
 
 - `@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-llm-pi-ai`（模型路由与 pi-ai Provider 目录）
+- `@deepseek-ai/dsh-web`（`web_search` / `web_fetch` 的 provider 注册面）
 - `@deepseek-ai/dsh-authorization`、`@deepseek-ai/dsh-credentials`（登录流程与凭据存储；任一缺席时面板显示「账号运行时不可用」并给出原因）
 - `@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-model-selection`、`@deepseek-ai/dsh-api-remotes`、`@deepseek-ai/dsh-client-ui-slots`
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createZhipuSearch, parseSearchResult } from '../src/search'
+import { createZhipuSearch, parseSearchResult } from '../src/web/search'
 
 const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
@@ -126,12 +126,12 @@ describe('智谱搜索结果解析', () => {
 
 describe('智谱搜索核心', () => {
   it('每次读取凭据、发现工具并传递取消信号，连接关闭后不保留状态', async () => {
-    const resolveKey = vi.fn().mockResolvedValue('test-key')
-    const search = createZhipuSearch(resolveKey)
+    const resolveToken = vi.fn().mockResolvedValue('test-key')
+    const search = createZhipuSearch(resolveToken)
     const signal = new AbortController().signal
     const output = await search('测试', signal)
     expect(output.sources).toEqual([])
-    expect(resolveKey).toHaveBeenCalledOnce()
+    expect(resolveToken).toHaveBeenCalledOnce()
     expect(mocks.transport).toHaveBeenCalledWith(
       new URL('https://open.bigmodel.cn/api/mcp/web_search_prime/mcp'),
       { requestInit: { headers: { Authorization: 'Bearer test-key' }, redirect: 'error' } },

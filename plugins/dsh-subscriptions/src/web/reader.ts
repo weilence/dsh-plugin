@@ -82,12 +82,12 @@ export function parseReaderContent(result: {
 /** 一次智谱网页阅读：入参是目标 URL，返回 Markdown 正文。 */
 export type ZhipuReader = (url: string, signal?: AbortSignal) => Promise<string>
 
-export function createZhipuReader(resolveKey: () => Promise<string>, endpoint = READER_URL): ZhipuReader {
+export function createZhipuReader(resolveToken: () => Promise<string>, endpoint = READER_URL): ZhipuReader {
   return async (url, signal): Promise<string> => {
     if (signal?.aborted) throw new WebError('智谱网页阅读已取消', 'WEB_ABORTED')
-    const key = await resolveKey()
+    const key = await resolveToken()
     if (signal?.aborted) throw new WebError('智谱网页阅读已取消', 'WEB_ABORTED')
-    const client = new Client({ name: 'dsh-zhipu-tools', version: '0.1.0' })
+    const client = new Client({ name: 'dsh-subscriptions', version: '0.1.0' })
     const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
       requestInit: { headers: { Authorization: `Bearer ${key}` }, redirect: 'error' },
     })

@@ -14,11 +14,13 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { PiAiAdapterOptions, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
+import { WebError } from '@deepseek-ai/dsh-web'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import type { ModelsDevCatalog } from '../catalog/types'
 import type { ProjectAccessToken, ZhipuFamily } from '../zhipu/project-token'
 import { issueProjectToken, PAT_REFRESH_LEAD_MS } from '../zhipu/project-token'
+import { ZhipuWebRegistry } from '../web/registry'
 import type { ZcodeGrant, ZcodeLoginProvider } from '../zhipu/zcode-login'
 import { zcodeLogin } from '../zhipu/zcode-login'
 import { accountCredentialStore, closedAuthContext, envelopeOf, recordKeyFor } from './credential-store'
@@ -126,6 +128,8 @@ export interface RuntimeOptions {
   modelsDevError?: () => string | undefined
   /** 起始界面语言：浏览器连上来上报之前的名字用它取，缺省 en。 */
   language?: UiLanguage
+  /** 宿主 web 服务：提供时为每个国内智谱账号注册网页搜索 / 阅读 provider。 */
+  web?: Context['web']
   fetch?: typeof fetch
 }
 
@@ -224,6 +228,7 @@ export class AccountRuntime {
   private language: UiLanguage
   private readonly store: CredentialStore
   private readonly adapter: AccountAdapter
+  private readonly webRegistry: ZhipuWebRegistry | undefined
   private providers: readonly AccountProvider[]
   private accounts = new Map<string, AccountEntry>()
   /** 已注册到 ctx.llm 的路由键；冲突未注册的账号留在 accounts 里但不进 profiles。 */
@@ -249,6 +254,15 @@ export class AccountRuntime {
     this.modelsDevError = options.modelsDevError ?? (() => undefined)
     this.fetcher = options.fetch ?? fetch
     this.language = options.language ?? 'en'
+    this.webRegistry =
+      options.web === undefined
+        ? undefined
+        : new ZhipuWebRegistry(
+            options.web,
+            () => this.language,
+            (key) => this.webToken(key),
+            (message) => this.ctx.logger.warn(message),
+          )
     this.store = accountCredentialStore(options.ctx, (key) => {
       const provider = this.targets.get(key) ?? this.accounts.get(key)?.provider
       return provider === undefined ? undefined : { kind: provider.kind, id: provider.id }
@@ -326,6 +340,8 @@ export class AccountRuntime {
   setLanguage(language: UiLanguage): void {
     if (language === this.language) return
     this.language = language
+    // web provider 的标题也随界面语言：换名走注销重注册。
+    this.reconcileWeb()
     if (this.held.size === 0) return
     this.commitProfiles([...this.held])
     this.registration?.replace([...this.held])
@@ -377,6 +393,29 @@ export class AccountRuntime {
     for (const key of this.pats.keys()) if (!next.has(key)) this.pats.delete(key)
     for (const key of this.conflicts.keys()) if (!next.has(key)) this.conflicts.delete(key)
     this.commitRoutes()
+    this.reconcileWeb()
+  }
+
+  /** 国内智谱账号 → web provider 对账目标；标题后缀与路由名同一套（登录用户名优先）。 */
+  private reconcileWeb() {
+    if (this.webRegistry === undefined) return
+    const targets = [...this.accounts.values()]
+      .filter((entry) => entry.provider.zcode?.family === 'bigmodel')
+      .map((entry) => ({ key: entry.key, suffix: this.accountSuffix(entry.key, entry.provider) }))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    this.webRegistry.reconcile(targets)
+  }
+
+  /** 网页搜索 / 阅读的账号凭据：复用模型路由的 PAT 缓存与签发链，失败按 WebError 语义上抛。 */
+  private async webToken(key: string): Promise<string> {
+    try {
+      const { pat } = await this.zhipuCredential(key)
+      return pat
+    } catch (error) {
+      throw new WebError(`智谱账号「${key}」的凭据不可用：${errMsg(error)}`, 'WEB_PROVIDER_ERROR', {
+        cause: error,
+      })
+    }
   }
 
   private commitRoutes() {
@@ -556,7 +595,9 @@ export class AccountRuntime {
         fetch: this.fetcher,
       })
     } catch (error) {
-      this.ctx.logger.warn(`dsh-subscriptions: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`)
+      this.ctx.logger.warn(
+        `dsh-subscriptions: model list filter for "${entry.key}" is skipped: ${errMsg(error)}`,
+      )
       return undefined
     }
   }
@@ -567,7 +608,10 @@ export class AccountRuntime {
     this.authCollection ??= this.oauthCollection()
     const result = await this.authCollection.getAuth(entry.key)
     if (result === undefined) {
-      throw new LlmError(`dsh-subscriptions: account "${entry.key}" has no usable credential`, 'MISSING_CREDENTIAL')
+      throw new LlmError(
+        `dsh-subscriptions: account "${entry.key}" has no usable credential`,
+        'MISSING_CREDENTIAL',
+      )
     }
     return result.auth
   }
@@ -791,6 +835,7 @@ export class AccountRuntime {
     this.cancel()
     for (const dispose of this.flows.values()) dispose()
     this.flows.clear()
+    this.webRegistry?.dispose()
     this.registration?.()
   }
 }
