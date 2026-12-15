@@ -12,7 +12,7 @@
 - 一包一条行的成因：子路径行（`pkg/sub`）永远不承载 client bundle，再出现第二条同名行会让宿主 client-modules 组合直接失败。
 - 浏览器插件名录由 dsh-client-modules 扫描**已激活**插件行的 `dsh.client` 声明生成——client bundle 进 boot 以行激活为前提，host half 接近 no-op 的 dsh-notify 即靠此形态存活。
 - 生效边界：host half 变更需重启宿主（Node ESM 缓存按 URL 命中）；client half 刷新页面即生效。
-- host half 的同源路由校验与 JSON 读写统一走 `@dsh-plugins/shared/http`（`registerBridgeRoute` 收口宿主认证、Host 头、方法、可信来源与子协议头；使用方插件须在 inject 同时声明 `connection` 与子服务 `connection.authentication`）；有面板 API 的插件 client 侧封装统一走 `@dsh-plugins/shared/api`，以自定义请求头区分子协议（`x-dsh-mcp` / `x-dsh-skills` / `x-dsh-sessions` / `x-dsh-remote` 等）；host↔client 的 wire 类型与常量按惯例集中放 `src/shared.ts`。
+- host half 的同源路由校验与 JSON 读写统一走 `@dsh-plugins/shared/http`（`registerBridgeRoute` 收口 Host 头、方法、可信来源与子协议头；认证由宿主路由默认 `required` 准入在分发前完成，插件不自调 `connection.admit`、inject 也无需声明 `connection`）；有面板 API 的插件 client 侧封装统一走 `@dsh-plugins/shared/api`，以自定义请求头区分子协议（`x-dsh-mcp` / `x-dsh-skills` / `x-dsh-sessions` / `x-dsh-remote` 等）；host↔client 的 wire 类型与常量按惯例集中放 `src/shared.ts`。
 - host half 是宿主侧受信代码：用户从设置页发起的文件与子进程操作直接用 node 能力（`node:fs` / `node:child_process`），不受模型沙箱策略约束。
 - 构建只声明差异点：`tsdown.config.ts` 走 `@dsh-plugins/tsdown-config` 的 `defineDshPluginConfig`。产物 `lib/index.js`（node，ESM）+ `lib/client.js`（浏览器 ModuleLoader factory），`lib/` 不入库。
 

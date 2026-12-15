@@ -17,7 +17,7 @@
 
 ## 结构导览
 
-- `src/index.ts`：apply 装配。`inject: ['tools', 'agents', 'webServer', 'configEditor', 'connection', 'connection.authentication']`（六项都是核心依赖，缺席即整行不激活）。先 `sites.refresh()` 建快照，再注册工具与五条面板路由（sites / cwd 桥 / save / delete / test）；`ApplyOptions`（runGlab / glab）是测试注入 seam。`testSite` 是连接测试的实现（`glab api user --hostname <host>`，探测失败是 200 + ok/reason 的结论而不是异常）。
+- `src/index.ts`：apply 装配。`inject: ['tools', 'agents', 'webServer', 'configEditor']`（四项都是核心依赖，缺席即整行不激活）。先 `sites.refresh()` 建快照，再注册工具与五条面板路由（sites / cwd 桥 / save / delete / test）；`ApplyOptions`（runGlab / glab）是测试注入 seam。`testSite` 是连接测试的实现（`glab api user --hostname <host>`，探测失败是 200 + ok/reason 的结论而不是异常）。
 - `src/shared.ts`：双端 wire 类型与常量（路由路径、`SiteDraft`——name / url / workspaces / default，无凭据字段；`GlabStatusView` 二进制探测视图；`hostOf` URL → GITLAB_HOST 主机名）。
 - `src/sites.ts`：站点注册表。站点元数据存本插件行 config（`configEditor.configuration()` 现读——profile 覆盖非空以覆盖为准，写入走 `ctx.configEditor.edit`）；`glabPath` 可选配置指定二进制路径。`normalizeSites` 把非法行降级为 problems 不炸整表；`chooseSite` 选站顺序见下节。
 - `src/glab.ts`：spawn 层——`runGlab`（argv 直传不经 shell、`BoundedCapture` 头尾各 16K 有界捕获、StringDecoder 防多字节截断、超时 SIGKILL 并销毁 stdio 流后返回部分产物置 timedOut、调用方取消原样抛 AbortError）、`displayCommand`（产物展示用的 argv 引号化）、`glabCandidates`（候选解析顺序见 docs/traps.md）、`resolveGlabStatus`（首个可执行候选 + 版本探测）。
@@ -35,7 +35,7 @@
 ## 生效链路
 
 - 站点写路由 → `configEditor.edit` → Loader 走普通更新路径 → 本插件 fiber 重挂 → 工具 / 路由 / 快照整体重建；没有 HMR 依赖，也没有重启需求。
-- 工具 `when` 同步读快照：glab 二进制不可用或没有站点时，工具整体不进模型面；glab 二进制状态在 refresh 时重建（apply 时 + 每次写路由后 + 连接测试前现重探测），面板「刷新」即重探测。
+- 工具逐 Agent 门控（0.3.0 `AgentToolRegistry`，`register(tool, { when })` 已移除）：glab 二进制不可用或没有站点时，工具不进该 Agent 的模型面；glab 状态在 refresh 时重建，快照变化经 `syncAll` 重算——apply、每条写路由、连接测试与 sites GET 刷新后触发，面板「刷新」即重探测，Agent 创建与预设切换由 provider 自行重算。
 - 工具与测试探测每次执行现读站点配置，不做进程内缓存。
 
 ## 面板行为语义

@@ -87,7 +87,7 @@ files/<prefix>/<digest>/<name>
 
 传输流程是：从 engine 的已连接事实取得隧道根 URL → 用 `GET /?token=...` 换取 authority 绑定 Cookie → 向目标会话接口发受限 POST。官方 browser-auth 只在有效根 GET token 时签发 Cookie，并以 `303` 跳转到 `./`；token 本身不是可直接携带到任意 API 的授权头。[官方 token 交换][host-browser-auth] · [当前交换流程][remote-transport]
 
-dsh-remote 的状态和操作路由统一通过宿主认证，未登录请求不能读取含远端启动 token 的状态。当前传输只允许 `/dsh-sessions/preview`、`/dsh-sessions/import` 两个远端 POST，不接受任意目标 URL、路径或方法，不开放通用 HTTP proxy。请求带 Cookie、对应 Origin 和 `x-dsh-sessions: 1`；接收端仍先调用宿主 `connection.requestRejection`，再验证方法、请求来源和协议 header。loopback 或协议 header **都不能替代宿主认证**。[受限传输][remote-transport] · [接收端校验][plugin-host] · [宿主认证栅栏][host-request-rejection]
+dsh-remote 的状态和操作路由统一通过宿主认证，未登录请求不能读取含远端启动 token 的状态。当前传输只允许 `/dsh-sessions/preview`、`/dsh-sessions/import` 两个远端 POST，不接受任意目标 URL、路径或方法，不开放通用 HTTP proxy。请求带 Cookie、对应 Origin 和 `x-dsh-sessions: 1`；接收端路由未声明 `auth` 即默认 `required`，宿主在分发前完成准入（0.3.0 起 `requestRejection` 并入该准入），插件侧再验证方法、请求来源和协议 header。loopback 或协议 header **都不能替代宿主认证**。[受限传输][remote-transport] · [接收端校验][plugin-host] · [宿主认证栅栏][host-request-rejection]
 
 Cookie 只驻留在单次传输内，不持久化，不跟随认证或 POST 的跳转；传输还有限时、请求／响应大小限制和连接身份变化检查。导入 POST 后超时、断连或结果不明时，操作可能已经提交，必须重新预览确认，不能直接重试。[传输失败处理][remote-transport]
 
