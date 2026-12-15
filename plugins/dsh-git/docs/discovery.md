@@ -30,14 +30,14 @@
 ## 路由与 wire 契约
 
 - 四条路由：`POST /plugins/dsh-git/repos`（扫描）、`POST /plugins/dsh-git/log`（提交图）、`POST /plugins/dsh-git/files`（单提交文件变更）、`POST /plugins/dsh-git/locate`（定位）。
-- 路由统一经共享包 `registerBridgeRoute` 注册：认证由宿主路由默认 `required` 准入在分发前完成（0.3.0 起 `requestRejection` 并入该准入），插件侧随后校验回环 Host 头 → 方法 → 可信来源（`sec-fetch-site`）与子协议头（POST 校验 `x-dsh-git: 1`）。
+- 路由统一经共享包 `registerBridgeRoute` 注册：认证由宿主路由默认 `required` 准入在分发前完成（`requestRejection` 已并入该准入），插件侧随后校验回环 Host 头 → 方法 → 可信来源（`sec-fetch-site`）与子协议头（POST 校验 `x-dsh-git: 1`）。
 - 目录参数先 `stat` 预检；log 的 limit 非法直接 400；files 的 hash 校验 4–40 位十六进制。
 - host 与 client 的路由常量和 wire 类型集中在 `src/shared.ts`；client 侧封装在 `src/client/api.ts`（请求头区分子协议的机制见根 docs/architecture.md）。
 - locate 入参 `{cwd, dir}` → `{repoRoot}`；dir 越出 cwd 或链上无仓库返回 `repoRoot: null`（200，动作不显示）。
 
 ## 目录右键菜单与定位
 
-- 宿主 0.2.2 `contextMenus` 缝（`ctx.contextMenus.register`，target `directory`）；全仓插件的 `engines.dsh` 随平台版本协同升级（规则见根 docs/release.md），该要求随之覆盖。
+- `contextMenus` 缝（`ctx.contextMenus.register`，target `directory`）；全仓插件的 `engines.dsh` 随平台版本协同升级（规则见根 docs/release.md），该要求随之覆盖。
 - resolve：经 `ctx.sessions.list` 快照取该会话 cwd → 调 locate → 命中即提供「查看此目录的 Git 提交历史」。
 - `run` 先写 `client/contextOpen.ts` 的模块 store（版本递增的一次性待应用选择）再 `ctx.sidebarRight.openTab(GIT_KIND)`；ReposBody 在扫描结束（或失败）后应用一次并按版本消费（仓库缺席 / 会话不符也消费，避免迟到旧值覆盖手选）；标签体可能因 openTab 才挂载，store 是菜单动作与挂载体之间唯一的传递通道。
 - 菜单 label 是事件时间取词。
@@ -63,4 +63,4 @@
 
 - 扫描语义：发现仓库后**继续下探**工作树（能发现嵌套仓库与子模块），但不进入 `.git` 内部、剪枝目录与裸仓库内部；深度之外未访问不算截断——用户已确认。
 - 头部摘要：仓库根路径与当前分支不显示（下拉已含仓库名与相对路径，分支在提交图 HEAD 芯片可见）——用户已确认。
-- `engines.dsh` 随平台版本协同升级（规则见根 docs/release.md）：`contextMenus` 缝自宿主 0.2.2 起提供的要求随之覆盖。
+- `engines.dsh` 随平台版本协同升级（规则见根 docs/release.md）：`contextMenus` 缝的要求随之覆盖。

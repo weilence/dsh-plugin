@@ -35,7 +35,7 @@
 ## 生效链路
 
 - 站点写路由 → `configEditor.edit` → Loader 走普通更新路径 → 本插件 fiber 重挂 → 工具 / 路由 / 快照整体重建；没有 HMR 依赖，也没有重启需求。
-- 工具逐 Agent 门控（0.3.0 `AgentToolRegistry`，`register(tool, { when })` 已移除）：glab 二进制不可用或没有站点时，工具不进该 Agent 的模型面；glab 状态在 refresh 时重建，快照变化经 `syncAll` 重算——apply、每条写路由、连接测试与 sites GET 刷新后触发，面板「刷新」即重探测，Agent 创建与预设切换由 provider 自行重算。
+- 工具逐 Agent 门控（`register(tool, { when })` 已移除，改经 `AgentToolRegistry`）：glab 二进制不可用或没有站点时，工具不进该 Agent 的模型面；glab 状态在 refresh 时重建，快照变化经 `syncAll` 重算——apply、每条写路由、连接测试与 sites GET 刷新后触发，面板「刷新」即重探测，Agent 创建与预设切换由 provider 自行重算。
 - 工具与测试探测每次执行现读站点配置，不做进程内缓存。
 
 ## 面板行为语义

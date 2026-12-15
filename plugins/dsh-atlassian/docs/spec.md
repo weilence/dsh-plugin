@@ -69,5 +69,5 @@
 ## 生效链路
 
 - 站点写路由 → `configEditor.edit` → Loader 走普通更新路径 → 本插件 fiber 重挂 → 工具 / 命令 / 路由 / 快照整体重建；没有 HMR 依赖，也没有重启需求。
-- 工具逐 Agent 门控（0.3.0 `AgentToolRegistry`，`register(tool, { when })` 已移除）：没有任何站点配置好凭据时五个工具不进该 Agent 的模型面；`usableCount` 快照变化经 `syncAll` 重算——apply 与每条写路由（save / delete / clear-token）后触发，Agent 创建与预设切换由 provider 自行重算。
+- 工具逐 Agent 门控（`register(tool, { when })` 已移除，改经 `AgentToolRegistry`）：没有任何站点配置好凭据时五个工具不进该 Agent 的模型面；`usableCount` 快照变化经 `syncAll` 重算——apply 与每条写路由（save / delete / clear-token）后触发，Agent 创建与预设切换由 provider 自行重算。
 - 工具与命令每次执行现读站点配置、现解析凭据——轮换 token 即时生效，不做进程内缓存。

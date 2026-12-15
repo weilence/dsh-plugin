@@ -6,7 +6,7 @@
 
 - 迁移 / 预设迁移直接操作官方 JSONL 工件（保持原文件名与物理编码：纯文本或 zstd），是官方契约外的受控磁盘手术；各操作的拍板理由见对应「取舍」条。
 - 存储根默认按官方 home 约定解析为 `$DSH_HOME/sessions`，自定义位置经 `sessionsRoot` 配置显式指定；宿主未来更换存储布局时功能显式失败而不是误改。
-- 需要 DSH `0.3.0-rc.2` 的会话、工作区、持久化及 Web 连接服务；zstd 工件的磁盘手术需 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
+- 需要宿主的会话、工作区、持久化及 Web 连接服务（最低版本由各插件 package.json 的 `engines.dsh` 声明）；zstd 工件的磁盘手术需 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
 - `src/index.ts`：host half 入口——路由注册与请求守卫（连接认证 / 来源信任校验 / JSON body 限额），`exclusive` 定义全局存储互斥。
 - 全部路由经宿主连接认证（拒绝跨站与非信任来源）；迁移 / 预设共用同一全局存储互斥。
 - `src/shared.ts`：host 与 client 共用的路由常量与 wire 类型。
@@ -35,4 +35,4 @@
 - 只改写最后一条 `agent-preset/selected` 事件（无选择记录时改写日志头 `agentPreset`），消息历史不动；经 `ctx.get('agentPresets')` 校验目标预设存在；宿主未挂载预设服务时功能整体禁用（503）。
 - 改写走备份-发布-回滚三段式原子替换；回滚失败保留备份文件并在日志与错误信息中给出路径。
 - 取舍：只改最后一条事件、消息历史不动——功能定位于恢复预设被改名或删除后无法恢复的会话，同值幂等。
-- 后果提示（0.3.0 起）：迁移后该会话带上预设记录，headless 一次性运行（`dsh --profile headless --session-id`）拒绝接管（`runs under agent preset …`）；原本无预设记录、可被 headless 接管的会话一经迁移即失去该路径。弹窗文案已同步提示。
+- 后果提示：迁移后该会话带上预设记录，headless 一次性运行（`dsh --profile headless --session-id`）拒绝接管（`runs under agent preset …`）；原本无预设记录、可被 headless 接管的会话一经迁移即失去该路径。弹窗文案已同步提示。

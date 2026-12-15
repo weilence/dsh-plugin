@@ -33,7 +33,7 @@
 
 把会话最后一条 `agent-preset/selected` 事件改写为指定预设（没有选择记录时改写日志头），消息历史保持不变；用于预设被改名或删除后无法恢复的会话。目标预设必须存在于宿主预设清单；同值幂等。会话必须未在宿主中加载；宿主未挂载预设服务时功能整体禁用。
 
-注意：0.3.0 起 headless 的一次性运行（`dsh --profile headless --session-id`）拒绝接管带预设记录的会话（报 `runs under agent preset …, which the one-shot runner does not compose`）。原本没有预设记录、可被 headless 接管的会话，一经迁移即失去该接管路径；确需 headless 续跑的会话不要迁移预设。
+注意：headless 的一次性运行（`dsh --profile headless --session-id`）拒绝接管带预设记录的会话（报 `runs under agent preset …, which the one-shot runner does not compose`）。原本没有预设记录、可被 headless 接管的会话，一经迁移即失去该接管路径；确需 headless 续跑的会话不要迁移预设。
 
 改写走备份-发布-回滚三段式原子替换；回滚失败时保留备份文件并在日志与错误信息中给出路径，请勿删除。
 
@@ -44,7 +44,7 @@
 
 ## 安装与启用
 
-需要 DSH `0.3.0-rc.2`：宿主组合需挂载 dsh-session-store（含会话数据持久化）、dsh-workspace、会话持久化后端与 Web 连接服务。zstd 工件的磁盘手术需要 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
+宿主组合需挂载 dsh-session-store（含会话数据持久化）、dsh-workspace、会话持久化后端与 Web 连接服务。zstd 工件的磁盘手术需要 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
 
 ```bash
 dsh plugin --profile <name> add @weilence/dsh-sessions

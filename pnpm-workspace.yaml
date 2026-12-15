@@ -18,7 +18,7 @@ minimumReleaseAge: 0
 # DSH 平台包必须同版本协同——升级平台时只改这一处，并与运行宿主版本对齐
 # （插件不声明 peerDependencies，link 开发安装的平台包解析正确性靠此对齐）。
 # 注意：插件的 DSH 版本兼容只由 package.json 的 engines.dsh 字面 semver range
-# 声明（如 ">=0.2.1-rc.2 <0.3.0"），不能用 "catalog:"——宿主 0.2.1 起
+# 声明（字面 semver range，随宿主升级同步改写），不能用 "catalog:"——宿主
 # app-boot 声明了 engines.dsh 即忽略 peers，无效范围会被判为不兼容。
 catalog:
   '@deepseek-ai/cordis': ~4.2.0

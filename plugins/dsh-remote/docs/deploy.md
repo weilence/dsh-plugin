@@ -53,7 +53,7 @@
 
 ## 陷阱（部署与版本）
 
-- 本机 dsh 版本探测必须经运行时 import `@deepseek-ai/dsh-app-boot`（peer 声明保持外置，动态 import + catch 软失败）：宿主把平台包经运行时解析供给插件，静态 node_modules 目录探测在宿主形态下落空。探测失败时**禁止回退安装 npm latest**——latest 标签可能落后于 next（实测 latest=0.1.7-rc.2、0.2 线在 next），装出旧 dsh 后 `dsh plugin add` 会被 engines 版本检查拒绝（allow-version 提示即此），宁可中止部署。
+- 本机 dsh 版本探测必须经运行时 import `@deepseek-ai/dsh-app-boot`（peer 声明保持外置，动态 import + catch 软失败）：宿主把平台包经运行时解析供给插件，静态 node_modules 目录探测在宿主形态下落空。探测失败时**禁止回退安装 npm latest**——latest 标签可能落后于 next 线（实测发生过），装出旧 dsh 后 `dsh plugin add` 会被 engines 版本检查拒绝（allow-version 提示即此），宁可中止部署。
 - `dsh plugin add` 退出码 0 不代表安装成功：装完本插件后必须读回远端 package.json 的 version 防假阳性——旧实现只查 `dsh -V`，实测掩盖过未安装的情况。
 - **插件打包只走 `pnpm pack`，禁止回退自拼 tar**：catalog:/workspace: 依赖 spec 由它落成具体 range——自拼 tar 会把字面 `catalog:` 带进 tgz，远端 pnpm 解析不了（`ERR_PNPM_SPEC_NOT_SUPPORTED_BY_ANY_RESOLVER`，实际发生过）。`--json` 输出会被 prepack 脚本的 stdout 污染，产物名不解析输出，改为读全新空目录里唯一落地的 tgz。宿主进程解析不到 pnpm 时显式报错（GUI 启动不继承 shell rc 的 PATH），不静默换实现——两套打包行为会让产物不确定。
 - Windows 下 pnpm 解析是显式的：`resolveWindowsPnpm` 按 PATH × 固定扩展名先找绝对路径（`shell: true` 下命令缺失不会 ENOENT，而是 cmd 报本地化错误、可读的显式报错永远走不到），`.exe` 不经 shell 直接 spawn（参数不加引号）、`.cmd` 才走 shell 加引号。cmd.exe 的本地化失败文本按控制台 OEM 代码页写管道（zh-CN 是 GBK，按 UTF-8 解即乱码），失败摘要必须经 `decodeLocalOutput` 解码——UTF-8 优先、解码含 U+FFFD 才按 chcp 代码页回退 ICU 解码器（代码页经 chcp 现查一次进程内缓存；936→gbk、950→big5、932→shift_jis、125x→windows-125x……，65001 与未知码页不回退），仅 win32 生效（实际发生过：宿主 PATH 无 pnpm 时面板显示「不是内部或外部命令」的乱码）。
