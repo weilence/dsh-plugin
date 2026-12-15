@@ -1,4 +1,4 @@
-/** host 路由：假 ctx / configEditor / webServer 上的五路由全链路往返与注入 seam 生效。 */
+/** host 路由：假 ctx / configEditor / webServer / connection 上的五路由全链路往返与注入 seam 生效。 */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { apply, type ApplyOptions } from '../../src/index'
 import {
+  API_HEADER,
   CWD_PATH,
   DELETE_PATH,
   ROW_ID,
@@ -38,7 +39,7 @@ interface CapturedResponse {
   body: Record<string, unknown>
 }
 
-const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin' }
+const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin', [API_HEADER]: '1' }
 
 const GLAB: ApplyOptions['glab'] = { path: '/opt/homebrew/bin/glab', version: 'glab 1.124.0' }
 
@@ -56,6 +57,7 @@ function makeHarness(initialSites: unknown, options: ApplyOptions = { glab: GLAB
 
   const ctx = {
     effect: (register: () => unknown, _label?: string) => register(),
+    connection: { admit: () => ({ peer: undefined }) },
     webServer: {
       host: '127.0.0.1',
       register: (route: {

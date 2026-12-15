@@ -1,11 +1,11 @@
 import { watch } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from '@dsh-plugins/shared'
+import { writeTextAtomic } from '@dsh-plugins/shared/fs'
 import {
   CHECK_PATH,
   CWD_PATH,
@@ -36,15 +36,17 @@ import {
   readFileOrNull,
   revisionOf,
   serializeMcpFile,
-  writeTextAtomic,
   type McpFileState,
 } from './mcpFile'
 import { removeAllEntries, syncEntries, type DesiredEntry } from './mcpApply'
-// 请求校验函数与 JSON 读写来自共享包（构建期内联）；HttpError 为路由与
-// readJsonBody 共用的业务错误类型，同一模块实例保证 instanceof 语义。
-import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+// 桥接路由注册来自共享包（构建期内联）；HttpError 为业务与路由折叠共用的
+// 错误类型，同一模块实例保证 instanceof 语义。
+import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 
-export const inject: string[] = ['webServer']
+export const inject: string[] = ['webServer', 'connection']
+
+/** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
+const HEADER = 'x-dsh-mcp'
 
 /**
  * MCP 管理的 host half：以两份 .mcp.json（全局 `~/.dsh/mcp.json` 与工作区
@@ -228,301 +230,216 @@ export function apply(ctx: Context): void {
     }
   }, 'dsh-mcp: watcher & dynamic entries')
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: LIST_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'GET') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const profile = profileOf()
-            const globalFile = globalPathOf()
-            if (profile === undefined || globalFile === undefined) {
-              writeJson(res, 503, {
-                error: '当前宿主未提供 profileContext（非 profile 启动），无法定位 ~/.dsh',
-              })
-              return
-            }
-            // 工作区档跟随请求里的 cwd（client 上报的主视图会话目录）；缺省
-            // 沿用已上报的档位（会话快照过渡期不清档）。
-            const url = new URL(req.url ?? '/', 'http://localhost')
-            const cwd = cwdOf(url.searchParams.get('cwd'))
-            if (cwd !== undefined) await setProjectCwd(cwd)
+  registerBridgeRoute(ctx, {
+    path: LIST_PATH,
+    method: 'GET',
+    header: HEADER,
+    handle: async ({ url }) => {
+      const profile = profileOf()
+      const globalFile = globalPathOf()
+      if (profile === undefined || globalFile === undefined) {
+        throw new HttpError(503, '当前宿主未提供 profileContext（非 profile 启动），无法定位 ~/.dsh')
+      }
+      // 工作区档跟随请求里的 cwd（client 上报的主视图会话目录）；缺省
+      // 沿用已上报的档位（会话快照过渡期不清档）。
+      const cwd = cwdOf(url.searchParams.get('cwd'))
+      if (cwd !== undefined) await setProjectCwd(cwd)
 
-            const globalRead = await readState(globalFile)
-            const workspaceFile = workspacePathOf()
-            const workspaceRead = workspaceFile === undefined ? undefined : await readState(workspaceFile)
-            const globalState = globalRead.state
-            const workspaceState = workspaceRead?.state
+      const globalRead = await readState(globalFile)
+      const workspaceFile = workspacePathOf()
+      const workspaceRead = workspaceFile === undefined ? undefined : await readState(workspaceFile)
+      const globalState = globalRead.state
+      const workspaceState = workspaceRead?.state
 
-            const live = await collectLiveMcp(
-              loaderOf(),
-              ctx.get('tools') as Parameters<typeof collectLiveMcp>[1],
-            )
-            const liveById = new Map(
-              live
-                .filter((entry) => !entry.inSubtree && entry.patchId.startsWith(ENTRY_PREFIX))
-                .map((entry) => [entry.patchId, entry]),
-            )
-            const liveOf = (scope: McpScope, name: string): McpRow['live'] => {
-              const entry = liveById.get(entryIdOf(scope, name))
-              return entry === undefined
-                ? null
-                : { status: entry.status, tools: entry.tools, error: entry.error }
-            }
+      const live = await collectLiveMcp(loaderOf(), ctx.get('tools') as Parameters<typeof collectLiveMcp>[1])
+      const liveById = new Map(
+        live
+          .filter((entry) => !entry.inSubtree && entry.patchId.startsWith(ENTRY_PREFIX))
+          .map((entry) => [entry.patchId, entry]),
+      )
+      const liveOf = (scope: McpScope, name: string): McpRow['live'] => {
+        const entry = liveById.get(entryIdOf(scope, name))
+        return entry === undefined ? null : { status: entry.status, tools: entry.tools, error: entry.error }
+      }
 
-            const servers: McpRow[] = []
-            for (const name of [...globalState.valid.keys()].sort()) {
-              const item = globalState.valid.get(name)!
-              const shadowed = workspaceState?.valid.has(name) === true
-              servers.push({
-                scope: 'global',
-                name,
-                config: item.config,
-                disabled: item.disabled,
-                live: shadowed ? null : liveOf('global', name),
-                shadowed: shadowed || undefined,
-              })
-            }
-            if (workspaceState !== undefined) {
-              for (const name of [...workspaceState.valid.keys()].sort()) {
-                const item = workspaceState.valid.get(name)!
-                servers.push({
-                  scope: 'workspace',
-                  name,
-                  config: item.config,
-                  disabled: item.disabled,
-                  live: liveOf('workspace', name),
-                })
-              }
-            }
-            // 不合法条目照样产出（修复或删除靠面板），未挂载。
-            for (const name of [...globalState.invalid.keys()].sort()) {
-              servers.push({
-                scope: 'global',
-                name,
-                config: {},
-                disabled: false,
-                live: null,
-                invalid: globalState.invalid.get(name),
-              })
-            }
-            for (const name of [...(workspaceState?.invalid.keys() ?? [])].sort()) {
-              servers.push({
-                scope: 'workspace',
-                name,
-                config: {},
-                disabled: false,
-                live: null,
-                invalid: workspaceState!.invalid.get(name),
-              })
-            }
+      const servers: McpRow[] = []
+      for (const name of [...globalState.valid.keys()].sort()) {
+        const item = globalState.valid.get(name)!
+        const shadowed = workspaceState?.valid.has(name) === true
+        servers.push({
+          scope: 'global',
+          name,
+          config: item.config,
+          disabled: item.disabled,
+          live: shadowed ? null : liveOf('global', name),
+          shadowed: shadowed || undefined,
+        })
+      }
+      if (workspaceState !== undefined) {
+        for (const name of [...workspaceState.valid.keys()].sort()) {
+          const item = workspaceState.valid.get(name)!
+          servers.push({
+            scope: 'workspace',
+            name,
+            config: item.config,
+            disabled: item.disabled,
+            live: liveOf('workspace', name),
+          })
+        }
+      }
+      // 不合法条目照样产出（修复或删除靠面板），未挂载。
+      for (const name of [...globalState.invalid.keys()].sort()) {
+        servers.push({
+          scope: 'global',
+          name,
+          config: {},
+          disabled: false,
+          live: null,
+          invalid: globalState.invalid.get(name),
+        })
+      }
+      for (const name of [...(workspaceState?.invalid.keys() ?? [])].sort()) {
+        servers.push({
+          scope: 'workspace',
+          name,
+          config: {},
+          disabled: false,
+          live: null,
+          invalid: workspaceState!.invalid.get(name),
+        })
+      }
 
-            const response: ListResponse = {
-              profileName: profile.name,
-              globalPath: globalFile,
-              workspacePath: workspaceFile ?? null,
-              warnings: [...lastWarnings, ...globalRead.warnings, ...(workspaceRead?.warnings ?? [])],
-              revisions: {
-                global: revisionOf(globalRead.text),
-                workspace: workspaceRead === undefined ? null : revisionOf(workspaceRead.text),
-              },
-              servers,
-            }
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, 500, { error: errMsg(error) })
-          }
+      const response: ListResponse = {
+        profileName: profile.name,
+        globalPath: globalFile,
+        workspacePath: workspaceFile ?? null,
+        warnings: [...lastWarnings, ...globalRead.warnings, ...(workspaceRead?.warnings ?? [])],
+        revisions: {
+          global: revisionOf(globalRead.text),
+          workspace: workspaceRead === undefined ? null : revisionOf(workspaceRead.text),
         },
-      }),
-    'dsh-mcp: list bridge',
-  )
+        servers,
+      }
+      return response
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: CWD_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as CwdRequest
-            await setProjectCwd(cwdOf(request.cwd))
-            writeJson(res, 200, { ok: true })
-          } catch (error) {
-            writeJson(res, 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-mcp: cwd bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: CWD_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as CwdRequest
+      await setProjectCwd(cwdOf(request.cwd))
+      return { ok: true }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: SAVE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as SaveRequest
-            const scope = scopeOfRequest(request.scope)
-            const name = typeof request.name === 'string' ? request.name.trim() : ''
-            if (name.length === 0) throw new HttpError(400, '缺少服务器名')
-            let draft
-            try {
-              draft = normalizeDraft({ ...request.config, serverName: name })
-            } catch (error) {
-              const status = error instanceof ConfigError ? 400 : 500
-              throw new HttpError(status, errMsg(error))
-            }
-            // JSON 导入的高级键透传：已知键已被上方严格校验，这里只合并
-            // 过滤后的未知键（非法键最终由 Loader 加载时的 schema 校验拒绝）。
-            const extra = extrasOf(request.extra)
-            if (request.disabled !== undefined && typeof request.disabled !== 'boolean') {
-              throw new HttpError(400, 'disabled 必须是布尔值')
-            }
+  registerBridgeRoute(ctx, {
+    path: SAVE_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as SaveRequest
+      const scope = scopeOfRequest(request.scope)
+      const name = typeof request.name === 'string' ? request.name.trim() : ''
+      if (name.length === 0) throw new HttpError(400, '缺少服务器名')
+      let draft
+      try {
+        draft = normalizeDraft({ ...request.config, serverName: name })
+      } catch (error) {
+        const status = error instanceof ConfigError ? 400 : 500
+        throw new HttpError(status, errMsg(error))
+      }
+      // JSON 导入的高级键透传：已知键已被上方严格校验，这里只合并
+      // 过滤后的未知键（非法键最终由 Loader 加载时的 schema 校验拒绝）。
+      const extra = extrasOf(request.extra)
+      if (request.disabled !== undefined && typeof request.disabled !== 'boolean') {
+        throw new HttpError(400, 'disabled 必须是布尔值')
+      }
 
-            // 同名即编辑（覆盖写入）；改名 = 删除后新建。跨档同名是遮蔽语义，
-            // 不拒绝；serverName 冲突由挂载后的 fiber 错误呈现。
-            const file = await locateTarget(scope, request.cwd)
-            const { state } = await readTarget(file, request.revision)
-            const previous = state.valid.get(name)
-            const disabled = request.disabled ?? previous?.disabled === true
-            state.entries.set(name, entryFromDraft(draft, extra, disabled))
-            state.valid.set(name, { config: { ...draft }, disabled })
-            state.invalid.delete(name)
-            await writeTextAtomic(file, serializeMcpFile(state))
-            await runSync()
-            const response: SaveResponse = { scope, name }
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-mcp: save bridge',
-  )
+      // 同名即编辑（覆盖写入）；改名 = 删除后新建。跨档同名是遮蔽语义，
+      // 不拒绝；serverName 冲突由挂载后的 fiber 错误呈现。
+      const file = await locateTarget(scope, request.cwd)
+      const { state } = await readTarget(file, request.revision)
+      const previous = state.valid.get(name)
+      const disabled = request.disabled ?? previous?.disabled === true
+      state.entries.set(name, entryFromDraft(draft, extra, disabled))
+      state.valid.set(name, { config: { ...draft }, disabled })
+      state.invalid.delete(name)
+      await writeTextAtomic(file, serializeMcpFile(state))
+      await runSync()
+      const response: SaveResponse = { scope, name }
+      return response
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: CHECK_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as CheckRequest
-            let draft
-            try {
-              draft = normalizeDraft(request.config)
-            } catch (error) {
-              const status = error instanceof ConfigError ? 400 : 500
-              throw new HttpError(status, errMsg(error))
-            }
-            // 探测失败是结论而不是异常：200 + ok:false 交给前端决定去留。
-            const outcome = await probeConfig(draft)
-            writeJson(res, 200, outcome as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-mcp: check bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: CHECK_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as CheckRequest
+      let draft
+      try {
+        draft = normalizeDraft(request.config)
+      } catch (error) {
+        const status = error instanceof ConfigError ? 400 : 500
+        throw new HttpError(status, errMsg(error))
+      }
+      // 探测失败是结论而不是异常：200 + ok:false 交给前端决定去留。
+      return await probeConfig(draft)
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: SET_ENABLED_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as SetEnabledRequest
-            const scope = scopeOfRequest(request.scope)
-            const name = typeof request.name === 'string' ? request.name.trim() : ''
-            if (name.length === 0) throw new HttpError(400, '缺少服务器名')
-            if (typeof request.enabled !== 'boolean') throw new HttpError(400, 'enabled 必须是布尔值')
+  registerBridgeRoute(ctx, {
+    path: SET_ENABLED_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as SetEnabledRequest
+      const scope = scopeOfRequest(request.scope)
+      const name = typeof request.name === 'string' ? request.name.trim() : ''
+      if (name.length === 0) throw new HttpError(400, '缺少服务器名')
+      if (typeof request.enabled !== 'boolean') throw new HttpError(400, 'enabled 必须是布尔值')
 
-            const file = await locateTarget(scope, request.cwd)
-            const { state } = await readTarget(file, request.revision)
-            const entry = state.entries.get(name)
-            if (entry === undefined) {
-              throw new HttpError(404, `文件里没有名为「${name}」的服务器（${file}）`)
-            }
-            if (request.enabled) delete entry.disabled
-            else entry.disabled = true
-            const valid = state.valid.get(name)
-            if (valid !== undefined) valid.disabled = !request.enabled
-            await writeTextAtomic(file, serializeMcpFile(state))
-            await runSync()
-            writeJson(res, 200, { name, enabled: request.enabled })
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-mcp: set-enabled bridge',
-  )
+      const file = await locateTarget(scope, request.cwd)
+      const { state } = await readTarget(file, request.revision)
+      const entry = state.entries.get(name)
+      if (entry === undefined) {
+        throw new HttpError(404, `文件里没有名为「${name}」的服务器（${file}）`)
+      }
+      if (request.enabled) delete entry.disabled
+      else entry.disabled = true
+      const valid = state.valid.get(name)
+      if (valid !== undefined) valid.disabled = !request.enabled
+      await writeTextAtomic(file, serializeMcpFile(state))
+      await runSync()
+      return { name, enabled: request.enabled }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: DELETE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as DeleteRequest
-            const scope = scopeOfRequest(request.scope)
-            const name = typeof request.name === 'string' ? request.name.trim() : ''
-            if (name.length === 0) throw new HttpError(400, '缺少服务器名')
+  registerBridgeRoute(ctx, {
+    path: DELETE_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as DeleteRequest
+      const scope = scopeOfRequest(request.scope)
+      const name = typeof request.name === 'string' ? request.name.trim() : ''
+      if (name.length === 0) throw new HttpError(400, '缺少服务器名')
 
-            const file = await locateTarget(scope, request.cwd)
-            const { state } = await readTarget(file, request.revision)
-            if (!state.entries.has(name)) {
-              throw new HttpError(404, `文件里没有名为「${name}」的服务器（${file}）`)
-            }
-            state.entries.delete(name)
-            state.valid.delete(name)
-            state.invalid.delete(name)
-            await writeTextAtomic(file, serializeMcpFile(state))
-            await runSync()
-            writeJson(res, 200, { removed: true })
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-mcp: delete bridge',
-  )
+      const file = await locateTarget(scope, request.cwd)
+      const { state } = await readTarget(file, request.revision)
+      if (!state.entries.has(name)) {
+        throw new HttpError(404, `文件里没有名为「${name}」的服务器（${file}）`)
+      }
+      state.entries.delete(name)
+      state.valid.delete(name)
+      state.invalid.delete(name)
+      await writeTextAtomic(file, serializeMcpFile(state))
+      await runSync()
+      return { removed: true }
+    },
+  })
 }

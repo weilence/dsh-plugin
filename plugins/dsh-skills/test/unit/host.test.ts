@@ -29,7 +29,8 @@ function fakeRes(): { res: ServerResponse; done: Promise<CapturedResponse> } {
   return { res, done: Promise.resolve(captured) }
 }
 
-const HEADERS = { host: '127.0.0.1:19387' }
+// POST 请求携带插件子协议头（真 client 经 createBridgeClient 随 POST 发送）。
+const HEADERS = { host: '127.0.0.1:19387', 'x-dsh-skills': '1' }
 
 function getReq(path: string, headers: Record<string, string> = HEADERS): IncomingMessage {
   return { headers, method: 'GET', url: path } as unknown as IncomingMessage
@@ -72,6 +73,7 @@ describe('dsh-skills 路由', () => {
         fn()
         return () => {}
       },
+      connection: { admit: () => ({ peer: undefined }) },
       webServer: {
         host: '127.0.0.1',
         register(route: {

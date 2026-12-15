@@ -61,6 +61,7 @@ describe('Git 插件宿主路由', () => {
         callback()
       },
       webServer: {
+        host: '127.0.0.1',
         register(route: {
           path: string
           handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>

@@ -1,4 +1,4 @@
-/** host 路由：假 ctx / credentials / configEditor / webServer 上的六路由全链路往返。 */
+/** host 路由：假 ctx / credentials / configEditor / webServer / connection 上的六路由全链路往返。 */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { apply } from '../../src/index'
 import {
+  API_HEADER,
   CLEAR_TOKEN_PATH,
   CWD_PATH,
   DELETE_PATH,
@@ -39,7 +40,7 @@ interface CapturedResponse {
   body: Record<string, unknown>
 }
 
-const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin' }
+const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin', [API_HEADER]: '1' }
 
 function makeHarness(initialSites: unknown, initialTokens: Record<string, string> = {}) {
   const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
@@ -56,6 +57,7 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
 
   const ctx = {
     effect: (register: () => unknown, _label?: string) => register(),
+    connection: { admit: () => ({ peer: undefined }) },
     webServer: {
       host: '127.0.0.1',
       register: (route: {

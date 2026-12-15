@@ -144,6 +144,7 @@ async function makeHarness(): Promise<Harness> {
   }
   const ctx = {
     effect: (register: () => unknown) => register(),
+    connection: { admit: () => ({ peer: undefined }) },
     webServer: {
       host: '127.0.0.1',
       register(options: {
@@ -172,7 +173,8 @@ async function makeHarness(): Promise<Harness> {
   ) => {
     const handler = registrations.get(new URL(path, 'http://localhost').pathname)
     if (handler === undefined) throw new Error(`no handler for ${path}`)
-    const headers = { host: '127.0.0.1:19387', ...extraHeaders }
+    // POST 请求携带插件子协议头（真 client 经 createBridgeClient 随 POST 发送）。
+    const headers = { host: '127.0.0.1:19387', 'x-dsh-mcp': '1', ...extraHeaders }
     const { res, done } = fakeRes()
     const req =
       method === 'GET'

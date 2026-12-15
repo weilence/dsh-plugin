@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { errMsg } from '@dsh-plugins/shared'
 import type { McpConfigDraft, McpEffectiveConfig, McpTransport } from './shared'
 import { SERVER_NAME_PATTERN } from './shared'
@@ -37,13 +37,6 @@ export async function readFileOrNull(file: string): Promise<string | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-}
-
-/** tmp + rename 原子落盘（写一半不留半个文件）。 */
-export async function writeTextAtomic(file: string, text: string): Promise<void> {
-  const tmp = `${file}.tmp`
-  await writeFile(tmp, text, 'utf8')
-  await rename(tmp, file)
 }
 
 /** 文件内容版本：内容哈希（文件不存在为 null）——乐观并发的比对基准。 */

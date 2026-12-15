@@ -59,6 +59,7 @@ describe('系统提示词路由', () => {
       effect(fn: () => unknown) {
         fn()
       },
+      connection: { admit: () => ({ peer: undefined }) },
       webServer: {
         host: '127.0.0.1',
         register(route: {
@@ -165,6 +166,7 @@ describe('系统提示词段', () => {
       effect(fn: () => unknown) {
         fn()
       },
+      connection: { admit: () => ({ peer: undefined }) },
       webServer: {
         host: '127.0.0.1',
         register() {

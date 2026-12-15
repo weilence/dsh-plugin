@@ -1,11 +1,10 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from '@dsh-plugins/shared'
-import { HttpError, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { readCommitFiles, readGitLog } from './log'
 import { locateGitRepository, scanGitRepositories } from './scan'
 import {
@@ -20,22 +19,12 @@ import {
 
 export const inject = ['webServer', 'connection']
 
-type GuardResult = { ok: true } | { ok: false; status: 401 | 403 | 503; error: string }
-
-function guard(req: IncomingMessage, ctx: Context): GuardResult {
-  // 0.3.0 起 requestRejection 并入 admit：恒返回 {peer} 或 {rejection} 对象。
-  const admission = ctx.connection.admit(req)
-  if ('rejection' in admission) {
-    return admission.rejection === 403
-      ? { ok: false, status: 403, error: '请求来源不允许' }
-      : admission.rejection === 503
-        ? { ok: false, status: 503, error: '宿主认证服务暂不可用' }
-        : { ok: false, status: 401, error: 'Git 插件请求未通过宿主认证' }
-  }
-  return req.method === 'POST' && isTrustedFetch(req) && req.headers[GIT_HEADER] === '1'
-    ? { ok: true }
-    : { ok: false, status: 403, error: '请求来源、方法或协议标记不允许' }
-}
+/** 桥接路由的统一认证文案（与迁移前的 guard 文案一字不差）。 */
+const GUARD = {
+  unauthorized: 'Git 插件请求未通过宿主认证',
+  sourceForbidden: '请求来源不允许',
+  forbidden: '请求来源、方法或协议标记不允许',
+} as const
 
 async function existingDirectory(value: unknown, field: string): Promise<string> {
   if (typeof value !== 'string' || value.trim().length === 0) throw new HttpError(400, `缺少有效的 ${field}`)
@@ -58,56 +47,45 @@ function logLimit(value: unknown): number {
 }
 
 export function apply(ctx: Context): void {
-  const route = (
-    path: string,
-    handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
-  ): void => {
-    ctx.effect(
-      () =>
-        ctx.webServer.register({
-          kind: 'exact',
-          path,
-          handler: async (req: IncomingMessage, res: ServerResponse) => {
-            const access = guard(req, ctx)
-            if (!access.ok) {
-              writeJson(res, access.status, { error: access.error })
-              return
-            }
-            try {
-              await handler(req, res)
-            } catch (error) {
-              writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-            }
-          },
-        }),
-      `dsh-git: ${path}`,
-    )
-  }
-
-  route(REPOS_PATH, async (req, res) => {
-    const body = await readJsonBody(req)
-    const dir = await existingDirectory(body.cwd, 'cwd')
-    writeJson(res, 200, await scanGitRepositories(dir))
+  registerBridgeRoute(ctx, {
+    path: REPOS_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => scanGitRepositories(await existingDirectory(body.cwd, 'cwd')),
   })
 
-  route(LOG_PATH, async (req, res) => {
-    const body = await readJsonBody(req)
-    const repo = await existingDirectory(body.repo, 'repo')
-    writeJson(res, 200, await readGitLog(repo, logLimit(body.limit)))
+  registerBridgeRoute(ctx, {
+    path: LOG_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => readGitLog(await existingDirectory(body.repo, 'repo'), logLimit(body.limit)),
   })
 
-  route(FILES_PATH, async (req, res) => {
-    const body = await readJsonBody(req)
-    const repo = await existingDirectory(body.repo, 'repo')
-    if (typeof body.hash !== 'string' || !/^[0-9a-f]{4,40}$/i.test(body.hash))
-      throw new HttpError(400, '缺少有效的 hash')
-    writeJson(res, 200, await readCommitFiles(repo, body.hash))
+  registerBridgeRoute(ctx, {
+    path: FILES_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => {
+      const repo = await existingDirectory(body.repo, 'repo')
+      if (typeof body.hash !== 'string' || !/^[0-9a-f]{4,40}$/i.test(body.hash))
+        throw new HttpError(400, '缺少有效的 hash')
+      return readCommitFiles(repo, body.hash)
+    },
   })
 
-  route(LOCATE_PATH, async (req, res) => {
-    const body = await readJsonBody(req)
-    const cwd = await existingDirectory(body.cwd, 'cwd')
-    const dir = await existingDirectory(body.dir, 'dir')
-    writeJson(res, 200, { repoRoot: await locateGitRepository(cwd, dir) })
+  registerBridgeRoute(ctx, {
+    path: LOCATE_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => ({
+      repoRoot: await locateGitRepository(
+        await existingDirectory(body.cwd, 'cwd'),
+        await existingDirectory(body.dir, 'dir'),
+      ),
+    }),
   })
 }

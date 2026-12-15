@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -36,13 +35,16 @@ import { readGitIndex, writeGitIndex, type RootGitIndex } from './gitMeta'
 import { applyGitUpdates, checkGitUpdates } from './gitUpdate'
 import { RootMatcher, managedRoots, rootInfos, type ManagedRoot } from './roots'
 import { scanRoot } from './scan'
-// 请求校验函数与 JSON 读写来自共享包（构建期内联）；HttpError 为路由与
-// readJsonBody 共用的业务错误类型，同一模块实例保证 instanceof 语义。
+// 桥接路由注册来自共享包（构建期内联）；HttpError 为业务与路由折叠共用的
+// 错误类型，同一模块实例保证 instanceof 语义。
 import { errMsg } from '@dsh-plugins/shared'
 import { contentRevision, writeTextAtomic } from '@dsh-plugins/shared/fs'
-import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 
-export const inject: string[] = ['webServer']
+export const inject: string[] = ['webServer', 'connection']
+
+/** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
+const HEADER = 'x-dsh-skills'
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined
@@ -95,450 +97,341 @@ function skillRowOf(
 }
 
 export function apply(ctx: Context): void {
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: LIST_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'GET') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const url = new URL(req.url ?? '/', 'http://localhost')
-            const cwd = cwdOf(url.searchParams.get('cwd'))
-            const workspace = url.searchParams.get('scope') === 'workspace'
-            const roots = scopeRoots(await managedRoots(cwd), workspace)
-            const scanned = (await Promise.all(roots.map((root) => scanRoot(root)))).flat()
-            const rows: SkillRow[] = scanned.map((skill) =>
-              skillRowOf({ ...skill, provider: 'scan' }, skill.source, false),
-            )
-            // 全局注册表补充：落在四个可写根之外的条目（内置 / 自定义 /
-            // 运行时）作只读展示；另一档作用域的可写根条目随作用域一并隐藏。
-            // 注册表不可用（组合未挂载）时跳过。
-            const registry = ctx.get('skills')
-            if (registry !== undefined) {
-              const seenPaths = new Set(rows.map((row) => row.path))
-              const snapshot = await registry.snapshot(cwd === undefined ? {} : { cwd })
-              for (const summary of snapshot.skills) {
-                if (summary.path === undefined || seenPaths.has(summary.path)) continue
-                const otherScope = workspace
-                  ? summary.source.startsWith('user-')
-                  : summary.source.startsWith('project-')
-                if (otherScope) continue
-                seenPaths.add(summary.path)
-                rows.push(skillRowOf(summary, undefined, false))
-              }
-            }
-            // Git 安装来源合并：目录包行按「根下目录名」查根级索引（安装
-            // 时 dest = join(root, name)，目录名即技能名）；索引陈旧条目
-            // （目录已被外部删掉）自然不命中。
-            const gitIndexes = new Map<RootId, RootGitIndex>()
-            await Promise.all(
-              roots.map(async (root) => gitIndexes.set(root.id, await readGitIndex(root.path))),
-            )
-            for (const row of rows) {
-              if (row.rootId === undefined || row.format !== 'bundle' || row.path === undefined) continue
-              const record = gitIndexes.get(row.rootId)?.skills[basename(dirname(row.path))]
-              if (record === undefined) continue
-              row.git = {
-                url: record.url,
-                dir: record.dir,
-                commit: record.commit?.slice(0, 7),
-                installedAt: record.installedAt,
-              }
-            }
-            // 遮蔽判定在合并全集上做：同名合法条目按来源 rank 取最低者为
-            // 胜（custom 300 会盖过用户级 400/500，正如官方注册表的规则）。
-            const winnerPath = new Map<string, string>()
-            for (const row of [...rows].sort(
-              (left, right) => sourceOrder(left.source) - sourceOrder(right.source),
-            )) {
-              if (row.invalid !== undefined) continue
-              if (!winnerPath.has(row.name)) winnerPath.set(row.name, row.path ?? row.name)
-            }
-            for (const row of rows) {
-              row.effective = row.invalid === undefined && winnerPath.get(row.name) === (row.path ?? row.name)
-            }
-            rows.sort(
-              (left, right) =>
-                sourceOrder(left.source) - sourceOrder(right.source) ||
-                (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
-            )
-            const response: ListResponse = {
-              roots: await rootInfos(roots),
-              skills: rows,
-            }
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, 500, { error: errMsg(error) })
+  registerBridgeRoute(ctx, {
+    path: LIST_PATH,
+    method: 'GET',
+    header: HEADER,
+    handle: async ({ url }) => {
+      const cwd = cwdOf(url.searchParams.get('cwd'))
+      const workspace = url.searchParams.get('scope') === 'workspace'
+      const roots = scopeRoots(await managedRoots(cwd), workspace)
+      const scanned = (await Promise.all(roots.map((root) => scanRoot(root)))).flat()
+      const rows: SkillRow[] = scanned.map((skill) =>
+        skillRowOf({ ...skill, provider: 'scan' }, skill.source, false),
+      )
+      // 全局注册表补充：落在四个可写根之外的条目（内置 / 自定义 /
+      // 运行时）作只读展示；另一档作用域的可写根条目随作用域一并隐藏。
+      // 注册表不可用（组合未挂载）时跳过。
+      const registry = ctx.get('skills')
+      if (registry !== undefined) {
+        const seenPaths = new Set(rows.map((row) => row.path))
+        const snapshot = await registry.snapshot(cwd === undefined ? {} : { cwd })
+        for (const summary of snapshot.skills) {
+          if (summary.path === undefined || seenPaths.has(summary.path)) continue
+          const otherScope = workspace
+            ? summary.source.startsWith('user-')
+            : summary.source.startsWith('project-')
+          if (otherScope) continue
+          seenPaths.add(summary.path)
+          rows.push(skillRowOf(summary, undefined, false))
+        }
+      }
+      // Git 安装来源合并：目录包行按「根下目录名」查根级索引（安装
+      // 时 dest = join(root, name)，目录名即技能名）；索引陈旧条目
+      // （目录已被外部删掉）自然不命中。
+      const gitIndexes = new Map<RootId, RootGitIndex>()
+      await Promise.all(roots.map(async (root) => gitIndexes.set(root.id, await readGitIndex(root.path))))
+      for (const row of rows) {
+        if (row.rootId === undefined || row.format !== 'bundle' || row.path === undefined) continue
+        const record = gitIndexes.get(row.rootId)?.skills[basename(dirname(row.path))]
+        if (record === undefined) continue
+        row.git = {
+          url: record.url,
+          dir: record.dir,
+          commit: record.commit?.slice(0, 7),
+          installedAt: record.installedAt,
+        }
+      }
+      // 遮蔽判定在合并全集上做：同名合法条目按来源 rank 取最低者为
+      // 胜（custom 300 会盖过用户级 400/500，正如官方注册表的规则）。
+      const winnerPath = new Map<string, string>()
+      for (const row of [...rows].sort(
+        (left, right) => sourceOrder(left.source) - sourceOrder(right.source),
+      )) {
+        if (row.invalid !== undefined) continue
+        if (!winnerPath.has(row.name)) winnerPath.set(row.name, row.path ?? row.name)
+      }
+      for (const row of rows) {
+        row.effective = row.invalid === undefined && winnerPath.get(row.name) === (row.path ?? row.name)
+      }
+      rows.sort(
+        (left, right) =>
+          sourceOrder(left.source) - sourceOrder(right.source) ||
+          (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
+      )
+      const response: ListResponse = {
+        roots: await rootInfos(roots),
+        skills: rows,
+      }
+      return response
+    },
+  })
+
+  registerBridgeRoute(ctx, {
+    path: FILE_PATH,
+    method: 'GET',
+    header: HEADER,
+    handle: async ({ url }) => {
+      const path = optionalString(url.searchParams.get('path'))
+      if (path === undefined) throw new HttpError(400, '缺少 path 参数')
+      const cwd = cwdOf(url.searchParams.get('cwd'))
+      const roots = await managedRoots(cwd)
+      const matcher = await RootMatcher.create(roots)
+      let allowed = (await matcher.match(path)) !== undefined
+      if (!allowed) {
+        // 只读来源（bundled / custom）按当前目录快照放行精确匹配的路径。
+        const registry = ctx.get('skills')
+        const snapshot =
+          registry === undefined ? undefined : await registry.snapshot(cwd === undefined ? {} : { cwd })
+        allowed = snapshot?.skills.some((skill) => skill.path === path) === true
+      }
+      if (!allowed) throw new HttpError(403, '该文件不在可管理的技能路径内')
+      let raw: string
+      try {
+        raw = await readFile(path, { encoding: 'utf8' })
+      } catch {
+        throw new HttpError(404, '技能文件不存在或不可读')
+      }
+      const response: FileResponse = { path, raw, revision: contentRevision(raw) }
+      return response
+    },
+  })
+
+  registerBridgeRoute(ctx, {
+    path: SAVE_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as SaveRequest
+      const cwd = optionalString(request.cwd)
+      const roots = await managedRoots(cwd)
+      const matcher = await RootMatcher.create(roots)
+
+      const name = typeof request.name === 'string' ? request.name : ''
+      if (!SKILL_NAME_PATTERN.test(name)) {
+        throw new HttpError(400, `技能名称「${name}」不合法：需为 kebab-case（小写字母数字与连字符）`)
+      }
+      const description = typeof request.description === 'string' ? request.description.trim() : ''
+      if (description.length === 0) throw new HttpError(400, '描述不能为空')
+      const whenToUse = optionalString(request.whenToUse)
+      const draft = {
+        name,
+        description,
+        whenToUse,
+        modelInvocable: optionalBoolean(request.modelInvocable, true),
+        userInvocable: optionalBoolean(request.userInvocable, true),
+      }
+      const skillBody = typeof request.body === 'string' ? request.body : ''
+      const editPath = optionalString(request.editPath)
+
+      let target: string
+      if (editPath !== undefined) {
+        // 编辑模式：只覆盖 list 下发的原路径；名称不可变（frontmatter
+        // 与文件名一致由创建保证，编辑改名会让两者漂移）。
+        if ((await matcher.match(editPath)) === undefined) {
+          throw new HttpError(403, '该文件不在可管理的技能根内')
+        }
+        const existingName = await frontmatterNameOf(editPath)
+        if (existingName !== undefined && existingName !== name) {
+          throw new HttpError(400, `编辑时不能改名（当前文件声明的名称是「${existingName}」）`)
+        }
+        let existing = ''
+        try {
+          existing = await readFile(editPath, { encoding: 'utf8' })
+        } catch {
+          throw new HttpError(404, '原技能文件不存在（可能已被外部删除），请刷新')
+        }
+        const split = splitFrontmatter(existing) ?? { fm: '', body: existing }
+        const fm = applyKnown(split.fm, draft)
+        // 双保险：编辑必须携带读取时的修订号，与落盘前现读内容比对。
+        if (request.revision === undefined) {
+          throw new HttpError(400, '缺少内容修订号，请刷新后重试')
+        }
+        if (contentRevision(existing) !== request.revision) {
+          throw new HttpError(409, '技能文件已被外部修改，请刷新后重试')
+        }
+        target = editPath
+        if (formatOfPath(target) === 'bundle') await mkdir(dirname(target), { recursive: true })
+        await writeTextAtomic(target, renderFile(fm, skillBody))
+      } else {
+        // 新建模式：目标根内不得存在同名单文件或同名目录（两者互相遮蔽）。
+        const rootId = request.rootId as RootId
+        const root = roots.find((candidate) => candidate.id === rootId)
+        if (root === undefined) throw new HttpError(400, `未知的目标根「${String(rootId)}」`)
+        const format = request.format === 'bundle' ? 'bundle' : 'flat'
+        const flatPath = join(root.path, `${name}.md`)
+        const bundlePath = join(root.path, name, 'SKILL.md')
+        for (const candidate of [flatPath, bundlePath]) {
+          if (existsSync(candidate)) {
+            throw new HttpError(409, `目标根已存在同名技能：${candidate}`)
           }
-        },
-      }),
-    'dsh-skills: list bridge',
-  )
+        }
+        target = format === 'bundle' ? bundlePath : flatPath
+        if (format === 'bundle') await mkdir(dirname(target), { recursive: true })
+        else await mkdir(root.path, { recursive: true })
+        await writeTextAtomic(target, renderFile(applyKnown('', draft), skillBody))
+      }
+      const response: SaveResponse = { path: target }
+      return response
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: FILE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'GET') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const url = new URL(req.url ?? '/', 'http://localhost')
-            const path = optionalString(url.searchParams.get('path'))
-            if (path === undefined) {
-              writeJson(res, 400, { error: '缺少 path 参数' })
-              return
-            }
-            const cwd = cwdOf(url.searchParams.get('cwd'))
-            const roots = await managedRoots(cwd)
-            const matcher = await RootMatcher.create(roots)
-            let allowed = (await matcher.match(path)) !== undefined
-            if (!allowed) {
-              // 只读来源（bundled / custom）按当前目录快照放行精确匹配的路径。
-              const registry = ctx.get('skills')
-              const snapshot =
-                registry === undefined ? undefined : await registry.snapshot(cwd === undefined ? {} : { cwd })
-              allowed = snapshot?.skills.some((skill) => skill.path === path) === true
-            }
-            if (!allowed) {
-              writeJson(res, 403, { error: '该文件不在可管理的技能路径内' })
-              return
-            }
-            let raw: string
-            try {
-              raw = await readFile(path, { encoding: 'utf8' })
-            } catch {
-              writeJson(res, 404, { error: '技能文件不存在或不可读' })
-              return
-            }
-            const response: FileResponse = { path, raw, revision: contentRevision(raw) }
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, 500, { error: errMsg(error) })
+  registerBridgeRoute(ctx, {
+    path: DELETE_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as DeleteRequest
+      const path = optionalString(request.path)
+      if (path === undefined) throw new HttpError(400, '缺少 path')
+      const cwd = optionalString(request.cwd)
+      const roots = await managedRoots(cwd)
+      const matcher = await RootMatcher.create(roots)
+      const matched = await matcher.matchWithBase(path)
+      if (matched === undefined) throw new HttpError(403, '该文件不在可管理的技能根内')
+      // 形态校验：根下单文件（<name>.md）或目录包（<name>/SKILL.md），
+      // 更深的路径不是官方可发现的技能实体，拒绝删除以免波及资源目录。
+      // 以实际命中的基座变体（字面或 realpath）计算相对路径。
+      const rel = relative(matched.base, path)
+        .split(/[\\/]/)
+        .filter((segment) => segment.length > 0)
+      const base = basename(path)
+      if (rel.length === 1 && base.endsWith('.md')) {
+        try {
+          await unlink(path)
+        } catch (error) {
+          // 仅缺失按 404 引导刷新；权限 / 占用等其他错误原样透出。
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            throw new HttpError(404, '技能文件不存在（可能已被外部删除），请刷新')
           }
-        },
-      }),
-    'dsh-skills: file bridge',
-  )
-
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: SAVE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as SaveRequest
-            const cwd = optionalString(request.cwd)
-            const roots = await managedRoots(cwd)
-            const matcher = await RootMatcher.create(roots)
-
-            const name = typeof request.name === 'string' ? request.name : ''
-            if (!SKILL_NAME_PATTERN.test(name)) {
-              throw new HttpError(400, `技能名称「${name}」不合法：需为 kebab-case（小写字母数字与连字符）`)
-            }
-            const description = typeof request.description === 'string' ? request.description.trim() : ''
-            if (description.length === 0) throw new HttpError(400, '描述不能为空')
-            const whenToUse = optionalString(request.whenToUse)
-            const draft = {
-              name,
-              description,
-              whenToUse,
-              modelInvocable: optionalBoolean(request.modelInvocable, true),
-              userInvocable: optionalBoolean(request.userInvocable, true),
-            }
-            const skillBody = typeof request.body === 'string' ? request.body : ''
-            const editPath = optionalString(request.editPath)
-
-            let target: string
-            if (editPath !== undefined) {
-              // 编辑模式：只覆盖 list 下发的原路径；名称不可变（frontmatter
-              // 与文件名一致由创建保证，编辑改名会让两者漂移）。
-              if ((await matcher.match(editPath)) === undefined) {
-                throw new HttpError(403, '该文件不在可管理的技能根内')
-              }
-              const existingName = await frontmatterNameOf(editPath)
-              if (existingName !== undefined && existingName !== name) {
-                throw new HttpError(400, `编辑时不能改名（当前文件声明的名称是「${existingName}」）`)
-              }
-              let existing = ''
-              try {
-                existing = await readFile(editPath, { encoding: 'utf8' })
-              } catch {
-                throw new HttpError(404, '原技能文件不存在（可能已被外部删除），请刷新')
-              }
-              const split = splitFrontmatter(existing) ?? { fm: '', body: existing }
-              const fm = applyKnown(split.fm, draft)
-              // 双保险：编辑必须携带读取时的修订号，与落盘前现读内容比对。
-              if (request.revision === undefined) {
-                throw new HttpError(400, '缺少内容修订号，请刷新后重试')
-              }
-              if (contentRevision(existing) !== request.revision) {
-                throw new HttpError(409, '技能文件已被外部修改，请刷新后重试')
-              }
-              target = editPath
-              if (formatOfPath(target) === 'bundle') await mkdir(dirname(target), { recursive: true })
-              await writeTextAtomic(target, renderFile(fm, skillBody))
-            } else {
-              // 新建模式：目标根内不得存在同名单文件或同名目录（两者互相遮蔽）。
-              const rootId = request.rootId as RootId
-              const root = roots.find((candidate) => candidate.id === rootId)
-              if (root === undefined) throw new HttpError(400, `未知的目标根「${String(rootId)}」`)
-              const format = request.format === 'bundle' ? 'bundle' : 'flat'
-              const flatPath = join(root.path, `${name}.md`)
-              const bundlePath = join(root.path, name, 'SKILL.md')
-              for (const candidate of [flatPath, bundlePath]) {
-                if (existsSync(candidate)) {
-                  throw new HttpError(409, `目标根已存在同名技能：${candidate}`)
-                }
-              }
-              target = format === 'bundle' ? bundlePath : flatPath
-              if (format === 'bundle') await mkdir(dirname(target), { recursive: true })
-              else await mkdir(root.path, { recursive: true })
-              await writeTextAtomic(target, renderFile(applyKnown('', draft), skillBody))
-            }
-            const response: SaveResponse = { path: target }
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
+          throw error
+        }
+      } else if (rel.length === 2 && rel[1] === 'SKILL.md') {
+        try {
+          await rm(dirname(path), { recursive: true })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            throw new HttpError(404, '技能目录不存在（可能已被外部删除），请刷新')
           }
-        },
-      }),
-    'dsh-skills: save bridge',
-  )
+          throw error
+        }
+        // Git 安装的目录包：同步摘除根索引里的来源记录。
+        const name = basename(dirname(path))
+        const index = await readGitIndex(matched.root.path)
+        if (index.skills[name] !== undefined) {
+          delete index.skills[name]
+          await writeGitIndex(matched.root.path, index)
+        }
+      } else {
+        throw new HttpError(400, `不是可删除的技能实体：${rel.join(sep)}`)
+      }
+      return { removed: true }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: DELETE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as DeleteRequest
-            const path = optionalString(request.path)
-            if (path === undefined) throw new HttpError(400, '缺少 path')
-            const cwd = optionalString(request.cwd)
-            const roots = await managedRoots(cwd)
-            const matcher = await RootMatcher.create(roots)
-            const matched = await matcher.matchWithBase(path)
-            if (matched === undefined) throw new HttpError(403, '该文件不在可管理的技能根内')
-            // 形态校验：根下单文件（<name>.md）或目录包（<name>/SKILL.md），
-            // 更深的路径不是官方可发现的技能实体，拒绝删除以免波及资源目录。
-            // 以实际命中的基座变体（字面或 realpath）计算相对路径。
-            const rel = relative(matched.base, path)
-              .split(/[\\/]/)
-              .filter((segment) => segment.length > 0)
-            const base = basename(path)
-            if (rel.length === 1 && base.endsWith('.md')) {
-              try {
-                await unlink(path)
-              } catch (error) {
-                // 仅缺失按 404 引导刷新；权限 / 占用等其他错误原样透出。
-                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                  throw new HttpError(404, '技能文件不存在（可能已被外部删除），请刷新')
-                }
-                throw error
-              }
-            } else if (rel.length === 2 && rel[1] === 'SKILL.md') {
-              try {
-                await rm(dirname(path), { recursive: true })
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                  throw new HttpError(404, '技能目录不存在（可能已被外部删除），请刷新')
-                }
-                throw error
-              }
-              // Git 安装的目录包：同步摘除根索引里的来源记录。
-              const name = basename(dirname(path))
-              const index = await readGitIndex(matched.root.path)
-              if (index.skills[name] !== undefined) {
-                delete index.skills[name]
-                await writeGitIndex(matched.root.path, index)
-              }
-            } else {
-              throw new HttpError(400, `不是可删除的技能实体：${rel.join(sep)}`)
-            }
-            writeJson(res, 200, { removed: true })
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-skills: delete bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: GIT_SCAN_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      // temp 清理随 handle 自己的 try/finally：clone 成功前无可清理对象。
+      let temp: string | undefined
+      try {
+        const request = body as unknown as GitScanRequest
+        const url = optionalString(request.url)
+        if (url === undefined) throw new HttpError(400, '缺少仓库地址')
+        const problem = gitUrlProblem(url)
+        if (problem !== null) throw new HttpError(400, problem)
+        try {
+          temp = await cloneToTemp(url)
+        } catch (error) {
+          throw new HttpError(400, errMsg(error))
+        }
+        const { skills, notes } = await discoverRepoSkills(temp)
+        return { skills, notes }
+      } finally {
+        if (temp !== undefined) await rm(temp, { recursive: true, force: true })
+      }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: GIT_SCAN_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          let temp: string | undefined
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as GitScanRequest
-            const url = optionalString(request.url)
-            if (url === undefined) throw new HttpError(400, '缺少仓库地址')
-            const problem = gitUrlProblem(url)
-            if (problem !== null) throw new HttpError(400, problem)
-            try {
-              temp = await cloneToTemp(url)
-            } catch (error) {
-              throw new HttpError(400, errMsg(error))
-            }
-            const { skills, notes } = await discoverRepoSkills(temp)
-            writeJson(res, 200, { skills, notes })
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          } finally {
-            if (temp !== undefined) await rm(temp, { recursive: true, force: true })
+  registerBridgeRoute(ctx, {
+    path: GIT_INSTALL_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      let temp: string | undefined
+      try {
+        const request = body as unknown as GitInstallRequest
+        const url = optionalString(request.url)
+        if (url === undefined) throw new HttpError(400, '缺少仓库地址')
+        const problem = gitUrlProblem(url)
+        if (problem !== null) throw new HttpError(400, problem)
+        const dirs = Array.isArray(request.skills)
+          ? request.skills.filter((dir): dir is string => typeof dir === 'string')
+          : []
+        if (dirs.length === 0) throw new HttpError(400, '未选择任何技能')
+        const cwd = optionalString(request.cwd)
+        const roots = await managedRoots(cwd)
+        const target = roots.find((root) => root.id === request.rootId)
+        if (target === undefined) throw new HttpError(400, `未知的目标根「${String(request.rootId)}」`)
+        try {
+          temp = await cloneToTemp(url)
+        } catch (error) {
+          throw new HttpError(400, errMsg(error))
+        }
+        const { skills: candidates } = await discoverRepoSkills(temp)
+        const byDir = new Map<string, GitSkillCandidate>(candidates.map((skill) => [skill.dir, skill]))
+        const selected: GitSkillCandidate[] = dirs.map((dir) => {
+          const found = byDir.get(dir)
+          if (found !== undefined) return found
+          return {
+            dir,
+            name: dir.split('/').pop() ?? dir,
+            description: '',
+            origin: 'skills',
+            problem: '仓库里未找到该技能（内容可能已变化），请重新扫描',
           }
-        },
-      }),
-    'dsh-skills: git-scan bridge',
-  )
+        })
+        return await installFromRepo(target, url, selected, temp)
+      } finally {
+        if (temp !== undefined) await rm(temp, { recursive: true, force: true })
+      }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: GIT_INSTALL_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          let temp: string | undefined
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as GitInstallRequest
-            const url = optionalString(request.url)
-            if (url === undefined) throw new HttpError(400, '缺少仓库地址')
-            const problem = gitUrlProblem(url)
-            if (problem !== null) throw new HttpError(400, problem)
-            const dirs = Array.isArray(request.skills)
-              ? request.skills.filter((dir): dir is string => typeof dir === 'string')
-              : []
-            if (dirs.length === 0) throw new HttpError(400, '未选择任何技能')
-            const cwd = optionalString(request.cwd)
-            const roots = await managedRoots(cwd)
-            const target = roots.find((root) => root.id === request.rootId)
-            if (target === undefined) throw new HttpError(400, `未知的目标根「${String(request.rootId)}」`)
-            try {
-              temp = await cloneToTemp(url)
-            } catch (error) {
-              throw new HttpError(400, errMsg(error))
-            }
-            const { skills: candidates } = await discoverRepoSkills(temp)
-            const byDir = new Map<string, GitSkillCandidate>(candidates.map((skill) => [skill.dir, skill]))
-            const selected: GitSkillCandidate[] = dirs.map((dir) => {
-              const found = byDir.get(dir)
-              if (found !== undefined) return found
-              return {
-                dir,
-                name: dir.split('/').pop() ?? dir,
-                description: '',
-                origin: 'skills',
-                problem: '仓库里未找到该技能（内容可能已变化），请重新扫描',
-              }
-            })
-            const outcome = await installFromRepo(target, url, selected, temp)
-            writeJson(res, 200, outcome as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          } finally {
-            if (temp !== undefined) await rm(temp, { recursive: true, force: true })
-          }
-        },
-      }),
-    'dsh-skills: git-install bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: GIT_CHECK_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as GitCheckRequest
+      const cwd = optionalString(request.cwd)
+      const roots = scopeRoots(await managedRoots(cwd), request.scope === 'workspace')
+      return await checkGitUpdates(roots)
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: GIT_CHECK_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as GitCheckRequest
-            const cwd = optionalString(request.cwd)
-            const roots = scopeRoots(await managedRoots(cwd), request.scope === 'workspace')
-            const response = await checkGitUpdates(roots)
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-skills: git-check bridge',
-  )
-
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: GIT_UPDATE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = await readJsonBody(req)
-            const request = body as unknown as GitUpdateRequest
-            const skills = Array.isArray(request.skills)
-              ? request.skills.filter(
-                  (item): item is { rootId: RootId; name: string } =>
-                    typeof item === 'object' &&
-                    item !== null &&
-                    typeof (item as { name?: unknown }).name === 'string',
-                )
-              : []
-            if (skills.length === 0) throw new HttpError(400, '未选择任何技能')
-            const cwd = optionalString(request.cwd)
-            const roots = scopeRoots(await managedRoots(cwd), request.scope === 'workspace')
-            const response = await applyGitUpdates(roots, skills)
-            writeJson(res, 200, response as unknown as Record<string, unknown>)
-          } catch (error) {
-            const status = error instanceof HttpError ? error.status : 500
-            writeJson(res, status, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-skills: git-update bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: GIT_UPDATE_PATH,
+    method: 'POST',
+    header: HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as GitUpdateRequest
+      const skills = Array.isArray(request.skills)
+        ? request.skills.filter(
+            (item): item is { rootId: RootId; name: string } =>
+              typeof item === 'object' &&
+              item !== null &&
+              typeof (item as { name?: unknown }).name === 'string',
+          )
+        : []
+      if (skills.length === 0) throw new HttpError(400, '未选择任何技能')
+      const cwd = optionalString(request.cwd)
+      const roots = scopeRoots(await managedRoots(cwd), request.scope === 'workspace')
+      return await applyGitUpdates(roots, skills)
+    },
+  })
 }
 
 /** 读取现有文件的 frontmatter name（缺文件 / 缺键返回 undefined）。 */

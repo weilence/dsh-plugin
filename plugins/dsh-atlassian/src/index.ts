@@ -1,20 +1,17 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-// session/event 事件联合补入 agent-preset/selected。
-import type {} from '@deepseek-ai/dsh-agent-preset-registry'
-import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { errMsg } from '@dsh-plugins/shared'
-import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
+import { createGatedTools } from '@dsh-plugins/shared/tools'
 import { createConfluenceClient } from './confluence'
 import { createJiraClient } from './jira'
 import { registerCommands } from './commands'
 import { buildTools } from './tools'
 import { createSitesManager, validateSiteDraft, type SitesManager } from './sites'
 import {
+  API_HEADER,
   confluenceProductOf,
   jiraProductOf,
   CLEAR_TOKEN_PATH,
@@ -32,7 +29,15 @@ import {
   type TestResponse,
 } from './shared'
 
-export const inject: string[] = ['credentials', 'tools', 'agents', 'commands', 'webServer', 'configEditor']
+export const inject: string[] = [
+  'credentials',
+  'tools',
+  'agents',
+  'commands',
+  'webServer',
+  'configEditor',
+  'connection',
+]
 
 /**
  * Atlassian 集成的 host half：多站点配置（本插件行 config）+ 凭据（宿主凭据库，
@@ -44,213 +49,120 @@ export async function apply(ctx: Context): Promise<void> {
   const sites = createSitesManager(ctx)
   await sites.refresh()
 
-  // 0.3.0 移除 register(tool, { when })：改用 AgentToolRegistry——没有任何站点
-  // 配好凭据的 Agent 看不到这五个工具；站点集合变化（保存 / 删除 / 清凭据，内部
-  // 均已 refresh）后对所有 Agent 重算；Agent 创建与预设切换时对单个 Agent 重算。
-  const tools = buildTools(sites)
-  const registry = new AgentToolRegistry()
-  for (const tool of tools) registry.register(tool)
-  const toolNames = tools.map((tool) => tool.name)
-  const syncTools = (agent: Agent): void => {
-    registry.set(agent, sites.usableCount() > 0 ? toolNames : [])
-  }
-  const syncAllAgents = (): void => {
-    for (const agent of ctx.agents.list()) syncTools(agent)
-  }
-  ctx.effect(() => {
-    ctx.tools.include(registry)
-    // 0.3.0 事件契约：处理器返回 undefined 或 Promise<undefined>。
-    ctx.on('agent/created', ({ agent }) => {
-      syncTools(agent)
-      return undefined
-    })
-    ctx.on('session/event', (session, event) => {
-      if (event.type !== 'agent-preset/selected') return
-      const agent = ctx.agents.get(session.id)
-      if (agent !== undefined) syncTools(agent)
-    })
-    syncAllAgents()
-    return () => {}
-  }, 'dsh-atlassian: read tools')
+  // 0.3.0 移除 register(tool, { when })：没有任何站点配好凭据的 Agent 看不到这
+  // 五个工具；站点集合变化（保存 / 删除 / 清凭据，内部均已 refresh）后由路由
+  // 调 syncAll 重算，Agent 创建与预设切换由 provider 自行重算。
+  const { syncAll: syncAllAgents } = createGatedTools(
+    ctx,
+    buildTools(sites),
+    () => sites.usableCount() > 0,
+    'dsh-atlassian: read tools',
+  )
 
   ctx.effect(() => {
     registerCommands(ctx)
     return () => {}
   }, 'dsh-atlassian: commands')
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: SITES_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'GET') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            // list 请求携带 cwd 兜底（dsh-mcp 同模式）：client 订阅推送缺席时也有工作区。
-            const cwd = cwdOf(new URL(req.url ?? '/', 'http://localhost').searchParams.get('cwd'))
-            if (cwd !== undefined) sites.setWorkspaceCwd(cwd)
-            writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: sites route',
-  )
+  registerBridgeRoute(ctx, {
+    path: SITES_PATH,
+    method: 'GET',
+    header: API_HEADER,
+    handle: async ({ url }) => {
+      // list 请求携带 cwd 兜底（dsh-mcp 同模式）：client 订阅推送缺席时也有工作区。
+      const cwd = cwdOf(url.searchParams.get('cwd'))
+      if (cwd !== undefined) sites.setWorkspaceCwd(cwd)
+      return await sites.view()
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: CWD_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST') {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = (await readJsonBody(req)) as unknown as CwdRequest
-            sites.setWorkspaceCwd(cwdOf(body.cwd))
-            writeJson(res, 200, { ok: true })
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: cwd bridge',
-  )
+  registerBridgeRoute(ctx, {
+    path: CWD_PATH,
+    method: 'POST',
+    header: API_HEADER,
+    handle: async ({ body }) => {
+      sites.setWorkspaceCwd(cwdOf((body as unknown as CwdRequest).cwd))
+      return { ok: true }
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: SAVE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = (await readJsonBody(req)) as unknown as SaveRequest
-            const site = validateSiteDraft(body.site)
-            if (body.token !== undefined && typeof body.token !== 'string') {
-              throw new HttpError(400, 'token 必须是字符串')
-            }
-            if (body.confluenceToken !== undefined && typeof body.confluenceToken !== 'string') {
-              throw new HttpError(400, 'confluenceToken 必须是字符串')
-            }
-            if (body.confluenceToken !== undefined && site.kind !== 'server') {
-              throw new HttpError(400, 'cloud 站点两产品共用一份 Atlassian token，不接受 confluenceToken')
-            }
-            if (body.previousName !== undefined && typeof body.previousName !== 'string') {
-              throw new HttpError(400, 'previousName 必须是字符串')
-            }
-            await sites.save({
-              site,
-              token: body.token,
-              confluenceToken: body.confluenceToken,
-              previousName: body.previousName,
-            })
-            syncAllAgents()
-            writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: save route',
-  )
+  registerBridgeRoute(ctx, {
+    path: SAVE_PATH,
+    method: 'POST',
+    header: API_HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as SaveRequest
+      const site = validateSiteDraft(request.site)
+      if (request.token !== undefined && typeof request.token !== 'string') {
+        throw new HttpError(400, 'token 必须是字符串')
+      }
+      if (request.confluenceToken !== undefined && typeof request.confluenceToken !== 'string') {
+        throw new HttpError(400, 'confluenceToken 必须是字符串')
+      }
+      if (request.confluenceToken !== undefined && site.kind !== 'server') {
+        throw new HttpError(400, 'cloud 站点两产品共用一份 Atlassian token，不接受 confluenceToken')
+      }
+      if (request.previousName !== undefined && typeof request.previousName !== 'string') {
+        throw new HttpError(400, 'previousName 必须是字符串')
+      }
+      await sites.save({
+        site,
+        token: request.token,
+        confluenceToken: request.confluenceToken,
+        previousName: request.previousName,
+      })
+      syncAllAgents()
+      return await sites.view()
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: DELETE_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = (await readJsonBody(req)) as unknown as DeleteRequest
-            if (typeof body.name !== 'string' || body.name === '') throw new HttpError(400, '缺少站点名')
-            await sites.remove(body.name)
-            syncAllAgents()
-            writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: delete route',
-  )
+  registerBridgeRoute(ctx, {
+    path: DELETE_PATH,
+    method: 'POST',
+    header: API_HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as DeleteRequest
+      if (typeof request.name !== 'string' || request.name === '') throw new HttpError(400, '缺少站点名')
+      await sites.remove(request.name)
+      syncAllAgents()
+      return await sites.view()
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: CLEAR_TOKEN_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = (await readJsonBody(req)) as unknown as ClearTokenRequest
-            if (typeof body.name !== 'string' || body.name === '') throw new HttpError(400, '缺少站点名')
-            const product = body.product ?? 'jira'
-            if (product !== 'jira' && product !== 'confluence') {
-              throw new HttpError(400, 'product 必须是 jira 或 confluence')
-            }
-            await sites.clearToken(body.name, product)
-            syncAllAgents()
-            writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: clear-token route',
-  )
+  registerBridgeRoute(ctx, {
+    path: CLEAR_TOKEN_PATH,
+    method: 'POST',
+    header: API_HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as ClearTokenRequest
+      if (typeof request.name !== 'string' || request.name === '') throw new HttpError(400, '缺少站点名')
+      const product = request.product ?? 'jira'
+      if (product !== 'jira' && product !== 'confluence') {
+        throw new HttpError(400, 'product 必须是 jira 或 confluence')
+      }
+      await sites.clearToken(request.name, product)
+      syncAllAgents()
+      return await sites.view()
+    },
+  })
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: TEST_PATH,
-        handler: async (req: IncomingMessage, res: ServerResponse) => {
-          try {
-            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== 'POST' || !isTrustedFetch(req)) {
-              writeJson(res, 403, { error: 'forbidden' })
-              return
-            }
-            const body = (await readJsonBody(req)) as unknown as TestRequest
-            const site = validateSiteDraft(body.site)
-            if (body.token !== undefined && typeof body.token !== 'string') {
-              throw new HttpError(400, 'token 必须是字符串')
-            }
-            if (body.confluenceToken !== undefined && typeof body.confluenceToken !== 'string') {
-              throw new HttpError(400, 'confluenceToken 必须是字符串')
-            }
-            // 探测失败是结论而不是异常：200 + 每个 product 的 ok/reason 交给面板。
-            writeJson(
-              res,
-              200,
-              (await testSite(sites, site, body.token, body.confluenceToken)) as unknown as Record<
-                string,
-                unknown
-              >,
-            )
-          } catch (error) {
-            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-          }
-        },
-      }),
-    'dsh-atlassian: test route',
-  )
+  registerBridgeRoute(ctx, {
+    path: TEST_PATH,
+    method: 'POST',
+    header: API_HEADER,
+    handle: async ({ body }) => {
+      const request = body as unknown as TestRequest
+      const site = validateSiteDraft(request.site)
+      if (request.token !== undefined && typeof request.token !== 'string') {
+        throw new HttpError(400, 'token 必须是字符串')
+      }
+      if (request.confluenceToken !== undefined && typeof request.confluenceToken !== 'string') {
+        throw new HttpError(400, 'confluenceToken 必须是字符串')
+      }
+      // 探测失败是结论而不是异常：200 + 每个 product 的 ok/reason 交给面板。
+      return await testSite(sites, site, request.token, request.confluenceToken)
+    },
+  })
 }
 
 /** 请求里的 cwd：空白或缺失 = 工作区未定。 */

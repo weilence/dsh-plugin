@@ -1,13 +1,35 @@
 import { createHash } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type {
-  RemoteTransport,
-  RemoteTransportConnection,
-  RemoteTransportPath,
-} from '@dsh-plugins/shared/remote'
 import { errMsg } from '@dsh-plugins/shared'
 import type { RemoteEngine } from './engine'
 import type { ConnRow, ConnRunning } from './shared'
+
+// 传输通道契约自持：会话 preview / import 的接收端已随 dsh-sessions 收缩移除，
+// 路径清单不再放归共享包（历史通道仅本插件自用）。
+export type RemoteTransportPath = '/dsh-sessions/preview' | '/dsh-sessions/import'
+
+export type RemoteTransportUnavailableReason =
+  'disconnected' | 'busy' | 'connecting' | 'stopping' | 'error' | 'invalid-tunnel'
+
+export interface RemoteTransportConnection {
+  id: string
+  label: string
+  available: boolean
+  reason?: RemoteTransportUnavailableReason
+  detail?: string
+}
+
+/** 插件间的受限 JSON 通道，不接受 URL、HTTP 方法或认证材料。 */
+export interface RemoteTransport {
+  listConnections(): RemoteTransportConnection[]
+  request(id: string, path: RemoteTransportPath, body: unknown): Promise<unknown>
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    remoteTransport: RemoteTransport
+  }
+}
 
 const TIMEOUT_MS = 120_000
 const MAX_REQUEST_BYTES = 96 * 1024 * 1024

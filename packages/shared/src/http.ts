@@ -1,4 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from '@deepseek-ai/cordis'
+// ctx.webServer 与 ctx.connection 的 Context 声明合并（type-only，不进产物）。
+import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import { errMsg } from './index'
 
 /** 携带 HTTP 状态的业务错误。 */
 export class HttpError extends Error {
@@ -75,4 +80,68 @@ export async function readJsonBody(
     if (error instanceof HttpError) throw error
     throw new HttpError(400, '无效的 JSON 请求体')
   }
+}
+
+/** 一条桥接路由的执行入参：GET 时 body 为空对象。 */
+export interface BridgeRouteInput {
+  url: URL
+  body: Record<string, unknown>
+}
+
+export interface BridgeRoute {
+  path: string
+  method: 'GET' | 'POST'
+  /** 插件子协议头（POST 校验请求头值 '1'；client half 的 createBridgeClient 随 POST 发送）。 */
+  header: string
+  /** admit 拒绝时的 401 文案；缺省「请求未通过宿主认证」。 */
+  unauthorized?: string
+  /** admit 判来源不允许时的 403 文案；缺省「forbidden」。 */
+  sourceForbidden?: string
+  /** Host / 方法 / 协议标记不符的 403 文案；缺省「forbidden」。 */
+  forbidden?: string
+  /** 业务执行：返回 200 JSON 对象；抛 HttpError 按其状态码折叠，其余按 500。 */
+  handle(input: BridgeRouteInput): Promise<object> | object
+}
+
+/**
+ * 桥接路由的统一注册：宿主认证（admit）→ Host 头 → 方法 → 可信来源与子协议头
+ * （POST）→ JSON 体解析 → 业务执行；错误统一折叠为 `{ error }` JSON。
+ */
+export function registerBridgeRoute(ctx: Context, route: BridgeRoute): void {
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: route.path,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            const admission = ctx.connection.admit(req)
+            if ('rejection' in admission) {
+              writeJson(res, admission.rejection, {
+                error:
+                  admission.rejection === 403
+                    ? (route.sourceForbidden ?? 'forbidden')
+                    : (route.unauthorized ?? '请求未通过宿主认证'),
+              })
+              return
+            }
+            if (!isExpectedHost(req, ctx.webServer.host) || req.method !== route.method) {
+              writeJson(res, 403, { error: route.forbidden ?? 'forbidden' })
+              return
+            }
+            if (route.method === 'POST' && (!isTrustedFetch(req) || req.headers[route.header] !== '1')) {
+              writeJson(res, 403, { error: route.forbidden ?? 'forbidden' })
+              return
+            }
+            const url = new URL(req.url ?? '/', 'http://localhost')
+            const body = route.method === 'POST' ? await readJsonBody(req) : {}
+            const result = await route.handle({ url, body })
+            writeJson(res, 200, result)
+          } catch (error) {
+            writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
+          }
+        },
+      }),
+    `bridge: ${route.path}`,
+  )
 }

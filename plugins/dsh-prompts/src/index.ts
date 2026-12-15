@@ -1,22 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { errMsg } from '@dsh-plugins/shared'
-import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
+import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { FILE_PATH, SAVE_PATH, type PromptFile } from './shared'
 
-export const inject: string[] = ['webServer', 'systemPrompt']
+export const inject: string[] = ['webServer', 'systemPrompt', 'connection']
 
 const MAX_PROMPT_BYTES = 1024 * 1024
 
 /** 用户系统提示词正文的文件名；独立于 AGENTS.md，不进入 dsh-agent-instructions 的指令链。 */
 const PROMPT_FILE_NAME = 'system-prompt.md'
+
+/** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
+const HEADER = 'x-dsh-prompts'
 
 function revision(content: string): string {
   return createHash('sha256').update(content).digest('hex')
@@ -121,75 +123,54 @@ export function apply(ctx: Context, config: Config = {}): void {
     'dsh-prompts: system prompt section',
   )
 
-  const route = (
-    endpoint: string,
-    method: 'GET' | 'POST',
-    operation: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
-  ): void => {
-    ctx.effect(
-      () =>
-        ctx.webServer.register({
-          kind: 'exact',
-          path: endpoint,
-          handler: async (req: IncomingMessage, res: ServerResponse) => {
-            if (
-              !isExpectedHost(req, ctx.webServer.host) ||
-              req.method !== method ||
-              (method === 'POST' && (!isTrustedFetch(req) || req.headers['x-dsh-prompts'] !== '1'))
-            ) {
-              writeJson(res, 403, { error: '请求来源或方法不允许' })
-              return
-            }
-            try {
-              await operation(req, res)
-            } catch (error) {
-              writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
-            }
-          },
-        }),
-      `dsh-prompts: ${endpoint}`,
-    )
-  }
-
-  route(FILE_PATH, 'GET', async (_req, res) => {
-    writeJson(res, 200, { ...(await readPrompt(path)) })
+  registerBridgeRoute(ctx, {
+    path: FILE_PATH,
+    method: 'GET',
+    header: HEADER,
+    forbidden: '请求来源或方法不允许',
+    handle: async () => ({ ...(await readPrompt(path)) }),
   })
 
-  route(SAVE_PATH, 'POST', async (req, res) => {
-    const body = await readJsonBody(req)
-    const expected = requireRevision(body.revision)
-    if (typeof body.content !== 'string') throw new HttpError(400, '提示词内容必须是文本')
-    const content = body.content
-    if (Buffer.byteLength(content) > MAX_PROMPT_BYTES) throw new HttpError(413, '提示词超过 1 MiB')
-    await serialize(async () => {
-      const current = await readPrompt(path)
-      checkRevision(current, expected)
-      await mkdir(dirname(path), { recursive: true })
-      if (!current.exists) {
-        try {
-          await writeFile(path, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-            throw new HttpError(409, '系统提示词已在其他位置创建，请重新打开设置页后再编辑')
-          }
-          throw error
-        }
-      } else {
-        // 同目录临时文件 + rename，避免读者在写入过程中看到半截提示词。
-        const temp = join(dirname(path), `.AGENTS.md.${randomUUID()}.tmp`)
-        try {
-          const mode = (await lstat(path)).mode & 0o777
-          await writeFile(temp, content, { encoding: 'utf8', flag: 'wx', mode })
-          await rename(temp, path)
-        } finally {
+  registerBridgeRoute(ctx, {
+    path: SAVE_PATH,
+    method: 'POST',
+    header: HEADER,
+    forbidden: '请求来源或方法不允许',
+    handle: async ({ body }) => {
+      const expected = requireRevision(body.revision)
+      if (typeof body.content !== 'string') throw new HttpError(400, '提示词内容必须是文本')
+      const content = body.content
+      if (Buffer.byteLength(content) > MAX_PROMPT_BYTES) throw new HttpError(413, '提示词超过 1 MiB')
+      await serialize(async () => {
+        const current = await readPrompt(path)
+        checkRevision(current, expected)
+        await mkdir(dirname(path), { recursive: true })
+        if (!current.exists) {
           try {
-            await unlink(temp)
+            await writeFile(path, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              throw new HttpError(409, '系统提示词已在其他位置创建，请重新打开设置页后再编辑')
+            }
+            throw error
+          }
+        } else {
+          // 同目录临时文件 + rename（对齐目标文件名），避免读者看到半截提示词。
+          const temp = join(dirname(path), `.${PROMPT_FILE_NAME}.${randomUUID()}.tmp`)
+          try {
+            const mode = (await lstat(path)).mode & 0o777
+            await writeFile(temp, content, { encoding: 'utf8', flag: 'wx', mode })
+            await rename(temp, path)
+          } finally {
+            try {
+              await unlink(temp)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            }
           }
         }
-      }
-      writeJson(res, 200, { ...(await readPrompt(path)) })
-    })
+      })
+      return { ...(await readPrompt(path)) }
+    },
   })
 }
