@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConnectionRequestRejection } from '@deepseek-ai/dsh-client-connection'
 import { applyWithEngine } from '../../src/index'
 import { RemoteEngine } from '../../src/engine'
 import { ForwardRegistry } from '../../src/forwards'
@@ -53,7 +52,7 @@ interface Harness {
   profileDir: string
   homeDir: string
   engine: RemoteEngine
-  rejectRequests(rejection: ConnectionRequestRejection): void
+  rejectRequests(rejection: 401 | 403 | 503 | undefined): void
   request(
     method: string,
     path: string,
@@ -137,9 +136,9 @@ async function makeHarness(): Promise<Harness> {
     'utf8',
   )
   const registrations = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
-  let rejection: ConnectionRequestRejection
+  let rejection: 401 | 403 | 503 | undefined
   const ctx = {
-    connection: { requestRejection: () => rejection },
+    connection: { admit: () => (rejection === undefined ? { peer: undefined } : { rejection }) },
     effect: (register: () => unknown) => register(),
     webServer: {
       host: '127.0.0.1',

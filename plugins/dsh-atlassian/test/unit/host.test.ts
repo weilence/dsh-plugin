@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { apply } from '../../src/index'
 import {
   CLEAR_TOKEN_PATH,
@@ -42,8 +43,10 @@ const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin' }
 
 function makeHarness(initialSites: unknown, initialTokens: Record<string, string> = {}) {
   const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
-  const tools: { name: string; when: unknown }[] = []
+  let registry: AgentToolRegistry | undefined
   const commands: { name: string }[] = []
+  // AgentToolRegistry.set 以对象身份为 Agent 记名，假 Agent 即可驱动门控断言。
+  const agents: object[] = [{ id: 'test-agent' }]
   const rowConfig: Record<string, unknown> = { sites: initialSites }
   const entry = { options: { id: ROW_ID, name: '@weilence/dsh-atlassian' } }
   const creds = new Map<string, string>(Object.entries(initialTokens))
@@ -64,10 +67,14 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
       },
     },
     tools: {
-      register: (definition: { name: string }, options: unknown) => {
-        tools.push({ name: definition.name, when: (options as { when?: unknown }).when })
-        return () => {}
+      include: (included: AgentToolRegistry) => {
+        registry = included
       },
+    },
+    on: (_event: string, _handler: unknown) => () => {},
+    agents: {
+      list: () => agents,
+      get: () => undefined,
     },
     commands: {
       register: (definition: { name: string }) => {
@@ -133,7 +140,21 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
     return captured
   }
 
-  return { ctx, request, routes, tools, commands, rowConfig, creds, setCalls, unsetCalls }
+  // registry 由 apply 期间的 include 桩回填，用 getter 取当前值而不是返回时快照。
+  return {
+    ctx,
+    request,
+    routes,
+    get registry() {
+      return registry
+    },
+    agent: agents[0],
+    commands,
+    rowConfig,
+    creds,
+    setCalls,
+    unsetCalls,
+  }
 }
 
 const seedSite: SiteDraft = {
@@ -160,24 +181,27 @@ beforeEach(() => {
 })
 
 describe('apply 装配', () => {
-  it('注册五个工具（带 when）与 jira/conf 两个命令', async () => {
+  it('注册五个工具（经 AgentToolRegistry 门控）与 jira/conf 两个命令', async () => {
     const made = await harness([seedSite], { ATLASSIAN_ACME_TOKEN: 'tok' })
-    expect(made.tools.map((tool) => tool.name).sort()).toEqual([
+    expect(
+      made.registry
+        ?.getAll()
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual([
       'confluence_get_page',
       'confluence_search',
       'jira_get_attachment',
       'jira_get_issue',
       'jira_search',
     ])
-    const when = made.tools[0]?.when as () => boolean
-    expect(when()).toBe(true)
+    expect(made.registry?.get('jira_search', made.agent)).toBeDefined()
     expect(made.commands.map((command) => command.name).sort()).toEqual(['conf', 'jira'])
   })
 
-  it('没有任何站点可用时 when 为 false', async () => {
+  it('没有任何站点可用时 Agent 看不到工具', async () => {
     const made = await harness([seedSite])
-    const when = made.tools[0]?.when as () => boolean
-    expect(when()).toBe(false)
+    expect(made.registry?.get('jira_search', made.agent)).toBeUndefined()
   })
 })
 
@@ -238,9 +262,8 @@ describe('save 路由', () => {
     const view = res.body as unknown as SitesView
     expect(view.sites[0]?.name).toBe('acme')
     expect(view.sites[0]?.token.configured).toBe(true)
-    // 写入后 when 立即可用。
-    const when = made.tools[0]?.when as () => boolean
-    expect(when()).toBe(true)
+    // 写入后工具对所有 Agent 立即可见。
+    expect(made.registry?.get('jira_search', made.agent)).toBeDefined()
   })
 
   it('改名走 previousName：旧名移除、凭据引用随新名', async () => {

@@ -47,8 +47,8 @@
     "turn-complete"
   ],
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "node": ">=24.22.3",
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "publishConfig": {
     "access": "public",
@@ -68,7 +68,9 @@
     "@deepseek-ai/dsh-api-remotes": "catalog:",
     "@deepseek-ai/dsh-api-session-controller": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",
+    "@deepseek-ai/dsh-client-store": "catalog:",
     "@deepseek-ai/dsh-client-ui-primitives": "catalog:",
+    "@deepseek-ai/dsh-client-ui-session-status": "catalog:",
     "@deepseek-ai/dsh-client-ui-renderer": "catalog:",
     "@deepseek-ai/dsh-client-ui-session": "catalog:",
     "@deepseek-ai/dsh-client-ui-plugin-manager": "catalog:",

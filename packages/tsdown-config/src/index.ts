@@ -61,17 +61,22 @@ export default ${JSON.stringify(classMap)};`
   }
 }
 
-// client 基座 external，对齐 DSH 宿主 seed 表（packages/client/web/src/platform.ts）
+// client 基座 external，对齐 DSH 宿主模块表（0.3.0 起 React 19 由 dsh-client-ui-react
+// 承载；ui-slots / ui-primitives / ui-dockkit 是 immediately 动态插件包，包根与
+// /client 子路径都在宿主模块表上，一律外置，混进产物会启动即失败）
 const PLATFORM_CLIENT_EXTERNALS = [
   'react',
   'react/jsx-runtime',
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
-  '@deepseek-ai/dsh-client-store',
+  '@deepseek-ai/dsh-client-ui-react',
   '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-slots/client',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
   '@deepseek-ai/dsh-client-ui-dockkit',
+  '@deepseek-ai/dsh-client-ui-dockkit/client',
 ]
 
 // host 基座 external：@deepseek-ai/* 平台包一律外置（运行期由宿主供给，与 client

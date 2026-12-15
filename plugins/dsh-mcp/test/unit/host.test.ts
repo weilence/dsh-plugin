@@ -116,7 +116,7 @@ async function makeHarness(): Promise<Harness> {
   await mkdir(homeDir, { recursive: true })
   await mkdir(workspaceDir, { recursive: true })
   const registrations = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
-  let live: unknown = { entries: () => [][Symbol.iterator](), schemas: () => [] }
+  let live: unknown = { entries: () => [][Symbol.iterator](), getAll: () => [] }
   // 与真 Loader 的 Dict 形态一致：store 是普通对象（syncEntries 的占用检查
   // 走 store[id] 下标访问）。
   const loaderEntries: Record<string, FakeEntry> = Object.create(null)
@@ -234,7 +234,7 @@ describe('list 路由', () => {
       parent: {},
     })
     harness.setLive({
-      schemas: () => [{ name: 'mcp__demo__ping' }, { name: 'mcp__demo__pong' }, { name: 'mcp__other__x' }],
+      getAll: () => [{ name: 'mcp__demo__ping' }, { name: 'mcp__demo__pong' }, { name: 'mcp__other__x' }],
     })
     const response = await harness.request('GET', '/dsh-mcp/list')
     expect(response.status).toBe(200)

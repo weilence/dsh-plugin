@@ -16,7 +16,7 @@ DSH web 插件：把智谱联网搜索与网页阅读（webReader）注册为 `w
 dsh plugin --profile <name> add @weilence/dsh-zhipu-tools
 ```
 
-安装后重启宿主生效。需要宿主 0.2.2-rc.5 及以上（web 服务 provider 注册接口与 0.2.2-rc.4 起的搜索自动选择语义）。
+安装后重启宿主生效。需要宿主 0.3.0-rc.2 及以上（engines 门槛；web 服务 provider 注册接口与 0.2.2-rc.4 起的搜索自动选择语义不变）。
 
 ## 配置
 

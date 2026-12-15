@@ -33,7 +33,7 @@ pnpm watch            # 并行 watch 全部插件（配合宿主热载入）
 pnpm format           # prettier 格式化
 ```
 
-Node >= 20；包管理器固定为 pnpm（`packageManager` 字段 + corepack）。
+Node >= 24.22.3（对齐 DSH 0.3.0 的引擎要求）；包管理器固定为 pnpm（`packageManager` 字段 + corepack）。
 
 仓库结构、双 half 架构与工程约定见 [AGENTS.md](AGENTS.md)。
 

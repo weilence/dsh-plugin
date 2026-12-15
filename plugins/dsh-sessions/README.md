@@ -42,7 +42,7 @@
 
 ## 安装与启用
 
-需要 DSH `0.2.2-rc.5` 的会话、工作区、持久化及 Web 连接服务。zstd 工件的磁盘手术需要 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
+需要 DSH `0.3.0-rc.2`：宿主组合需挂载 dsh-session-store（含会话数据持久化）、dsh-workspace、会话持久化后端与 Web 连接服务。zstd 工件的磁盘手术需要 Node 22.15+ / 24 的内置 zstd 支持（官方桌面版自带）。
 
 ```bash
 dsh plugin --profile <name> add @weilence/dsh-sessions

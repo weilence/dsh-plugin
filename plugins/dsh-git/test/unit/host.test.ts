@@ -69,7 +69,7 @@ describe('Git 插件宿主路由', () => {
           return () => handlers.delete(route.path)
         },
       },
-      connection: { requestRejection: () => rejection },
+      connection: { admit: () => (rejection === undefined ? { peer: undefined } : { rejection }) },
     } as never)
   })
 

@@ -74,13 +74,16 @@ export function accountProvidersOf(builtin: readonly Provider[]): AccountProvide
   })
 }
 
-// 与官方 dsh-llm-pi-ai 的 route 缺省值一致；config.ts 的 DEFAULT_* 没有导出。
+// 与官方 dsh-llm-pi-ai config.ts 的 DEFAULT_* 对齐（包根未导出这些值；
+// 升级 pi-ai 时对照上游 config.ts 复核一遍）。
 const STREAM_IDLE_TIMEOUT_MS = 300_000
 const MAX_REQUEST_IMAGE_BYTES = 20 * 1024 * 1024
 const MAX_REQUEST_IMAGES = 50
 const IMAGE_OFFLOAD_COUNT_QUANTUM = 10
 const REQUEST_IMAGE_PIXEL_BUDGET = 2048 * 2048
 const REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
+// pi-ai 1.9 新增：聚合图片字节预算的固定除数，缺省 20。
+const REQUEST_IMAGE_BUDGET_COUNT = 20
 const LISTING_MAX_AGE_MS = 600_000
 
 interface ListingState {
@@ -452,7 +455,10 @@ export class AccountRuntime {
       maxRequestImages: MAX_REQUEST_IMAGES,
       imageOffloadCountQuantum: IMAGE_OFFLOAD_COUNT_QUANTUM,
       requestImagePixelBudget: REQUEST_IMAGE_PIXEL_BUDGET,
-      requestImageMaxBytes: REQUEST_IMAGE_MAX_BYTES,
+      // pi-ai 1.9 的 resolved 形状：requestImageMaxBytes 移出（内部映射为
+      // maxImageBytes 的单图硬上限），新增必填 requestImageBudgetCount。
+      maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
+      requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
       retryPolicy: resolveRetryPolicy(undefined, `dsh-models: provider "${key}" retryPolicy`),
       modelErrors: new Map(),
       configuredMaxTokens: new Map(),

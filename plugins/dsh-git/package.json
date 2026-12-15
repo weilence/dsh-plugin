@@ -51,8 +51,8 @@
     "repository-discovery"
   ],
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "node": ">=24.22.3",
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "publishConfig": {
     "access": "public",
@@ -63,6 +63,7 @@
     "@deepseek-ai/dsh-api-session-controller": "catalog:",
     "@deepseek-ai/dsh-client-connection": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",
+    "@deepseek-ai/dsh-client-store": "catalog:",
     "@deepseek-ai/dsh-client-ui-context-menu": "catalog:",
     "@deepseek-ai/dsh-client-ui-primitives": "catalog:",
     "@deepseek-ai/dsh-client-ui-renderer": "catalog:",
@@ -77,11 +78,11 @@
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "@types/react-test-renderer": "^18.3.1",
+    "@types/react-test-renderer": "catalog:",
     "lightningcss": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "react-test-renderer": "^18.3.1",
+    "react-test-renderer": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

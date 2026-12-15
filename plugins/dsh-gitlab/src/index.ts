@@ -2,6 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+// session/event 事件联合补入 agent-preset/selected。
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
 import { runGlab } from './glab'
@@ -30,7 +34,7 @@ export interface ApplyOptions {
   glab?: GlabStatusView
 }
 
-export const inject: string[] = ['tools', 'webServer', 'configEditor']
+export const inject: string[] = ['tools', 'agents', 'webServer', 'configEditor']
 
 /**
  * GitLab 集成的 host half：多站点配置（本插件行 config）+ glab 二进制探测，
@@ -45,19 +49,41 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
   const sites = createSitesManager(ctx, managerOptions)
   await sites.refresh()
 
-  // when 同步读快照：glab 不可用或没有任何站点时，工具整体不进模型面。
+  // 0.3.0 移除 register(tool, { when })：改用 AgentToolRegistry——glab 不可用或
+  // 没有任何站点的 Agent 看不到 glab 工具；站点集合变化（保存 / 删除，内部均已
+  // refresh）与 sites 视图刷新（携带最新 glab 探测）后对所有 Agent 重算；
+  // Agent 创建与预设切换时对单个 Agent 重算。
+  const tools = buildTools({
+    requireSite: (name) => sites.requireSite(name),
+    glabPath: () => {
+      const path = sites.glabStatus().path
+      if (path === null) throw new Error('glab 可执行文件不可用：请在插件详情页查看 glab 状态')
+      return path
+    },
+  })
+  const registry = new AgentToolRegistry()
+  for (const tool of tools) registry.register(tool)
+  const toolNames = tools.map((tool) => tool.name)
+  const syncTools = (agent: Agent): void => {
+    registry.set(agent, sites.usable() ? toolNames : [])
+  }
+  const syncAllAgents = (): void => {
+    for (const agent of ctx.agents.list()) syncTools(agent)
+  }
   ctx.effect(() => {
-    const disposers = buildTools({
-      requireSite: (name) => sites.requireSite(name),
-      glabPath: () => {
-        const path = sites.glabStatus().path
-        if (path === null) throw new Error('glab 可执行文件不可用：请在插件详情页查看 glab 状态')
-        return path
-      },
-    }).map((tool) => ctx.tools.register(tool, { when: () => sites.usable() }))
-    return () => {
-      for (const dispose of disposers) dispose()
-    }
+    ctx.tools.include(registry)
+    // 0.3.0 事件契约：处理器返回 undefined 或 Promise<undefined>。
+    ctx.on('agent/created', ({ agent }) => {
+      syncTools(agent)
+      return undefined
+    })
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'agent-preset/selected') return
+      const agent = ctx.agents.get(session.id)
+      if (agent !== undefined) syncTools(agent)
+    })
+    syncAllAgents()
+    return () => {}
   }, 'dsh-gitlab: glab tool')
 
   ctx.effect(
@@ -122,6 +148,7 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
               throw new HttpError(400, 'previousName 必须是字符串')
             }
             await sites.save({ site, previousName: body.previousName })
+            syncAllAgents()
             writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
@@ -145,6 +172,7 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
             const body = (await readJsonBody(req)) as unknown as DeleteRequest
             if (typeof body.name !== 'string' || body.name === '') throw new HttpError(400, '缺少站点名')
             await sites.remove(body.name)
+            syncAllAgents()
             writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
@@ -169,6 +197,7 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
             const site = validateSiteDraft(body.site)
             // 探测失败是结论而不是异常：200 + ok/reason 交给面板。
             writeJson(res, 200, (await testSite(sites, site, run)) as unknown as Record<string, unknown>)
+            syncAllAgents()
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
           }

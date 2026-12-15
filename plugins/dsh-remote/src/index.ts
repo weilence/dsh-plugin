@@ -355,10 +355,16 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
   }
 
   const guard = (req: IncomingMessage, res: ServerResponse, method: 'GET' | 'POST'): boolean => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection !== undefined) {
-      writeJson(res, rejection, {
-        error: rejection === 401 ? '远端请求未通过宿主认证' : '请求来源不允许',
+    // 0.3.0 起 requestRejection 并入 admit：恒返回 {peer} 或 {rejection} 对象。
+    const admission = ctx.connection.admit(req)
+    if ('rejection' in admission) {
+      writeJson(res, admission.rejection, {
+        error:
+          admission.rejection === 403
+            ? '请求来源不允许'
+            : admission.rejection === 503
+              ? '宿主认证服务暂不可用'
+              : '远端请求未通过宿主认证',
       })
       return false
     }

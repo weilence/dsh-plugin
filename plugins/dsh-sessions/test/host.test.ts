@@ -78,7 +78,9 @@ function harness(): Harness {
         return () => state.handlers.delete(route.path)
       },
     },
-    connection: { requestRejection: () => state.rejection },
+    connection: {
+      admit: () => (state.rejection === undefined ? { peer: undefined } : { rejection: state.rejection }),
+    },
   } as never)
   return state
 }

@@ -22,10 +22,10 @@
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "@types/react-test-renderer": "^18.3.1",
+    "@types/react-test-renderer": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "react-test-renderer": "^18.3.1",
+    "react-test-renderer": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

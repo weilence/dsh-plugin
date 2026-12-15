@@ -3,6 +3,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+// session/event 事件联合补入 agent-preset/selected。
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
 import { createConfluenceClient } from './confluence'
@@ -28,11 +32,11 @@ import {
   type TestResponse,
 } from './shared'
 
-export const inject: string[] = ['credentials', 'tools', 'commands', 'webServer', 'configEditor']
+export const inject: string[] = ['credentials', 'tools', 'agents', 'commands', 'webServer', 'configEditor']
 
 /**
  * Atlassian 集成的 host half：多站点配置（本插件行 config）+ 凭据（宿主凭据库，
- * 引用名可回落环境变量），注册四个只读模型工具与 /jira、/conf 两个斜杠命令，
+ * 引用名可回落环境变量），注册五个只读模型工具与 /jira、/conf 两个斜杠命令，
  * 另挂六条设置面板路由（sites / cwd 桥 / save / delete / clear-token / test）。
  * 所有读写均为现读现解析，不在进程里长期持有 token。
  */
@@ -40,14 +44,33 @@ export async function apply(ctx: Context): Promise<void> {
   const sites = createSitesManager(ctx)
   await sites.refresh()
 
-  // when 同步读快照：没有任何站点配置好凭据时，四个工具整体不进模型面。
+  // 0.3.0 移除 register(tool, { when })：改用 AgentToolRegistry——没有任何站点
+  // 配好凭据的 Agent 看不到这五个工具；站点集合变化（保存 / 删除 / 清凭据，内部
+  // 均已 refresh）后对所有 Agent 重算；Agent 创建与预设切换时对单个 Agent 重算。
+  const tools = buildTools(sites)
+  const registry = new AgentToolRegistry()
+  for (const tool of tools) registry.register(tool)
+  const toolNames = tools.map((tool) => tool.name)
+  const syncTools = (agent: Agent): void => {
+    registry.set(agent, sites.usableCount() > 0 ? toolNames : [])
+  }
+  const syncAllAgents = (): void => {
+    for (const agent of ctx.agents.list()) syncTools(agent)
+  }
   ctx.effect(() => {
-    const disposers = buildTools(sites).map((tool) =>
-      ctx.tools.register(tool, { when: () => sites.usableCount() > 0 }),
-    )
-    return () => {
-      for (const dispose of disposers) dispose()
-    }
+    ctx.tools.include(registry)
+    // 0.3.0 事件契约：处理器返回 undefined 或 Promise<undefined>。
+    ctx.on('agent/created', ({ agent }) => {
+      syncTools(agent)
+      return undefined
+    })
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'agent-preset/selected') return
+      const agent = ctx.agents.get(session.id)
+      if (agent !== undefined) syncTools(agent)
+    })
+    syncAllAgents()
+    return () => {}
   }, 'dsh-atlassian: read tools')
 
   ctx.effect(() => {
@@ -131,6 +154,7 @@ export async function apply(ctx: Context): Promise<void> {
               confluenceToken: body.confluenceToken,
               previousName: body.previousName,
             })
+            syncAllAgents()
             writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
@@ -154,6 +178,7 @@ export async function apply(ctx: Context): Promise<void> {
             const body = (await readJsonBody(req)) as unknown as DeleteRequest
             if (typeof body.name !== 'string' || body.name === '') throw new HttpError(400, '缺少站点名')
             await sites.remove(body.name)
+            syncAllAgents()
             writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })
@@ -181,6 +206,7 @@ export async function apply(ctx: Context): Promise<void> {
               throw new HttpError(400, 'product 必须是 jira 或 confluence')
             }
             await sites.clearToken(body.name, product)
+            syncAllAgents()
             writeJson(res, 200, (await sites.view()) as unknown as Record<string, unknown>)
           } catch (error) {
             writeJson(res, error instanceof HttpError ? error.status : 500, { error: errMsg(error) })

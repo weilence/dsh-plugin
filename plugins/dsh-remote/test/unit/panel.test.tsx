@@ -210,9 +210,16 @@ function localRowsFixture(): LocalRowsResponse {
 
 // ui-layout 的类型合并给 root 槽位 props 增加了 usePanelInfo 全局 seat（运行时由框架注入）；SSR 直构组件时补桩
 const usePanelInfo = (() => undefined) as unknown as UsePanelInfo
+// 0.3.0 起渲染器把 useDocumentPortal / useDocumentViewport 并入标准 props（同样由框架注入），SSR 直构时补桩
+const standardPropStubs = {
+  useDocumentPortal: () => () => null,
+  useDocumentViewport: () => ({ width: 1024, height: 768 }),
+}
 
 function renderPanel(store: RemoteStore): string {
-  return renderToStaticMarkup(createElement(RemotePanelPage, { store, t: makeT(), usePanelInfo }))
+  return renderToStaticMarkup(
+    createElement(RemotePanelPage, { store, t: makeT(), usePanelInfo, ...standardPropStubs }),
+  )
 }
 
 /** SSR 不跑 effect（startPolling / loadLocalRows 都不发生），先经 refresh 灌入状态。 */
@@ -712,7 +719,9 @@ describe('远程开发面板渲染', () => {
     api.state.mockReturnValue(stateResponse({}, [connRow()]))
     api.localRows.mockReturnValue(localRowsFixture())
     const store = await loadedStore()
-    const html = renderToStaticMarkup(createElement(RemotePanelPage, { store, t: makeT('en'), usePanelInfo }))
+    const html = renderToStaticMarkup(
+      createElement(RemotePanelPage, { store, t: makeT('en'), usePanelInfo, ...standardPropStubs }),
+    )
     expect(html).toContain('<h1>Remote development</h1>')
     expect(html).toContain('New')
     expect(html).not.toContain('新建')

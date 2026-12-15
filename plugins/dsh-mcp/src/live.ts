@@ -61,7 +61,9 @@ export async function collectLiveMcp(
   let toolNames: string[] = []
   if (tools !== undefined) {
     try {
-      toolNames = tools.schemas().map((schema) => schema.name)
+      // 0.3.0 起 schemas()/definitions() 移除；getAll() 列根注册表条目，无根注册表时
+      // 抛 TOOL_REGISTRY_UNAVAILABLE，正好落进上面的降级分支。
+      toolNames = tools.getAll().map((definition) => definition.name)
     } catch {
       toolNames = []
     }

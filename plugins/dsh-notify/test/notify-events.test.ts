@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionStatus } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { apply } from '../src/client'
 import { makeT } from './i18n'
@@ -69,6 +69,7 @@ function setup() {
       pending.set(id as SessionId, {
         running: true,
         completionUnread: false,
+        completionFailed: false,
         pendingInteraction: { key, kind, sessionId: id as SessionId },
       })
       pendingHandler()

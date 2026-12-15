@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { apply, type ApplyOptions } from '../../src/index'
 import {
   CWD_PATH,
@@ -45,11 +46,13 @@ const seedSite: SiteDraft = { name: 'yamu', url: 'https://gitlab.yamu.com' }
 
 function makeHarness(initialSites: unknown, options: ApplyOptions = { glab: GLAB }) {
   const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
-  const tools: { name: string; when: unknown }[] = []
+  let registry: AgentToolRegistry | undefined
   const rowConfig: Record<string, unknown> = { sites: initialSites }
   const entry = { options: { id: ROW_ID, name: '@weilence/dsh-gitlab' } }
   const entryRow = { entry, inherited: rowConfig, override: {} as Record<string, unknown> }
   const runCalls: unknown[] = []
+  // AgentToolRegistry.set 以对象身份为 Agent 记名，假 Agent 即可驱动门控断言。
+  const agents: object[] = [{ id: 'test-agent' }]
 
   const ctx = {
     effect: (register: () => unknown, _label?: string) => register(),
@@ -64,10 +67,14 @@ function makeHarness(initialSites: unknown, options: ApplyOptions = { glab: GLAB
       },
     },
     tools: {
-      register: (definition: { name: string }, registerOptions: unknown) => {
-        tools.push({ name: definition.name, when: (registerOptions as { when?: unknown }).when })
-        return () => {}
+      include: (included: AgentToolRegistry) => {
+        registry = included
       },
+    },
+    on: (_event: string, _handler: unknown) => () => {},
+    agents: {
+      list: () => agents,
+      get: () => undefined,
     },
     configEditor: {
       entries: () => [entry],
@@ -123,7 +130,19 @@ function makeHarness(initialSites: unknown, options: ApplyOptions = { glab: GLAB
     return captured
   }
 
-  return { ctx, request, routes, tools, rowConfig, runCalls, runGlab }
+  // registry 由 apply 期间的 include 桩回填，用 getter 取当前值而不是返回时快照。
+  return {
+    ctx,
+    request,
+    routes,
+    get registry() {
+      return registry
+    },
+    agent: agents[0],
+    rowConfig,
+    runCalls,
+    runGlab,
+  }
 }
 
 async function harness(initialSites: unknown = [seedSite], options: ApplyOptions = { glab: GLAB }) {
@@ -139,19 +158,18 @@ beforeEach(() => {
 describe('apply 装配', () => {
   it('注册 glab 工具与五条路由', async () => {
     const made = await harness()
-    expect(made.tools.map((tool) => tool.name)).toEqual(['glab'])
+    expect(made.registry?.getAll().map((tool) => tool.name)).toEqual(['glab'])
     expect([...made.routes.keys()].sort()).toEqual(
       [CWD_PATH, DELETE_PATH, SAVE_PATH, SITES_PATH, TEST_PATH].sort(),
     )
-    const when = made.tools[0]?.when as () => boolean
-    expect(when()).toBe(true)
+    expect(made.registry?.get('glab', made.agent)).toBeDefined()
   })
 
-  it('无站点或 glab 不可用时 when 为 false', async () => {
+  it('无站点或 glab 不可用时 Agent 看不到工具', async () => {
     const noSites = await harness([], { glab: GLAB })
-    expect((noSites.tools[0]?.when as () => boolean)()).toBe(false)
+    expect(noSites.registry?.get('glab', noSites.agent)).toBeUndefined()
     const noGlab = await harness([seedSite], { glab: { path: null, error: '未找到' } })
-    expect((noGlab.tools[0]?.when as () => boolean)()).toBe(false)
+    expect(noGlab.registry?.get('glab', noGlab.agent)).toBeUndefined()
   })
 })
 
