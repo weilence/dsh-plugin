@@ -122,6 +122,17 @@ describe('账号信封解析', () => {
       provider: 'zai-coding-cn',
       credential: { pat: 'p' },
     })
+    expect(
+      envelopeOf({
+        kind: 'grant',
+        payload: { v: 1, kind: 'opencode', provider: 'opencode-go', credential: {} },
+      }),
+    ).toEqual({
+      v: 1,
+      kind: 'opencode',
+      provider: 'opencode-go',
+      credential: {},
+    })
   })
 
   it('api-key 记录、null 或数组载荷、错误版本、未知 kind 与缺失 provider 都返回 undefined', () => {
@@ -451,7 +462,7 @@ describe('models.dev 目录选取', () => {
     expect(modelsDevProviderId('zai-coding-cn')).toBe('zhipuai-coding-plan')
     expect(modelsDevProviderId('zai')).toBe('zai-coding-plan')
     expect(modelsDevProviderId('kimi-coding')).toBe('kimi-code-plan-cn')
-    for (const id of ['github-copilot', 'anthropic', 'openai', 'meta', 'openrouter', 'xai']) {
+    for (const id of ['github-copilot', 'anthropic', 'openai', 'meta', 'openrouter', 'xai', 'opencode-go']) {
       expect(modelsDevProviderId(id)).toBe(id)
     }
     for (const id of ['openai-codex', 'radius', 'nope']) expect(modelsDevProviderId(id)).toBeUndefined()
@@ -672,7 +683,7 @@ describe('模型列表接口过滤', () => {
   })
 
   it('hasLiveFilter 只认接口结果代表账号可用模型的 Provider', () => {
-    for (const id of ['zai-coding-cn', 'zai', 'openrouter', 'xai', 'github-copilot']) {
+    for (const id of ['zai-coding-cn', 'zai', 'openrouter', 'xai', 'github-copilot', 'opencode-go']) {
       expect(hasLiveFilter(id)).toBe(true)
     }
     for (const id of ['anthropic', 'openai-codex', 'nope']) expect(hasLiveFilter(id)).toBe(false)

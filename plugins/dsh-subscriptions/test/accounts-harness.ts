@@ -24,6 +24,7 @@ import type { PiAiProvidersModule } from '../src/accounts/pi-ai'
 import { AccountRuntime, accountProvidersOf } from '../src/accounts/runtime'
 import { RECORD_SCOPE } from '../src/accounts/keys'
 import type { ZcodeGrant } from '../src/zhipu/zcode-login'
+import type { OpenCodeGrant } from '../src/opencode/console-login'
 
 type Listener = (...args: never[]) => void
 
@@ -89,6 +90,15 @@ export function fakeZcodeProvider(id: string, overrides: Partial<Provider> = {})
   })
 }
 
+export function fakeOpenCodeProvider(id: string, overrides: Partial<Provider> = {}): Provider {
+  return fakeProvider(id, {
+    name: `Name ${id}`,
+    baseUrl: 'https://opencode.ai/inference/v1',
+    auth: { apiKey: apiKeyAuth },
+    ...overrides,
+  })
+}
+
 export function oauthRecord(
   provider: string,
   credential: Credential = {
@@ -106,6 +116,20 @@ export function zcodeRecord(
   grant: ZcodeGrant = { accessToken: 'zcode-token', profile: { name: 'user@example.com' } },
 ): CredentialRecord {
   return { kind: 'grant', payload: { v: 1, kind: 'zcode', provider, credential: grant } }
+}
+
+export function opencodeRecord(
+  provider: string,
+  grant: OpenCodeGrant = {
+    server: 'https://opencode.ai/console',
+    accessToken: 'oc-access-1',
+    refreshToken: 'oc-refresh-1',
+    expiresAt: Date.now() + 3_600_000,
+    accountID: 'user_1',
+    email: 'user@example.com',
+  },
+): CredentialRecord {
+  return { kind: 'grant', payload: { v: 1, kind: 'opencode', provider, credential: grant } }
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {

@@ -13,6 +13,7 @@ const PROVIDER_NAMES: Record<string, Record<UiLanguage, string>> = {
   openrouter: { zh: 'OpenRouter', en: 'OpenRouter' },
   'kimi-coding': { zh: 'Kimi Code', en: 'Kimi Code' },
   xai: { zh: 'xAI（SuperGrok / X Premium）', en: 'xAI (SuperGrok / X Premium)' },
+  'opencode-go': { zh: 'OpenCode Go', en: 'OpenCode Go' },
 }
 
 export type UiLanguage = 'zh' | 'en'

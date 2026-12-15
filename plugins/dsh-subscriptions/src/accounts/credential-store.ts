@@ -27,7 +27,11 @@ export function envelopeOf(record: CredentialRecord | undefined): AccountEnvelop
   if (record?.kind !== 'grant') return undefined
   const payload = record.payload as Partial<AccountEnvelope> | null
   if (payload === null || typeof payload !== 'object') return undefined
-  if (payload.v !== 1 || (payload.kind !== 'oauth' && payload.kind !== 'zcode')) return undefined
+  if (
+    payload.v !== 1 ||
+    (payload.kind !== 'oauth' && payload.kind !== 'zcode' && payload.kind !== 'opencode')
+  )
+    return undefined
   return typeof payload.provider === 'string' ? (payload as AccountEnvelope) : undefined
 }
 

@@ -1,6 +1,6 @@
 # @weilence/dsh-subscriptions
 
-DSH web 插件：侧栏工作区列表上方新增「订阅账号」入口，点开即主区的账号面板（设置页里的同名菜单并存，两处是同一份账号目录），像官方 DeepSeek 账号一样**登录即用**——在网页登录订阅型 Provider 后，账号及其可用模型自动出现在会话的模型选择器，不需要手填 Provider / 模型 / 密钥。支持 pi-ai 自带 OAuth 的 Provider（GitHub Copilot、ChatGPT/Codex、Claude Pro/Max、OpenRouter、Kimi Code、xAI 等）与智谱 GLM Coding Plan（经 ZCode 的浏览器授权），同一 Provider 可以登录多个账号。国内智谱账号同时为官方「网页搜索与获取」页各提供一对联网搜索 / 网页阅读 provider（原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件）。
+DSH web 插件：侧栏工作区列表上方新增「订阅账号」入口，点开即主区的账号面板（设置页里的同名菜单并存，两处是同一份账号目录），像官方 DeepSeek 账号一样**登录即用**——在网页登录订阅型 Provider 后，账号及其可用模型自动出现在会话的模型选择器，不需要手填 Provider / 模型 / 密钥。支持 pi-ai 自带 OAuth 的 Provider（GitHub Copilot、ChatGPT/Codex、Claude Pro/Max、OpenRouter、Kimi Code、xAI 等）、智谱 GLM Coding Plan（经 ZCode 的浏览器授权）与 OpenCode Go（经 OpenCode Console 的设备授权），同一 Provider 可以登录多个账号。国内智谱账号同时为官方「网页搜索与获取」页各提供一对联网搜索 / 网页阅读 provider（原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件）。
 
 API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，两页并存。
 
@@ -23,17 +23,22 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担，�
 
 ### 支持的 Provider
 
-| Provider                                      | 登录方式              | 模型清单                                              | 用量                         |
-| --------------------------------------------- | --------------------- | ----------------------------------------------------- | ---------------------------- |
-| 智谱 GLM Coding Plan（国内，`zai-coding-cn`） | ZCode 浏览器授权      | models.dev 目录，经 `/models` 过滤                    | 5 小时 / 每周 / 工具调用额度 |
-| Z.ai GLM Coding Plan（国际，`zai`）           | ZCode 浏览器授权      | models.dev 目录，经 `/models` 过滤                    | —                            |
-| GitHub Copilot                                | pi-ai OAuth（设备码） | models.dev 目录，经 `/models` 过滤                    | 套餐高级请求额度             |
-| ChatGPT / Codex（`openai-codex`）             | pi-ai OAuth           | pi-ai 内置目录（models.dev 未收录）                   | 订阅限额窗口                 |
-| Claude Pro/Max、OpenAI、Kimi Code、xAI 等     | pi-ai OAuth           | models.dev 目录；OpenRouter / xAI 另经 `/models` 过滤 | —                            |
+| Provider                                      | 登录方式                  | 模型清单                                              | 用量                         |
+| --------------------------------------------- | ------------------------- | ----------------------------------------------------- | ---------------------------- |
+| 智谱 GLM Coding Plan（国内，`zai-coding-cn`） | ZCode 浏览器授权          | models.dev 目录，经 `/models` 过滤                    | 5 小时 / 每周 / 工具调用额度 |
+| Z.ai GLM Coding Plan（国际，`zai`）           | ZCode 浏览器授权          | models.dev 目录，经 `/models` 过滤                    | —                            |
+| GitHub Copilot                                | pi-ai OAuth（设备码）     | models.dev 目录，经 `/models` 过滤                    | 套餐高级请求额度             |
+| ChatGPT / Codex（`openai-codex`）             | pi-ai OAuth               | pi-ai 内置目录（models.dev 未收录）                   | 订阅限额窗口                 |
+| OpenCode Go（`opencode-go`）                  | OpenCode Console 设备授权 | models.dev 目录，经 `/models` 过滤                    | —                            |
+| Claude Pro/Max、OpenAI、Kimi Code、xAI 等     | pi-ai OAuth               | models.dev 目录；OpenRouter / xAI 另经 `/models` 过滤 | —                            |
 
 模型清单以 models.dev 目录为准（只收文本输出的对话模型，剔除已标记 deprecated 的条目），比 pi-ai 内置目录更新；有模型列表接口的 Provider 再按接口返回过滤。pi-ai 认识的模型沿用 pi-ai 的协议定义，pi-ai 尚未收录的（如 Copilot 的 mai-code-2、智谱的 glm-5.4）按同族模型的协议合成，推理档位取自 models.dev。
 
 Provider 的名字随界面语言：账号列表、登录弹窗与模型选择器显示的是同一个名字（中文界面「智谱 GLM Coding Plan」，英文界面「Zhipu GLM Coding Plan」）。宿主刚启动、页面连上来之前，模型选择器先显示英文名。
+
+### OpenCode Go 的凭据链
+
+OpenCode Go 是 OpenCode Console 的订阅（订阅后按用量吃开放权重模型）。登录走 Console 的设备授权（与官方 `@opencode/console` 连接器同一协议、同一 client id）：点「添加账号」后浏览器打开 Console 登录页，批准后本侧按 RFC 8628 轮询到 access / refresh 令牌，凭据自动落位——全程没有需要复制粘贴的 API Key。模型请求直接用 access token（临期自动用 refresh token 续期并写回凭据记录）；OpenCode 尚无公开的限额查询接口，用量胶囊暂不显示该账号。
 
 ### 智谱账号的凭据链
 

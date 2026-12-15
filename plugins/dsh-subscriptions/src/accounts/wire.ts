@@ -3,8 +3,8 @@ export const USAGE_PATH = '/dsh-subscriptions/accounts/usage'
 /** 界面语言上报改的是模型选择器里的路由名，不只服务账号目录，所以不挂在 ACCOUNTS_PATH 下。 */
 export const LOCALE_PATH = '/dsh-subscriptions/locale'
 
-/** 账号凭据的来源：oauth = pi-ai 自带的 Provider 登录；zcode = 智谱的 ZCode 轮询登录。 */
-export type AccountKind = 'oauth' | 'zcode'
+/** 账号凭据的来源：oauth = pi-ai 自带的 Provider 登录；zcode = 智谱的 ZCode 轮询登录；opencode = OpenCode Console 的设备授权。 */
+export type AccountKind = 'oauth' | 'zcode' | 'opencode'
 
 export interface AccountProviderWire {
   id: string

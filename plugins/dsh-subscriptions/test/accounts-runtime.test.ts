@@ -16,14 +16,18 @@ import type {
 } from '../src/catalog/types'
 import { issueProjectToken } from '../src/zhipu/project-token'
 import { zcodeLogin } from '../src/zhipu/zcode-login'
+import type { OpenCodeGrant } from '../src/opencode/console-login'
+import { consoleLogin, refreshConsoleToken } from '../src/opencode/console-login'
 import {
   createRuntime,
   fakeHost,
   fakeModel,
+  fakeOpenCodeProvider,
   fakeOAuth,
   fakeProvider,
   fakeZcodeProvider,
   jsonResponse,
+  opencodeRecord,
   oauthRecord,
   zcodeRecord,
 } from './accounts-harness'
@@ -37,6 +41,12 @@ vi.mock('../src/zhipu/zcode-login', async (importOriginal) => ({
 vi.mock('../src/zhipu/project-token', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/zhipu/project-token')>()),
   issueProjectToken: vi.fn(),
+}))
+
+vi.mock('../src/opencode/console-login', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/opencode/console-login')>()),
+  consoleLogin: vi.fn(),
+  refreshConsoleToken: vi.fn(),
 }))
 
 const CONFLICT = '路由键已被其他适配器占用（如同名的手填 Provider），请先删除或改名'
@@ -66,6 +76,8 @@ const adaptersUpdated = (host: FakeHost) =>
 beforeEach(() => {
   vi.mocked(zcodeLogin).mockReset()
   vi.mocked(issueProjectToken).mockReset()
+  vi.mocked(consoleLogin).mockReset()
+  vi.mocked(refreshConsoleToken).mockReset()
 })
 
 afterEach(() => {
@@ -73,18 +85,20 @@ afterEach(() => {
 })
 
 describe('accountProvidersOf', () => {
-  it('收录自带 OAuth 的 Provider 与智谱两个登录 Provider，跳过纯 API Key 的', () => {
+  it('收录自带 OAuth 的 Provider、智谱两个登录 Provider 与 OpenCode Go，跳过其余纯 API Key 的', () => {
     const apiKey = { name: 'API Key', resolve: async () => undefined }
     const providers = accountProvidersOf([
       fakeProvider('github-copilot'),
       fakeProvider('zai-coding-cn', { auth: { apiKey } }),
       fakeProvider('zai'),
       fakeProvider('deepseek', { auth: { apiKey } }),
+      fakeOpenCodeProvider('opencode-go'),
     ])
     expect(providers.map((provider) => [provider.id, provider.kind, provider.loginLabel])).toEqual([
       ['github-copilot', 'oauth', 'Sign in'],
       ['zai-coding-cn', 'zcode', 'Name zai-coding-cn'],
       ['zai', 'zcode', 'Name zai'],
+      ['opencode-go', 'opencode', 'Name opencode-go'],
     ])
     expect(providers[1]?.zcode).toEqual({ loginProvider: 'bigmodel', family: 'bigmodel' })
     expect(providers[2]?.zcode).toEqual({ loginProvider: 'zai', family: 'zai' })
@@ -653,6 +667,224 @@ describe('智谱账号', () => {
     })
     await runtime.zhipuCredential(key)
     expect(vi.mocked(issueProjectToken)).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('OpenCode 账号', () => {
+  const key = 'opencode-go'
+  const grant = (overrides: Partial<OpenCodeGrant> = {}): OpenCodeGrant => ({
+    server: 'https://opencode.ai/console',
+    accessToken: 'oc-access-1',
+    refreshToken: 'oc-refresh-1',
+    expiresAt: Date.now() + 3_600_000,
+    accountID: 'user_1',
+    email: 'dev@example.com',
+    ...overrides,
+  })
+  const effort = (...values: string[]): ModelsDevReasoningOption => ({ type: 'effort', values })
+  const devModel = (id: string, extra: Partial<ModelsDevModel> = {}): ModelsDevModel => ({
+    id,
+    name: `dev ${id}`,
+    type: undefined,
+    status: undefined,
+    reasoning: false,
+    reasoningOptions: [],
+    modalities: { input: ['text'], output: ['text'] },
+    limit: { context: undefined, output: undefined },
+    ...extra,
+  })
+  const devCatalog = (models: ModelsDevModel[]): ModelsDevCatalog => {
+    const provider = { id: key, name: key, models }
+    return { providers: [provider], providerById: new Map([[key, provider]]) }
+  }
+
+  function setup(
+    grantOverrides: Partial<OpenCodeGrant> = {},
+    providerOverrides: Partial<Parameters<typeof fakeOpenCodeProvider>[1]> = {},
+  ) {
+    const host = fakeHost()
+    const listing = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ data: [{ id: 'glm-5.3' }, { id: 'glm-5.4' }, { id: 'glm-live' }] }),
+    )
+    const catalog = devCatalog([
+      devModel('glm-5.3'),
+      devModel('glm-5.4', {
+        name: 'GLM-5.4',
+        reasoning: true,
+        reasoningOptions: [effort('low', 'high')],
+        limit: { context: 200_000, output: 32_768 },
+      }),
+      devModel('glm-5.2', { status: 'deprecated' }),
+    ])
+    const provider = fakeOpenCodeProvider(key, {
+      getModels: () => [
+        fakeModel('glm-5.3', { reasoning: true, thinkingLevelMap: { high: 'high' } }),
+        fakeModel('glm-4.6v'),
+      ],
+      ...providerOverrides,
+    })
+    const runtime = createRuntime(host, [provider], { fetch: listing, modelsDev: () => catalog })
+    host.putAccount(key, opencodeRecord(key, grant(grantOverrides)))
+    return { host, listing, runtime }
+  }
+
+  it('设备授权登录写成 opencode 信封：通知带 openLink 提示，账号目录后缀是登录邮箱', async () => {
+    const host = fakeHost()
+    const runtime = createRuntime(host, [fakeOpenCodeProvider(key)])
+    const signedIn = grant()
+    vi.mocked(consoleLogin).mockImplementationOnce(async ({ notify }) => {
+      notify({
+        message: '打开此页面完成 OpenCode 登录',
+        url: 'https://opencode.ai/console/device?user_code=X',
+        hint: 'openLink',
+      })
+      return signedIn
+    })
+    expect(runtime.startAccount(key)).toBe(key)
+    expect(await settled(runtime)).toEqual([
+      {
+        kind: 'notice',
+        message: '打开此页面完成 OpenCode 登录',
+        url: 'https://opencode.ai/console/device?user_code=X',
+        hint: 'openLink',
+        seq: 1,
+      },
+      { kind: 'outcome', status: 'authorized', seq: 2 },
+    ])
+    expect(host.records.get(`dsh-subscriptions/${key}`)).toEqual({
+      kind: 'grant',
+      payload: { v: 1, kind: 'opencode', provider: key, credential: signedIn },
+    })
+    await runtime.sync()
+    expect(runtime.directory().accounts[0]).toMatchObject({
+      key,
+      provider: key,
+      displayName: 'OpenCode Go (dev@example.com)',
+      suffix: 'dev@example.com',
+    })
+  })
+
+  it('临期刷新：过滤接口拿到新令牌，换得的令牌写回凭据记录，有效期内不重复刷新', async () => {
+    let refreshCount = 0
+    vi.mocked(refreshConsoleToken).mockImplementation(async () => {
+      refreshCount += 1
+      return {
+        accessToken: `oc-access-${refreshCount + 1}`,
+        refreshToken: `oc-refresh-${refreshCount + 1}`,
+        expiresAt: Date.now() + 3_600_000,
+      }
+    })
+    const { host, listing, runtime } = setup({ expiresAt: Date.now() + 60_000 })
+    await runtime.sync()
+    await listed(runtime, key)
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledWith({
+      server: 'https://opencode.ai/console',
+      refreshToken: 'oc-refresh-1',
+      fetch: listing,
+    })
+    expect(listing.mock.calls[0]?.[0]).toBe('https://opencode.ai/inference/v1/models')
+    expect(new Headers(listing.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer oc-access-2')
+    expect(host.records.get(`dsh-subscriptions/${key}`)).toMatchObject({
+      kind: 'grant',
+      payload: { kind: 'opencode', credential: { accessToken: 'oc-access-2', refreshToken: 'oc-refresh-2' } },
+    })
+    // 写回经事件触发 sync，账号信封随后就是新令牌。
+    await runtime.sync()
+    await host.registered?.listModels(key)
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(1)
+    // 越过提前量窗口后「刷新模型」再刷新一次。
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_500_000)
+    await runtime.refreshListing(key)
+    await listed(runtime, key)
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(2)
+    expect(new Headers(listing.mock.calls[1]?.[1]?.headers).get('authorization')).toBe('Bearer oc-access-3')
+  })
+
+  it('模型请求以 AUTH 失败结束时强制刷新，下一次请求换上新令牌', async () => {
+    const rejected: AssistantMessage = {
+      role: 'assistant',
+      content: [],
+      api: 'openai-completions',
+      provider: key,
+      model: 'glm-5.3',
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'error',
+      errorMessage: '401 {"error":{"message":"invalid api key"}}',
+      timestamp: Date.now(),
+    }
+    vi.mocked(refreshConsoleToken).mockResolvedValue({
+      accessToken: 'oc-access-2',
+      refreshToken: 'oc-refresh-2',
+      expiresAt: Date.now() + 3_600_000,
+    })
+    const { host, runtime } = setup(
+      {},
+      {
+        streamSimple: () => {
+          const stream = new AssistantMessageEventStream()
+          stream.push({ type: 'error', reason: 'error', error: rejected })
+          return stream
+        },
+      },
+    )
+    await runtime.sync()
+    await listed(runtime, key)
+    const adapter = host.registered
+    if (adapter === undefined) throw new Error('适配器未注册')
+    const chunks = []
+    for await (const chunk of adapter.stream({
+      provider: key,
+      model: 'glm-5.3',
+      messages: [
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } },
+      ],
+    } as unknown as GenerateOptions)) {
+      chunks.push(chunk)
+    }
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: 'AUTH' } },
+    })
+    await adapter.listModels(key)
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(refreshConsoleToken).mock.calls[0]?.[0]).toMatchObject({ refreshToken: 'oc-refresh-1' })
+  })
+
+  it('刷新被拒按缺凭据处理：模型层拿到空清单，等用户重新登录', async () => {
+    vi.mocked(refreshConsoleToken).mockRejectedValue(new Error('OpenCode 登录已失效，请重新登录'))
+    const { host, runtime } = setup({ expiresAt: Date.now() + 60_000 })
+    await runtime.sync()
+    await listed(runtime, key)
+    expect(await host.registered?.listModels(key)).toEqual([])
+  })
+
+  it('并发取令牌合并为一次刷新（refresh token 不能并发换新）', async () => {
+    let release!: () => void
+    vi.mocked(refreshConsoleToken).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              accessToken: 'oc-access-2',
+              refreshToken: 'oc-refresh-2',
+              expiresAt: Date.now() + 3_600_000,
+            })
+        }),
+    )
+    const { host, runtime } = setup({ expiresAt: Date.now() + 60_000 })
+    await runtime.sync()
+    const listing = runtime.refreshListing(key)
+    const models = host.registered?.listModels(key)
+    release()
+    await Promise.all([listing, models])
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(1)
   })
 })
 

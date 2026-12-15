@@ -6,7 +6,7 @@
 
 - 订阅账号插件（面板 id `dsh-subscriptions`：侧栏 `sidebar.panellist` 入口 + 主区 `main` 全局面板页与设置页 `settings.section` 面板并存，标题「订阅账号」）：用户在网页登录订阅型 Provider，host half 在运行期把账号注册为 `ctx.llm` 路由（`registerAdapter`），模型清单随之出现在会话的模型选择器；不写任何 `llm-pi-ai` 设置。
 - 国内智谱账号（`zai-coding-cn`）另向 `ctx.web` 注册一对网页搜索 / 阅读 provider，成为官方「网页搜索与获取」设置页可点名的后端（见「网页搜索与获取」节）；原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件。
-- 登录来源两类：`oauth` = pi-ai 内置 Provider 自带的 OAuth（github-copilot / openai-codex / anthropic / openrouter / kimi-coding / xai / meta 等）；`zcode` = 智谱两个 Provider（`zai-coding-cn` / `zai`）在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权。
+- 登录来源三类：`oauth` = pi-ai 内置 Provider 自带的 OAuth（github-copilot / openai-codex / anthropic / openrouter / kimi-coding / xai / meta 等）；`zcode` = 智谱两个 Provider（`zai-coding-cn` / `zai`）在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权；`opencode` = OpenCode Go（`opencode-go`）在 pi-ai 里也只有 API Key，登录走 OpenCode Console 的设备授权（与官方 `@opencode/console` 连接器同一协议与 client id，浏览器批准后凭据自动落位，无 Key 可贴）。
 - 同一 Provider 支持多个账号：路由键自动编号（`<providerId>`、`<providerId>-2`、`-3`…），添加时不给账号起名；账号靠登录身份区分——智谱账号的路由名带登录用户名，没有用户名的 OAuth 账号用序号。
 - 官方「模型」设置页（`ui-settings-models`）原样并存：API Key 型 Provider 在那里手填；路由键与官方手填 Provider 同名时本插件的账号报冲突，不改名、不抢占。
 - 职责边界：host half 拥有全部凭据与协议（登录、PAT 签发、清单拉取、用量查询）；client half 只做展示与交互。
@@ -39,6 +39,7 @@
 - `src/accounts/wire.ts`：Host↔client 的 isomorphic wire 契约与路径常量（client 经 type-only 引用共享）。
 - `src/zhipu/zcode-login.ts`：ZCode 浏览器授权登录——init 取授权地址，凭 poll_token 轮询结果（不需要本机回调服务器）。
 - `src/zhipu/project-token.ts`：智谱项目 PAT 签发链——定位个人项目 → 复用 / 创建 `zcode-api-key` → 签发短期访问令牌。
+- `src/opencode/console-login.ts`：OpenCode Console 的设备授权登录与令牌续期——`/auth/device/code` 取授权地址（允许相对路径，按 server 解析且必须同源），按 RFC 8628 轮询 `/auth/device/token`（`slow_down` 加间隔、5xx / 断网下一轮再试），续期走同一端点的 `refresh_token` 授权。
 - `src/mirror.ts`：models.dev 目录镜像——GET + If-None-Match、6 小时周期、退避重试、快照持久化到 `$DSH_HOME/cache/dsh-subscriptions/`；快照变化（装载持久化快照 / 远端更新）经 `onChange` 通知清单层重建，目录本体不下发给 client。
 - `src/catalog/`：models.dev wire 解析（parse）与类型（types）。
 - `src/usage/`：按账号路由键查询的 Provider 分型用量（zhipu / codex / copilot 适配 + 服务层缓存，语义见「用量适配与展示语义」）。
@@ -52,9 +53,9 @@
 
 ## 账号模型与凭据契约
 
-- 一条账号 = 一条凭据记录 `dsh-subscriptions/<routeKey>`（`kind: 'grant'`），载荷 `AccountEnvelope`：`{ v: 1, kind: 'oauth' | 'zcode', provider: <pi-ai providerId>, credential }`。`credential` 对 oauth 账号是 pi-ai 的 `OAuthCredential`（由 pi-ai `Models.login` 自己写入，令牌刷新也在 pi-ai 的存储锁内完成），对 zcode 账号是 `ZcodeGrant`（`{ accessToken, refreshToken?, profile: { name } }`）。
+- 一条账号 = 一条凭据记录 `dsh-subscriptions/<routeKey>`（`kind: 'grant'`），载荷 `AccountEnvelope`：`{ v: 1, kind: 'oauth' | 'zcode' | 'opencode', provider: <pi-ai providerId>, credential }`。`credential` 对 oauth 账号是 pi-ai 的 `OAuthCredential`（由 pi-ai `Models.login` 自己写入，令牌刷新也在 pi-ai 的存储锁内完成），对 zcode 账号是 `ZcodeGrant`（`{ accessToken, refreshToken?, profile: { name } }`），对 opencode 账号是 `OpenCodeGrant`（`{ server, accessToken, refreshToken, expiresAt, accountID, email? }`，续期换得的令牌写回记录）。
 - 记录 id 即路由键，自动编号：首个账号占 `<providerId>`，再添加依次取 `-2`、`-3`…（避开已有账号与其他适配器占用的键）。添加时不让用户起名：记录键在登录开始前就必须定下（登录流程与凭据写入都按它登记），而登录身份要到登录完成才知道；键的每段也只允许 `^[a-z][a-z0-9-]*$`，放不了用户名。旧版本创建的 `<providerId>-<标识>` 记录仍是合法路由键，照常工作。
-- 登录身份只有智谱账号有：zcode 信封的 `profile.name` 是智谱用户名。OAuth 账号的凭据由 pi-ai 写入，只存令牌（Copilot 另有 `enterpriseUrl`、Codex 另有不透明的 `accountId`），没有可读的用户名。
+- 登录身份智谱与 OpenCode 账号有：zcode 信封的 `profile.name` 是智谱用户名，opencode 信封的 `email` 是 Console 登录邮箱。OAuth 账号的凭据由 pi-ai 写入，只存令牌（Copilot 另有 `enterpriseUrl`、Codex 另有不透明的 `accountId`），没有可读的用户名。
 - 账号集合完全由记录推导：`sync()` 读全部记录、只认本 scope 且信封合法且 Provider 在登录目录里的条目；记录增删改（登录成功、令牌轮换、退出）都经 `credentials/record-updated` 触发 `sync()`。
 - 其他 `provider` 字段未知或信封不合法的记录被忽略（面板不显示、不注册）。
 
@@ -80,6 +81,7 @@
 - 发起（`begin`）：同一时刻只允许一个尝试（409）；已有账号的登录若在别处（如官方授权面）进行中也拒绝（409）。尝试经 `ctx.authorization.begin({ key, interaction: relay })` 运行，预检失败同步应答，异步结局以 `outcome` 事件抵达。
 - oauth 账号：`runLogin` 装一个只含被登录 Provider 的 pi-ai 集合（`builtinModels` + `setProvider({...family, id: key})`），调用 `collection.login(key, 'oauth', …)`——pi-ai 的登录事件经 `flows.ts` 转写成通知 / 问题，凭据由 pi-ai 经共享存储写进 `dsh-subscriptions/<key>`（记录尚不存在时按登记的登录目标建信封），seam 通过 `credentials/record-updated` 确认提交。
 - zcode 账号：`zcodeLogin` → `session.commit({ kind: 'grant', payload: <zcode 信封> })`。
+- opencode 账号：`consoleLogin` → 登录即播种内存令牌缓存（登录后的首个请求不白白刷新）→ `session.commit({ kind: 'grant', payload: <opencode 信封> })`。
 - 结算：`authorized`（记录已提交）/ `cancelled`（人拒绝或信号撤回）/ `failed`（带原因）；没有留下记录的尝试释放它预订的路由键与登录流程，记录出现后 `sync()` 重新登记流程。
 - 面板侧：`SignInDialog` 只驱动一个尝试——zcode 账号固定显示「在浏览器里登录智谱并完成授权」+ 授权链接，不显示 Host 的中文说明；oauth 账号显示 Provider 的说明与链接 / 设备码；待应答问题按 text / secret / select 三种输入呈现。
 
@@ -94,10 +96,10 @@
 
 ## 模型清单
 
-- 来源是 models.dev 目录：按账号 Provider 取目录（`MODELS_DEV_PROVIDER`：`zai-coding-cn`→`zhipuai-coding-plan`、`zai`→`zai-coding-plan`、`kimi-coding`→`kimi-code-plan-cn`，`github-copilot` / `anthropic` / `openai` / `meta` / `openrouter` / `xai` 同名），只留文本输出的对话模型（排除显式的 embedding / image / video 等类型与非 text 输出）与未标记 `deprecated` 的条目。pi-ai 内置目录里有、models.dev 没收录的模型不再出现。`openai-codex`、`radius` models.dev 未收录：设计内只有 pi-ai 内置目录，不标降级。
+- 来源是 models.dev 目录：按账号 Provider 取目录（`MODELS_DEV_PROVIDER`：`zai-coding-cn`→`zhipuai-coding-plan`、`zai`→`zai-coding-plan`、`kimi-coding`→`kimi-code-plan-cn`，`github-copilot` / `anthropic` / `openai` / `meta` / `openrouter` / `xai` / `opencode-go` 同名），只留文本输出的对话模型（排除显式的 embedding / image / video 等类型与非 text 输出）与未标记 `deprecated` 的条目。pi-ai 内置目录里有、models.dev 没收录的模型不再出现。`openai-codex`、`radius` models.dev 未收录：设计内只有 pi-ai 内置目录，不标降级。
 - 模型定义：pi-ai 内置目录认识的模型原样沿用 pi-ai 的定义——协议参数按端点调过，推理档位表不拿 models.dev 的覆盖（pi-ai 会按端点把个别档位显式置 `null`，如 Copilot 的 claude-fable-5 不能关闭思考、mai-code-1.1-flash 不开放 xhigh / max）；pi-ai 不认识的以同族内置模型为协议模板合成（`templateFor`：与 id 逐位相同的前缀 token 数优先，其次共有 token 数，并列取目录里靠后的），id / 名称 / 容量 / 输入 / 推理取 models.dev，成本记 0，模板的缓存与采样参数不外推。找不到同族模板（首个 token 就不同）的模型无法判定协议，跳过并记宿主日志。
 - 推理档位：合成模型的 `thinkingLevelMap` 按 models.dev 的 `reasoning_options.effort` 值推导，约定与 pi-ai 自己的档位表一致——支持的档位映射到同名线上值、`none` 对应 `off`、其余显式 `null`；没有 effort（toggle / budget_tokens）或模板协议不承载 `reasoning_effort`（`supportsReasoningEffort: false`）的按开关处理、不编档位表。档位经 pi-ai 的 `getSupportedThinkingLevels` 抵达宿主模型选择器，也随账号目录下发（`models[].levels`）。
-- 过滤：有模型列表接口、且接口结果代表该账号可用模型的 Provider（`LIVE_FILTER_PROVIDERS`：`zai-coding-cn` / `zai` / `openrouter` / `xai` / `github-copilot`）用账号的有效凭据 `GET {baseUrl}/models` 取 id 集合，目录清单只留接口里有的；请求带 Provider 内置模型的请求头（Copilot 要求客户端标识头）。接口失败只是不过滤（宿主日志，不标降级）；过滤后为空视为接口结果对不上，同样不过滤。
+- 过滤：有模型列表接口、且接口结果代表该账号可用模型的 Provider（`LIVE_FILTER_PROVIDERS`：`zai-coding-cn` / `zai` / `openrouter` / `xai` / `github-copilot` / `opencode-go`）用账号的有效凭据 `GET {baseUrl}/models` 取 id 集合，目录清单只留接口里有的；请求带 Provider 内置模型的请求头（Copilot 要求客户端标识头）。接口失败只是不过滤（宿主日志，不标降级）；过滤后为空视为接口结果对不上，同样不过滤。过滤接口与模型请求不同源的 Provider 走 `LIVE_FILTER_BASE_URL` 覆盖（`opencode-go` 的模型请求在 `/inference/go/*`，清单在公开的 `/inference/v1`）。
 - 降级：models.dev 未就绪（镜像尚无快照）时暂用 pi-ai 内置目录并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样暂用并带 `catalog_empty`。面板以警示胶囊呈现，正常状态没有来源标签。
 - 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`。
 
@@ -114,6 +116,12 @@
 - 签发三步（`issueProjectToken`）：`GET /api/biz/customer/getCustomerInfo`（裸 `Authorization: <登录令牌>`）定位项目——排除团队项目（`projectType` 为 `2`），优先名含「默认机构 / 默认项目」的一组；`GET|POST …/organization/{org}/projects/{project}/api_keys` 复用或创建名为 `zcode-api-key` 的 Key；`POST …/api_keys/{id}/access_tokens`（`Bearer`，`clientType: 'zcode'`）换 PAT，有效期取 `expiresIn` 与 `expiresAt` 的较小者。
 - 请求鉴权：PAT 同时作为 `resolveApiKey` 的结果与 pi-ai `apiKey` 选项供给官方适配器——pi-ai 的 `Models.streamSimple` 发请求前先解析鉴权，缺任一侧都会判「未配置」。
 - 缓存：PAT 按登录令牌缓存在内存；距过期不足 120 秒时带原位置（org / project / key）重新签发，登录令牌更换后不复用旧位置；模型请求以 `AUTH` 失败结束时立即作废，下一次请求重新签发。签发失败归 `MISSING_CREDENTIAL`。
+
+## OpenCode 账号的令牌链
+
+- 模型请求与账号鉴权旁路（`/models` 过滤）都用内存缓存的 access token：距 `expiresAt` 不足 120 秒（与智谱 PAT 的提前量一致）、缓存被 `AUTH` 失败作废（占位条目）或凭据里的令牌已临期时，用 refresh token 走 Console 的 `/auth/device/token`（`refresh_token` 授权）续期，换得的令牌写回凭据记录（记录已消失或换人则不写回）。缓存缺失时信任凭据里未临期的令牌——重启后的首个请求不白白刷新。
+- refresh 已失效（服务端 `invalid_grant`）按 `MISSING_CREDENTIAL` 报错：模型层拿到空清单 / 明确错误，账号行的「重新登录」即恢复；不静默退出账号。
+- OpenCode 尚无公开的限额查询接口（上游 issue 仍开放）：该账号不接用量适配，行为与其他无适配 Provider 一致。
 
 ## 用量适配与展示语义
 
@@ -138,3 +146,4 @@
 - 拍板决策：Codex 用量直连 `/backend-api/wham/usage` 是权宜方案——当前 DSH 没有由 `llm-pi-ai` 提供的只读用量接口；后续若宿主提供，应优先移除这段直连。
 - 拍板决策：网页搜索 / 阅读 provider 按账号一对、id 内嵌路由键、标题带账号标识（原 dsh-zhipu-tools 是插件级单 provider + 环境变量 Key）——多账号各自点名、计费归属清晰；「单 provider、调用时挑账号」被否：账号选择对用户不可见，下拉也无法区分账号。provider 随记录生灭、`available()` 恒真：账号退出即注销，比凭据缺席标记更直白。`zai` 国际账号暂缓——MCP 端点未验证，不猜端点。
 - 拍板决策：订阅模型的默认推理档为最高档——profile 级只能单值，oauth 账号模型异族（Claude 封顶 high、GPT 系有 xhigh/max）硬设会大面积退回无默认，所以 provider 级 `reasoning` 只给同族的智谱账号（glm 全系 max），其余账号靠 `resolveModel` 出口按模型改写。代价：默认烧档更快，额度消耗显著上升；用户已明确接受。官方 seam 对模型不支持的已配置档位退回「无默认」而非报错，共同最高档的取法保证了全模型合法。
+- 拍板决策：OpenCode Go 复刻官方 `@opencode/console` 连接器的设备授权（同一 client id `opencode-console-cli`）——浏览器批准后令牌自动落位，无 Key 可贴；access token 直接作为模型请求的凭据（官方连接器对 DSH 的集成正是把登录态令牌当 API key 解析），临期或被拒才刷新。「登录后调 Console API 程序化创建 Personal API Key」暂不做：没有证据表明 inference/go 拒绝登录态令牌，端到端实测拒绝再补。models.dev 的 `-free` 模型仅限 OpenCode 客户端内使用（API 调用 403）：先用公开的 `/inference/v1/models` 过滤，接口对不上时回退不过滤（既有语义）。

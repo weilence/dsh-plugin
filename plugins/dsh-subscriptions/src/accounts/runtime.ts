@@ -19,6 +19,8 @@ import { WebError } from '@deepseek-ai/dsh-web'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import type { ModelsDevCatalog } from '../catalog/types'
+import type { OpenCodeGrant } from '../opencode/console-login'
+import { consoleLogin, refreshConsoleToken } from '../opencode/console-login'
 import type { ProjectAccessToken, ZhipuFamily } from '../zhipu/project-token'
 import { issueProjectToken, PAT_REFRESH_LEAD_MS } from '../zhipu/project-token'
 import { ZhipuWebRegistry } from '../web/registry'
@@ -32,6 +34,7 @@ import {
   buildAccountModels,
   fetchLiveModelIds,
   hasLiveFilter,
+  LIVE_FILTER_BASE_URL,
   modelsDevModels,
   modelsDevProviderId,
 } from './listing'
@@ -66,14 +69,19 @@ const ZCODE_PROVIDERS: Record<string, { loginProvider: ZcodeLoginProvider; famil
   zai: { loginProvider: 'zai', family: 'zai' },
 }
 
+// OpenCode Go 在 pi-ai 里也只有 API Key：登录走 Console 的设备授权，浏览器批准后凭据自动落位。
+const OPENCODE_PROVIDERS = new Set(['opencode-go'])
+
 export function accountProvidersOf(builtin: readonly Provider[]): AccountProvider[] {
   return builtin.flatMap((family): AccountProvider[] => {
     const zcode = ZCODE_PROVIDERS[family.id]
     if (zcode !== undefined) return [{ id: family.id, kind: 'zcode', loginLabel: family.name, family, zcode }]
     const oauth = family.auth.oauth
-    return oauth === undefined
-      ? []
-      : [{ id: family.id, kind: 'oauth', loginLabel: oauth.loginLabel ?? oauth.name, family }]
+    if (oauth !== undefined)
+      return [{ id: family.id, kind: 'oauth', loginLabel: oauth.loginLabel ?? oauth.name, family }]
+    if (OPENCODE_PROVIDERS.has(family.id) && family.auth.apiKey?.login !== undefined)
+      return [{ id: family.id, kind: 'opencode', loginLabel: family.name, family }]
+    return []
   })
 }
 
@@ -88,6 +96,8 @@ const REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
 // pi-ai 1.9 新增：聚合图片字节预算的固定除数，缺省 20。
 const REQUEST_IMAGE_BUDGET_COUNT = 20
 const LISTING_MAX_AGE_MS = 600_000
+// 距到期不足 120 秒即刷新 access token；与智谱 PAT 的提前量一致。
+const TOKEN_REFRESH_LEAD_MS = 120_000
 
 interface ListingState {
   loadedAt: number
@@ -139,6 +149,12 @@ interface PatEntry {
   pat?: ProjectAccessToken
 }
 
+interface TokenEntry {
+  refreshToken: string
+  accessToken: string
+  expiresAt: number
+}
+
 function zcodeGrantOf(envelope: AccountEnvelope | undefined): ZcodeGrant | undefined {
   if (envelope?.kind !== 'zcode') return undefined
   const grant = envelope.credential as Partial<ZcodeGrant> | null
@@ -157,11 +173,42 @@ function zcodeGrantOf(envelope: AccountEnvelope | undefined): ZcodeGrant | undef
   }
 }
 
-/** 智谱账号的登录用户名；OAuth 账号的凭据里没有可读的账号身份，返回 undefined。 */
+function opencodeGrantOf(envelope: AccountEnvelope | undefined): OpenCodeGrant | undefined {
+  if (envelope?.kind !== 'opencode') return undefined
+  const grant = envelope.credential as Partial<OpenCodeGrant> | null
+  if (
+    grant === null ||
+    typeof grant !== 'object' ||
+    typeof grant.server !== 'string' ||
+    grant.server === '' ||
+    typeof grant.accessToken !== 'string' ||
+    grant.accessToken === '' ||
+    typeof grant.refreshToken !== 'string' ||
+    grant.refreshToken === ''
+  ) {
+    return undefined
+  }
+  return {
+    server: grant.server,
+    accessToken: grant.accessToken,
+    refreshToken: grant.refreshToken,
+    expiresAt: typeof grant.expiresAt === 'number' ? grant.expiresAt : 0,
+    accountID: typeof grant.accountID === 'string' ? grant.accountID : '',
+    ...(typeof grant.email === 'string' ? { email: grant.email } : {}),
+  }
+}
+
+/** 登录身份只有智谱与 OpenCode 账号有：zcode 信封是智谱用户名，opencode 信封是登录邮箱。 */
 function profileNameOf(envelope: AccountEnvelope | undefined): string | undefined {
-  if (envelope?.kind !== 'zcode') return undefined
-  const name = (envelope.credential as Partial<ZcodeGrant> | null)?.profile?.name
-  return typeof name === 'string' && name.trim() !== '' ? name.trim() : undefined
+  if (envelope?.kind === 'zcode') {
+    const name = (envelope.credential as Partial<ZcodeGrant> | null)?.profile?.name
+    return typeof name === 'string' && name.trim() !== '' ? name.trim() : undefined
+  }
+  if (envelope?.kind === 'opencode') {
+    const email = (envelope.credential as Partial<OpenCodeGrant> | null)?.email
+    return typeof email === 'string' && email.trim() !== '' ? email.trim() : undefined
+  }
+  return undefined
 }
 
 async function* rejectOnAuthFailure(
@@ -240,6 +287,8 @@ export class AccountRuntime {
   private readonly targets = new Map<string, AccountProvider>()
   private readonly listingLoads = new Map<string, Promise<void>>()
   private readonly pats = new Map<string, PatEntry>()
+  private readonly tokens = new Map<string, TokenEntry>()
+  private readonly refreshing = new Map<string, Promise<string>>()
   private profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile> = new Map()
   private registration?: AdapterRegistrationHandle
   private attempt?: { key: string; relay: AuthAttemptRelay }
@@ -273,7 +322,9 @@ export class AccountRuntime {
         profiles: () => this.profiles,
         resolveApiKey: async (provider) => {
           const entry = this.accounts.get(provider)
-          return entry?.provider.kind === 'zcode' ? this.projectToken(entry) : undefined
+          if (entry === undefined) return undefined
+          if (entry.provider.kind === 'zcode') return this.projectToken(entry)
+          return entry.provider.kind === 'opencode' ? this.accessToken(entry) : undefined
         },
         auth: { credentials: this.store, authContext: closedAuthContext },
         resolveAttachments: () => this.ctx.get('attachments'),
@@ -297,9 +348,11 @@ export class AccountRuntime {
       },
       {
         beforeRequest: (provider) => this.ensureListing(provider),
-        // PAT 仍在有效期内却被拒绝（Key 已删或被停用）时作废缓存，下一次请求重新签发。
+        // PAT / access token 仍在有效期内却被拒绝（已删除、已撤销）时作废缓存，下一次请求重新签发或刷新。
+        // opencode 的占位条目（空 refreshToken）过不了有效期校验，等价于强制刷新。
         onAuthRejected: (provider) => {
           this.pats.delete(provider)
+          this.tokens.set(provider, { refreshToken: '', accessToken: '', expiresAt: 0 })
         },
       },
     )
@@ -596,7 +649,10 @@ export class AccountRuntime {
     const { family } = entry.provider
     if (!hasLiveFilter(entry.provider.id)) return undefined
     try {
-      return await fetchLiveModelIds(family.baseUrl ?? '', await this.authOf(entry), {
+      // OpenCode Go 的过滤接口与模型请求不同源，走显式覆盖表。
+      const baseUrl = LIVE_FILTER_BASE_URL[entry.provider.id] ?? family.baseUrl
+      if (baseUrl === undefined || baseUrl === '') return undefined
+      return await fetchLiveModelIds(baseUrl, await this.authOf(entry), {
         headers: family.getModels()[0]?.headers,
         fetch: this.fetcher,
       })
@@ -608,9 +664,10 @@ export class AccountRuntime {
     }
   }
 
-  /** 账号的请求鉴权：oauth 账号经 pi-ai 解析（过期令牌在存储锁内刷新），zcode 账号是 PAT。 */
+  /** 账号的请求鉴权：oauth 账号经 pi-ai 解析（过期令牌在存储锁内刷新），zcode 是 PAT，opencode 是 access token。 */
   private async authOf(entry: AccountEntry): Promise<ModelAuth> {
     if (entry.provider.kind === 'zcode') return { apiKey: await this.projectToken(entry) }
+    if (entry.provider.kind === 'opencode') return { apiKey: await this.accessToken(entry) }
     this.authCollection ??= this.oauthCollection()
     const result = await this.authCollection.getAuth(entry.key)
     if (result === undefined) {
@@ -656,6 +713,77 @@ export class AccountRuntime {
       })
       this.pats.set(entry.key, { accessToken: grant.accessToken, pat })
       return pat.token
+    } catch (error) {
+      throw new LlmError(errMsg(error), 'MISSING_CREDENTIAL', { cause: error })
+    }
+  }
+
+  /**
+   * OpenCode 账号的 access token：临期用 refresh token 续期，换得的令牌写回凭据记录，
+   * 重启后仍可用；refresh 已失效（invalid_grant）时按缺凭据报错，等用户重新登录。
+   */
+  private accessToken(entry: AccountEntry): Promise<string> {
+    const inflight = this.refreshing.get(entry.key)
+    if (inflight !== undefined) return inflight
+    const task = this.refreshOrReuseToken(entry).finally(() => {
+      if (this.refreshing.get(entry.key) === task) this.refreshing.delete(entry.key)
+    })
+    this.refreshing.set(entry.key, task)
+    return task
+  }
+
+  /** 并发调用已在 accessToken 合并为一次刷新：refresh token 可能轮换，不能并发换新。 */
+  private async refreshOrReuseToken(entry: AccountEntry): Promise<string> {
+    const grant = opencodeGrantOf(entry.envelope)
+    if (grant === undefined) {
+      throw new LlmError(`dsh-subscriptions: account "${entry.key}" is not signed in`, 'MISSING_CREDENTIAL')
+    }
+    const cached = this.tokens.get(entry.key)
+    const valid = (token: { refreshToken: string; expiresAt: number }): boolean =>
+      token.refreshToken === grant.refreshToken && Date.now() < token.expiresAt - TOKEN_REFRESH_LEAD_MS
+    // 缓存缺失时信任凭据里的令牌（重启后的首个请求不必白白刷新）；临期、被拒（占位条目）、重登换人的走刷新。
+    if (cached !== undefined ? valid(cached) : valid(grant)) return cached?.accessToken ?? grant.accessToken
+    try {
+      const refreshed = await refreshConsoleToken({
+        server: grant.server,
+        refreshToken: grant.refreshToken,
+        fetch: this.fetcher,
+      })
+      this.tokens.set(entry.key, {
+        refreshToken: refreshed.refreshToken,
+        accessToken: refreshed.accessToken,
+        expiresAt: refreshed.expiresAt,
+      })
+      // 写回的同时桥接内存条目：record-updated 的 sync 尚未跑到时，下一个请求也能命中新缓存，
+      // 不会拿旧信封再刷新一轮（refresh token 可能轮换，二次刷新会被判 invalid_grant）。
+      entry.envelope = {
+        v: 1,
+        kind: 'opencode',
+        provider: entry.provider.id,
+        credential: { ...grant, ...refreshed },
+      }
+      // 账号已退出（记录消失或换人）时不写回：旧登录态不得复话。
+      await this.ctx.credentials.modifyRecord(recordKeyFor(entry.key), async (current) => {
+        const envelope = envelopeOf(current)
+        const currentGrant = opencodeGrantOf(envelope)
+        if (envelope === undefined || envelope.kind !== 'opencode' || currentGrant === undefined)
+          return undefined
+        return {
+          kind: 'grant',
+          payload: {
+            v: 1,
+            kind: 'opencode',
+            provider: envelope.provider,
+            credential: {
+              ...currentGrant,
+              accessToken: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken,
+              expiresAt: refreshed.expiresAt,
+            },
+          },
+        }
+      })
+      return refreshed.accessToken
     } catch (error) {
       throw new LlmError(errMsg(error), 'MISSING_CREDENTIAL', { cause: error })
     }
@@ -738,6 +866,22 @@ export class AccountRuntime {
         fetch: this.fetcher,
       })
       const payload: AccountEnvelope = { v: 1, kind: 'zcode', provider: provider.id, credential: grant }
+      await session.commit({ kind: 'grant', payload })
+      return
+    }
+    if (provider.kind === 'opencode') {
+      const grant = await consoleLogin({
+        signal: session.signal,
+        notify: (notice) => session.notify(notice),
+        fetch: this.fetcher,
+      })
+      // 登录即播种缓存：登录后的首个请求直接用新令牌，不必立刻刷新一轮。
+      this.tokens.set(key, {
+        refreshToken: grant.refreshToken,
+        accessToken: grant.accessToken,
+        expiresAt: grant.expiresAt,
+      })
+      const payload: AccountEnvelope = { v: 1, kind: 'opencode', provider: provider.id, credential: grant }
       await session.commit({ kind: 'grant', payload })
       return
     }

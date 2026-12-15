@@ -13,10 +13,24 @@ const MODELS_DEV_PROVIDER: Record<string, string> = {
   'kimi-coding': 'kimi-code-plan-cn',
   openrouter: 'openrouter',
   xai: 'xai',
+  'opencode-go': 'opencode-go',
 }
 
 /** 模型列表接口返回的就是该账号可用模型的 Provider：目录清单再经它过滤。 */
-const LIVE_FILTER_PROVIDERS = new Set(['zai-coding-cn', 'zai', 'openrouter', 'xai', 'github-copilot'])
+const LIVE_FILTER_PROVIDERS = new Set([
+  'zai-coding-cn',
+  'zai',
+  'openrouter',
+  'xai',
+  'github-copilot',
+  'opencode-go',
+])
+
+/** 过滤接口与模型请求不同源的 Provider：过滤请求发这里（缺省用 pi-ai Provider 的 baseUrl）。 */
+export const LIVE_FILTER_BASE_URL: Record<string, string> = {
+  // OpenCode Go 的模型请求在 /inference/go/*，模型清单在公开的 /inference/v1。
+  'opencode-go': 'https://opencode.ai/inference/v1',
+}
 
 const LISTING_TIMEOUT_MS = 8_000
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
