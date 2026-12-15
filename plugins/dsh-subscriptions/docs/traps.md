@@ -26,6 +26,7 @@
 - 宿主给第三方路由的名字是注册那一刻定下的单个字符串（`LlmProviderInfo.name`，官方 `prepareRoutes` 只在注册 / `replace` 时读 `providerInfo()`），模型选择器原样显示；宿主只对自己的 `deepseek-account` 按词典本地化，没有可覆盖分组标签的插槽，宿主侧也没有语言服务（`ctx.locale` 只存在于 client 包）——第三方路由名要随界面语言，只能 client 上报语言、Host 换名后 `replace`。
 - pi-ai 给 Provider 起的是 API 目录名（`zai-coding-cn` 叫 Z.AI Coding CN、`openai-codex` 叫 OpenAI Codex (legacy)），不适合订阅场景；智谱国内（models.dev `zhipuai-coding-plan`，open.bigmodel.cn）与国际（`zai-coding-plan`，api.z.ai）是智谱 / Z.ai 两个品牌，不能混用。
 - 官方 web seam 的 provider `id` 是能力内唯一的自由字符串（注册 / 注销各自发 `web/providers-changed`，设置页下拉动态刷新）；`title` 是单字符串快照、插件 provider 无多语言路径，界面语言变化要注销重注册；`available()` 必须廉价且不发网络；`ready` 缺省即就绪，按账号签发 PAT 的失败留给调用时报错。
+- 默认推理档的两个语义层不要混：`LlmModelInfo`（listModels）没有 `reasoning` 字段，选择器的默认档来自 `resolveModel` 的精确路由信息；pi-ai 把不带 effort 的请求当 `off`，不经选择器的路径（预设直连模型的 agent）要靠 provider 级 `profile.reasoning` 兜底，而它只接受单值——异族模型组硬设会让官方 seam 大面积退回「无默认」。
 
 ## 易错点
 

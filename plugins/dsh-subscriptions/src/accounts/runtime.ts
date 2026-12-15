@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AuthorizationSession } from '@deepseek-ai/dsh-authorization'
 import { credentialKeyId, credentialKeyScope } from '@deepseek-ai/dsh-credentials'
 import { LlmError, resolveImageAttachmentAccess, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { commonTopLevelOf, withHighestDefaultEffort } from './effort'
 import type {
   AdapterRegistrationHandle,
   GenerateOptions,
@@ -198,7 +199,7 @@ class AccountAdapter extends PiAiAdapter {
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     await this.hooks.beforeRequest(provider)
-    return super.resolveModel(provider, model, signal)
+    return withHighestDefaultEffort(await super.resolveModel(provider, model, signal))
   }
 
   override async prepareCall(
@@ -499,6 +500,11 @@ export class AccountRuntime {
       maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
       requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
       retryPolicy: resolveRetryPolicy(undefined, `dsh-subscriptions: provider "${key}" retryPolicy`),
+      // 无档位请求的默认推理档（pi-ai 把无 effort 当 off）：智谱账号取全系共同最高档；
+      // oauth 账号模型异族，档位默认只在 adapter 出口按模型改写，不设 provider 级值。
+      ...(provider.kind === 'zcode'
+        ? { reasoning: commonTopLevelOf(models) as ResolvedPiAiProviderProfile['reasoning'] }
+        : {}),
       modelErrors: new Map(),
       configuredMaxTokens: new Map(),
       piProvider: { ...provider.family, id: key, name: displayName, getModels: () => models },

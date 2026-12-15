@@ -828,6 +828,94 @@ describe('模型清单降级与刷新', () => {
   })
 })
 
+describe('默认推理档', () => {
+  const fullLevels = {
+    off: null,
+    minimal: null,
+    low: 'low',
+    medium: null,
+    high: 'high',
+    xhigh: null,
+    max: 'max',
+  }
+  const cappedLevels = {
+    off: null,
+    minimal: null,
+    low: 'low',
+    medium: null,
+    high: 'high',
+    xhigh: null,
+    max: null,
+  }
+
+  it('zcode 账号：provider 级默认档取全系共同最高档（uniform = max），无档位请求不再落到 off', async () => {
+    const host = fakeHost()
+    host.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    const runtime = createRuntime(host, [
+      fakeZcodeProvider('zai-coding-cn', {
+        getModels: () => [
+          fakeModel('glm-a', { reasoning: true, thinkingLevelMap: fullLevels }),
+          fakeModel('glm-b', { reasoning: true, thinkingLevelMap: fullLevels }),
+        ],
+      }),
+    ])
+    await runtime.sync()
+    expect(await host.registered!.resolveModel('zai-coding-cn', 'glm-a')).toMatchObject({
+      reasoning: { defaultEffort: 'max' },
+    })
+    expect(await host.registered!.resolveModel('zai-coding-cn', 'glm-b')).toMatchObject({
+      reasoning: { defaultEffort: 'max' },
+    })
+    // 混合最高档（一个模型封顶 high）：provider 级退到共同档 high，两个模型都合法。
+    const cappedHost = fakeHost()
+    cappedHost.putAccount('zai-coding-cn', zcodeRecord('zai-coding-cn'))
+    const cappedRuntime = createRuntime(cappedHost, [
+      fakeZcodeProvider('zai-coding-cn', {
+        getModels: () => [
+          fakeModel('glm-a', { reasoning: true, thinkingLevelMap: fullLevels }),
+          fakeModel('glm-b', { reasoning: true, thinkingLevelMap: cappedLevels }),
+        ],
+      }),
+    ])
+    await cappedRuntime.sync()
+    expect(await cappedHost.registered!.resolveModel('zai-coding-cn', 'glm-a')).toMatchObject({
+      reasoning: { defaultEffort: 'high' },
+    })
+    expect(await cappedHost.registered!.resolveModel('zai-coding-cn', 'glm-b')).toMatchObject({
+      reasoning: { defaultEffort: 'high' },
+    })
+  })
+
+  it('oauth 账号：不设 provider 级值，adapter 出口按各模型最高档改写默认', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [
+      fakeProvider('github-copilot', {
+        getModels: () => [
+          fakeModel('cop-a', { reasoning: true, thinkingLevelMap: fullLevels }),
+          fakeModel('cop-b', { reasoning: true, thinkingLevelMap: cappedLevels }),
+        ],
+      }),
+    ])
+    await runtime.sync()
+    expect(await host.registered!.resolveModel('github-copilot', 'cop-a')).toMatchObject({
+      reasoning: { defaultEffort: 'max' },
+    })
+    expect(await host.registered!.resolveModel('github-copilot', 'cop-b')).toMatchObject({
+      reasoning: { defaultEffort: 'high' },
+    })
+  })
+
+  it('不推理的模型没有默认档', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    const resolved = await host.registered!.resolveModel('github-copilot', 'github-copilot-m1')
+    expect(resolved.reasoning).toBeUndefined()
+  })
+})
+
 describe('pi-ai 登录事件转写', () => {
   it('auth_url 没有说明时带 openLink 提示，有说明原样展示；device_code 带 enterCode 提示', () => {
     const notices: AuthorizationNotice[] = []
