@@ -133,9 +133,11 @@ function asAttachmentMeta(meta: unknown): JiraAttachmentMeta | null {
   }
 }
 
-/** 工具面向模型的渲染文本（截断说明也在其中），展开区原样展示。 */
-function textOf(block: { content: readonly unknown[] }): string {
-  return block.content
+/** 工具面向模型的渲染文本（截断说明也在其中），展开区原样展示；preparing 阶段节点无 content。 */
+function textOf(block: unknown): string {
+  const content =
+    isRecord(block) && Array.isArray(block['content']) ? (block['content'] as readonly unknown[]) : []
+  return content
     .map((entry) =>
       isRecord(entry) && entry['type'] === 'text' && typeof entry['text'] === 'string' ? entry['text'] : '',
     )
