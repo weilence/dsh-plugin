@@ -15,7 +15,7 @@
 
 ## 结构导览
 
-- `src/index.ts`：apply 装配。`inject: ['credentials', 'tools', 'commands', 'webServer', 'configEditor']`（五项都是核心依赖，缺席即整行不激活）；先 `sites.refresh()` 建快照，再注册工具（`when` 同步读快照）、命令与六条面板路由（sites / cwd 桥 / save / delete / clear-token / test，写操作响应即最新视图，客户端不二次拉取；sites GET 的 `?cwd=` 与 cwd POST 桥都是工作区关联的 cwd 来源，dsh-mcp 同模式）；面板路由请求校验统一走 `@dsh-plugins/shared/http`（见仓库根 [docs/architecture.md](../../../docs/architecture.md)）。
+- `src/index.ts`：apply 装配。`inject: ['credentials', 'tools', 'agents', 'commands', 'webServer', 'configEditor', 'connection', 'connection.authentication']`（八项都是核心依赖，缺席即整行不激活）；先 `sites.refresh()` 建快照，再注册工具（`when` 同步读快照）、命令与六条面板路由（sites / cwd 桥 / save / delete / clear-token / test，写操作响应即最新视图，客户端不二次拉取；sites GET 的 `?cwd=` 与 cwd POST 桥都是工作区关联的 cwd 来源，dsh-mcp 同模式）；面板路由请求校验统一走 `@dsh-plugins/shared/http`（见仓库根 [docs/architecture.md](../../../docs/architecture.md)）。
 - `src/shared.ts`：双端 wire 类型与常量（路由路径）；`SiteDraft` 按 kind 分形的字段与 `ProductSite` 归一连接视图（`jiraProductOf` / `confluenceProductOf`）的语义见下方「站点与凭据模型」。
 - `src/sites.ts`：站点注册表——站点元数据现读本插件行 config、token 现解析自 `ctx.credentials`、`normalizeSites` 降级非法行、`chooseSite` / `requireSite` 选站，语义见下方「站点与凭据模型」。
 - `src/rest.ts`：两个 client 共用的 REST 封装——入参是 `ProductSite`（base = `url`）、认证头（cloud Basic / server Bearer）、30s 软超时（调用方取消原样抛 AbortError，宿主管道按其落 ABORTED 结果）、HTTP 状态 → 面向模型的明确失败（401/403 凭据、404 未找到、429 速率受限，detail 取响应 errorMessages）；`getBinary` 供附件内容下载（content 是绝对 URL，认证头同样附带）。

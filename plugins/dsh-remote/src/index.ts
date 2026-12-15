@@ -55,7 +55,7 @@ import {
   type TestRequest,
 } from './shared'
 
-export const inject: string[] = ['webServer', 'connection']
+export const inject: string[] = ['webServer', 'connection', 'connection.authentication']
 
 /** 本机工具探针（结果缓存到进程生命周期）。 */
 async function probeTool(command: string, args: string[]): Promise<boolean> {

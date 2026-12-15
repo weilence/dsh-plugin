@@ -31,7 +31,14 @@ export interface ApplyOptions {
   glab?: GlabStatusView
 }
 
-export const inject: string[] = ['tools', 'agents', 'webServer', 'configEditor', 'connection']
+export const inject: string[] = [
+  'tools',
+  'agents',
+  'webServer',
+  'configEditor',
+  'connection',
+  'connection.authentication',
+]
 
 /**
  * GitLab 集成的 host half：多站点配置（本插件行 config）+ glab 二进制探测，

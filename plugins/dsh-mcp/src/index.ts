@@ -43,7 +43,7 @@ import { removeAllEntries, syncEntries, type DesiredEntry } from './mcpApply'
 // 错误类型，同一模块实例保证 instanceof 语义。
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 
-export const inject: string[] = ['webServer', 'connection']
+export const inject: string[] = ['webServer', 'connection', 'connection.authentication']
 
 /** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
 const HEADER = 'x-dsh-mcp'

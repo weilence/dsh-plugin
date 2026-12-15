@@ -37,6 +37,7 @@ export const inject: string[] = [
   'webServer',
   'configEditor',
   'connection',
+  'connection.authentication',
 ]
 
 /**

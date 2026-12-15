@@ -8,7 +8,14 @@ import { migrateSession } from './move'
 import { listPresets, migratePreset } from './preset'
 import { MIGRATE_PATH, PRESET_PATH, PRESETS_PATH } from './shared'
 
-export const inject = ['webServer', 'connection', 'sessions', 'sessionPersistence', 'workspaceRegistry']
+export const inject = [
+  'webServer',
+  'connection',
+  'connection.authentication',
+  'sessions',
+  'sessionPersistence',
+  'workspaceRegistry',
+]
 
 export interface Config {
   /** 会话存储根目录；缺省按官方 dsh-home-paths 解析到 `$DSH_HOME/sessions`。 */

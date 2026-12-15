@@ -106,6 +106,9 @@ export interface BridgeRoute {
 /**
  * 桥接路由的统一注册：宿主认证（admit）→ Host 头 → 方法 → 可信来源与子协议头
  * （POST）→ JSON 体解析 → 业务执行；错误统一折叠为 `{ error }` JSON。
+ * 使用方插件的 inject 必须同时声明 `connection` 与 `connection.authentication`：
+ * admit 经 cordis traceable 代理读该点分子服务时按调用方上下文解析，缺声明即抛
+ * cannot get property without inject。
  */
 export function registerBridgeRoute(ctx: Context, route: BridgeRoute): void {
   ctx.effect(

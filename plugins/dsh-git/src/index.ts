@@ -17,7 +17,7 @@ import {
   REPOS_PATH,
 } from './shared'
 
-export const inject = ['webServer', 'connection']
+export const inject = ['webServer', 'connection', 'connection.authentication']
 
 /** 桥接路由的统一认证文案（与迁移前的 guard 文案一字不差）。 */
 const GUARD = {

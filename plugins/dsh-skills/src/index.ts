@@ -41,7 +41,7 @@ import { errMsg } from '@dsh-plugins/shared'
 import { contentRevision, writeTextAtomic } from '@dsh-plugins/shared/fs'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 
-export const inject: string[] = ['webServer', 'connection']
+export const inject: string[] = ['webServer', 'connection', 'connection.authentication']
 
 /** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
 const HEADER = 'x-dsh-skills'
