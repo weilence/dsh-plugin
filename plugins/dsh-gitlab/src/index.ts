@@ -31,14 +31,7 @@ export interface ApplyOptions {
   glab?: GlabStatusView
 }
 
-export const inject: string[] = [
-  'tools',
-  'agents',
-  'webServer',
-  'configEditor',
-  'connection',
-  'connection.authentication',
-]
+export const inject: string[] = ['tools', 'agents', 'webServer', 'configEditor']
 
 /**
  * GitLab 集成的 host half：多站点配置（本插件行 config）+ glab 二进制探测，
@@ -54,9 +47,9 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
   await sites.refresh()
 
   // 0.3.0 移除 register(tool, { when })：glab 不可用或没有任何站点的 Agent 看
-  // 不到 glab 工具；站点集合变化（保存 / 删除，内部均已 refresh）与 sites 视图
-  // 刷新（携带最新 glab 探测）后由路由调 syncAll 重算，Agent 创建与预设切换
-  // 由 provider 自行重算。
+  // 不到 glab 工具；站点集合变化（保存 / 删除）与视图刷新（view 内部 refresh
+  // 携带最新 glab 探测）后由路由调 syncAll 重算，Agent 创建与预设切换由
+  // provider 自行重算。
   const { syncAll: syncAllAgents } = createGatedTools(
     ctx,
     buildTools({
@@ -79,7 +72,11 @@ export async function apply(ctx: Context, options: ApplyOptions = {}): Promise<v
       // list 请求携带 cwd 兜底（dsh-mcp 同模式）：client 订阅推送缺席时也有工作区。
       const cwd = cwdOf(url.searchParams.get('cwd'))
       if (cwd !== undefined) sites.setWorkspaceCwd(cwd)
-      return await sites.view()
+      const view = await sites.view()
+      // view 的 refresh 重探测 glab 并更新 usable 快照，随即重算可见性；
+      // 不补这次 sync 的话，刚装好 glab 的用户要等下一次写路由才看得到工具。
+      syncAllAgents()
+      return view
     },
   })
 
