@@ -22,7 +22,11 @@ export function apply(ctx: ClientContext) {
   // 获得框架标准 seat（每个语言切换换新引用，memo 组件靠浅比较自动刷新）。
   const t = ctx.locale.bind(NS)
   const store = new RemoteStore()
-  const injected: RemotePanelInjected = { store }
+  const injected: RemotePanelInjected = {
+    store,
+    // 时刻取词在调用点现取宿主语言：语言切换后新渲染即跟随
+    formatTime: (at) => new Date(at).toLocaleTimeString(ctx.locale.getSnapshot().active),
+  }
 
   // 全局面板：连接管理是日常打开的工作面，不占设置页一级导航；点击侧栏入口
   // 由侧栏外壳调 layout.selectPanel 打开，插件不自管导航。

@@ -349,8 +349,11 @@ function spawnSsh(
     })
     let stdout = ''
     let stderr = ''
+    // SIGTERM 后宽限 3 秒仍不退出则 SIGKILL：卡死的连接不能让子进程永久挂起
+    let killTimer: ReturnType<typeof setTimeout> | null = null
     const timer = setTimeout(() => {
       child.kill()
+      killTimer = setTimeout(() => child.kill('SIGKILL'), 3_000)
       reject(
         new SshFailure(
           'timeout',
@@ -366,10 +369,12 @@ function spawnSsh(
     })
     child.on('error', (error: NodeJS.ErrnoException) => {
       clearTimeout(timer)
+      if (killTimer !== null) clearTimeout(killTimer)
       reject(classifySshFailure(null, stderr, error))
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      if (killTimer !== null) clearTimeout(killTimer)
       if (code === null) return // 已由 error / timeout 路径结算
       if (code === 255) {
         reject(classifySshFailure(code, stderr))

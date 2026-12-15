@@ -13,7 +13,7 @@
 ## 前置条件
 
 - 本机：`ssh`（Windows 10+ 自带 OpenSSH 客户端）、`tar`（bsdtar）、`pnpm`（须在宿主进程可见的 PATH 上；ssh / tar 缺失时面板顶部告警并禁用相应操作，pnpm 缺失时打包动作显式报错）。
-- 远端：Linux + systemd ≥ 240（`systemctl --user` / `loginctl` 可用，且能为本用户启用 linger，否则连接显式报错；macOS 与无 systemd 的环境不受支持）+ Node ≥ 22.19（部署时检查并给出指引，不代为安装 Node）。
+- 远端：Linux + systemd ≥ 240（`systemctl --user` / `loginctl` 可用，且能为本用户启用 linger，否则连接显式报错；macOS 与无 systemd 的环境不受支持）+ Node ≥ 24.22.3（部署时检查并给出指引，不代为安装 Node）。
 
 ## 部署段（runConnect 前半）
 

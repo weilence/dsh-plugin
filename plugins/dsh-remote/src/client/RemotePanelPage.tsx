@@ -35,6 +35,8 @@ const styles = { ...shared, ...local }
 /** 注册方注入面（client.tsx 装配，slot inject 回调提供）。 */
 export interface RemotePanelInjected {
   store: RemoteStore
+  /** 步骤时刻的展示格式化（宿主 locale seat 注入，跟随宿主当前语言）。 */
+  formatTime: (at: string) => string
 }
 
 const PHASE_PILL_KEYS: Record<ConnRow['state']['phase'], { key: RemoteKey; tone: PillData['tone'] }> = {
@@ -80,14 +82,14 @@ const HEALTH_PILLS: Record<RunningHealth['state'], { key: RemoteKey; tone: PillD
 }
 
 /** 操作步骤时间线（spinner 的 hover 浮层与失败详情弹窗共用）。 */
-function StepTimeline(props: { progress: ConnProgress; title: string }) {
+function StepTimeline(props: { progress: ConnProgress; title: string; formatTime: (at: string) => string }) {
   return (
     <div className={local.opLog}>
       <p className={local.opLogTitle}>{props.title}</p>
       <ol className={local.opLogList}>
         {props.progress.steps.map((step, index) => (
           <li key={index}>
-            <span className={local.opLogAt}>{new Date(step.at).toLocaleTimeString()}</span>
+            <span className={local.opLogAt}>{props.formatTime(step.at)}</span>
             {/* step / detail 是 host 侧事实（如 probe-node、版本号），原样展示不翻译；
              * detail 以空格 + 三级色区分，保持行文本可复制 */}
             <span className={local.opLogStep}>
@@ -105,7 +107,7 @@ function StepTimeline(props: { progress: ConnProgress; title: string }) {
  *  （官方 MenuSurface 材质 + CSS anchor positioning + body portal，z-index 1100
  *  高于中栏页面的普通浮层——锚定 spinner 下方 8px、右缘对齐，放不下时 safe 对齐回退
  *  到视口边距）；触发为 hover——移出后留 250ms grace 供指针移入面板。 */
-function OpHoverCard(props: { progress: ConnProgress; title: string }) {
+function OpHoverCard(props: { progress: ConnProgress; title: string; formatTime: (at: string) => string }) {
   const anchor = useRef<HTMLSpanElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -148,7 +150,7 @@ function OpHoverCard(props: { progress: ConnProgress; title: string }) {
               onPointerEnter={show}
               onPointerLeave={hide}
             >
-              <StepTimeline progress={props.progress} title={props.title} />
+              <StepTimeline progress={props.progress} title={props.title} formatTime={props.formatTime} />
             </MenuSurface>,
             document.body,
           )
@@ -163,7 +165,7 @@ export type RemotePanelPageProps = PropsRuntime<'main'> &
   InjectFace<RemotePanelInjected>
 
 export function RemotePanelPage(props: RemotePanelPageProps) {
-  const { store, t } = props
+  const { store, t, formatTime } = props
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const rowsRef = useRef<HTMLDivElement | null>(null)
 
@@ -234,7 +236,7 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
           <CardList
             items={connections}
             getKey={(row) => row.id}
-            renderCard={(row) => connectionCard(row, store, state, t)}
+            renderCard={(row) => connectionCard(row, store, state, t, formatTime)}
             listRef={rowsRef}
             empty={
               connections.length === 0 && !state.creating ? (
@@ -284,7 +286,11 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
                 </p>
               ) : null}
               {failedTarget.state.progress !== null ? (
-                <StepTimeline progress={failedTarget.state.progress} title={t('card.opLog.title')} />
+                <StepTimeline
+                  progress={failedTarget.state.progress}
+                  title={t('card.opLog.title')}
+                  formatTime={formatTime}
+                />
               ) : null}
               {failedTarget.state.error?.detail !== undefined &&
               failedTarget.state.error.detail.length > 0 ? (
@@ -444,6 +450,7 @@ function connectionCard(
   store: RemoteStore,
   state: ReturnType<RemoteStore['getSnapshot']>,
   t: RemoteT,
+  formatTime: (at: string) => string,
 ): ExpandableCardProps {
   const open = state.editingId === row.id
   const busy = state.busyId === row.id
@@ -496,7 +503,7 @@ function connectionCard(
   // 过程浮层见 OpHoverCard（官方 MenuSurface，z-1100 在中栏普通浮层之上）。
   const opIndicator =
     op !== null && row.state.progress !== null ? (
-      <OpHoverCard progress={row.state.progress} title={t(OP_LABEL_KEYS[op.kind])} />
+      <OpHoverCard progress={row.state.progress} title={t(OP_LABEL_KEYS[op.kind])} formatTime={formatTime} />
     ) : failed ? (
       <button type="button" className={local.failedBadge} onClick={() => store.askFailedDetail(row)}>
         {t(FAILED_LABEL_KEYS[row.state.progress?.kind ?? 'connect'])}

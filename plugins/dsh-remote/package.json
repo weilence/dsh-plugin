@@ -65,9 +65,6 @@
     "url": "https://github.com/weilence/dsh-plugins/issues"
   },
   "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-remote#readme",
-  "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.4 <5.0.0"
-  },
   "devDependencies": {
     "@deepseek-ai/cordis": "catalog:",
     "@deepseek-ai/dsh-app-boot": "catalog:",

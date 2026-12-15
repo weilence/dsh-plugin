@@ -17,7 +17,7 @@ export const STORE_NAME = 'dsh-remote.json'
 export interface SyncManifest {
   /** skills 根键 → 已推送的技能名。 */
   skills: Record<string, string[]>
-  /** 已下发到远端 patch 的 MCP 行 id。 */
+  /** 已合并写进远端 mcp.json 的 MCP 条目名。 */
   mcp: string[]
   /** 已在远端安装的插件包名。 */
   plugins: string[]

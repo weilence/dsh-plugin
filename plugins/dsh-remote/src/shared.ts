@@ -294,7 +294,7 @@ export interface ConnState {
   /** 最近一次操作的错误（message 为单行摘要；detail 为完整输出，面板「查看完整」
    *  弹窗用）；同步失败时连接仍可处于 running。 */
   error: { message: string; kind: SshErrorKind; detail?: string } | null
-  /** 最近一次各同步的结果摘要（面板展示用；同步只新增/覆盖，skipped = 已一致跳过）。 */
+  /** 最近一次各同步的结果摘要（面板展示用；提交即执行无跳过分支，只报处理量）。 */
   lastSync: {
     skills: { at: string; pushed: number } | null
     mcp: { at: string; installed: string[] } | null
@@ -448,8 +448,8 @@ export interface LocalRowsResponse {
   available: boolean
 }
 
-/** POST /remote-inventory 的响应：三类条目的远端事实（弹窗徽标与引擎跳过的
- *  同一判定源）。字段 null = 该类事实读取失败——弹窗按「无法比对」降级渲染，
+/** POST /remote-inventory 的响应：四类条目的远端事实（弹窗徽标的判定源——弹窗判定即事实源，
+ *  提交时不再重判）。字段 null = 该类事实读取失败——弹窗按「无法比对」降级渲染，
  *  不阻断同步（同步只新增/覆盖，无删除风险）；ssh 连接级失败仍原样抛。 */
 export interface RemoteInventoryResponse {
   /** 远端两个 skills 根的技能摘要（按根区分：本机同名技能在不同根是不同条目）。 */

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   BusyError,
+  parseToolProbe,
   RemoteEngine,
   REMOTE_PLUGIN_FACTS_SCRIPT,
   SecretRequiredError,
@@ -64,7 +65,7 @@ function probeOutput(
     unitPort = 4321,
   } = options
   return (
-    `__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__${dsh}\n` +
+    `__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__${dsh}\n` +
     `__PLUGIN__${plugin}\n__REG__${registered ? 1 : 0}\n` +
     `__HOME__/home/u\n__DSHBIN__${dshBin}\n__PATH__/usr/local/bin:/usr/bin:/bin\n` +
     (unitPort === null ? '' : `__UNITPORT__${unitPort}\n`)
@@ -449,7 +450,7 @@ describe('RemoteEngine', () => {
           return {
             code: 0,
             stdout:
-              '__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__0.1.7-rc.2\n__PLUGIN__\n__REG__0\n',
+              '__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__0.1.7-rc.2\n__PLUGIN__\n__REG__0\n',
             stderr: '',
           }
         }
@@ -506,7 +507,7 @@ describe('RemoteEngine', () => {
           return {
             code: 0,
             stdout:
-              '__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__0.1.7-rc.2\n__PLUGIN__\n__REG__0\n',
+              '__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__0.1.7-rc.2\n__PLUGIN__\n__REG__0\n',
             stderr: '',
           }
         }
@@ -546,6 +547,40 @@ describe('RemoteEngine', () => {
     expect(state.error?.message).toContain('Node')
   })
 
+  it('connect 部署段：远端 Node 低于部署下限 → error 并给出升级指引', async () => {
+    makeEngine({
+      respond: (command) => {
+        if (command.includes('__NODE__')) {
+          // v22.19.0 是旧门槛的放行值：现在探查即判不可用
+          return {
+            code: 0,
+            stdout:
+              '__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__0.1.7-rc.2\n__PLUGIN__\n__REG__0\n',
+            stderr: '',
+          }
+        }
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+    const state = engine.stateOf('dev-box')
+    expect(state.phase).toBe('error')
+    expect(state.error).toMatchObject({ kind: 'remote-cmd-failed' })
+    expect(state.error?.message).toContain('v22.19.0 低于部署要求 24.22.3+')
+    // 版本不足不进入装配：不发生任何 npm install（dsh 对齐也不开始）
+    expect(fake.calls.some((call) => call.command.includes('npm install -g'))).toBe(false)
+  })
+
+  it('探查解析：Node 24.22.3 恰好达到部署下限（放行）', () => {
+    expect(parseToolProbe('__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n').node).toBe('v24.22.3')
+  })
+
+  it('探查解析：Node 26.13.1+ 通过部署下限校验（放行）', () => {
+    expect(parseToolProbe('__NODE__v26.13.1\n__NPM__10.8.2\n__PNPM__10.12.0\n').node).toBe('v26.13.1')
+  })
+
   it('connect 部署段：远端缺 pnpm → error 并指路手动安装（不做 corepack 自动启用）', async () => {
     makeEngine({
       respond: (command) => {
@@ -553,7 +588,7 @@ describe('RemoteEngine', () => {
           return {
             code: 0,
             stdout:
-              '__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__bash: pnpm: command not found\n__DSH__\n__PLUGIN__\n__REG__0\n',
+              '__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__bash: pnpm: command not found\n__DSH__\n__PLUGIN__\n__REG__0\n',
             stderr: '',
           }
         }
@@ -615,7 +650,7 @@ describe('RemoteEngine', () => {
       remotePort: 4321,
       pid: 4242,
       // 机器事实来自部署段探查（与表单「测试」同一组查询），实例身份由版本判定种下
-      machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
+      machine: { node: 'v24.22.3', npm: '10.8.2', dsh: '0.1.7-rc.2' },
       instance: { dsh: '0.1.7-rc.2', plugin: '0.1.0' },
       health: null,
     })

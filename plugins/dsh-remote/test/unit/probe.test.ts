@@ -4,8 +4,8 @@ import { parseToolProbe } from '../../src/engine'
 /** 探查合并命令的输出协议：`__NODE__<值>` 等标记行，值是版本或错误文本。 */
 describe('探查合并输出解析', () => {
   it('三个工具齐全时拿到各自版本', () => {
-    const probe = parseToolProbe('__NODE__v22.19.0\n__NPM__10.8.2\n__PNPM__10.12.0\n')
-    expect(probe).toEqual({ node: 'v22.19.0', npm: '10.8.2', pnpm: '10.12.0' })
+    const probe = parseToolProbe('__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n')
+    expect(probe).toEqual({ node: 'v24.22.3', npm: '10.8.2', pnpm: '10.12.0' })
   })
 
   it('工具缺失时对应字段为 null（错误文本不冒充版本）', () => {

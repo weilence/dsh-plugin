@@ -215,10 +215,12 @@ const standardPropStubs = {
   useDocumentPortal: () => () => null,
   useDocumentViewport: () => ({ width: 1024, height: 768 }),
 }
+// 步骤时刻走注入格式化：确定性假格式断言注入链路，不依赖本地化细节
+const formatTime = (at: string): string => `T${at}`
 
 function renderPanel(store: RemoteStore): string {
   return renderToStaticMarkup(
-    createElement(RemotePanelPage, { store, t: makeT(), usePanelInfo, ...standardPropStubs }),
+    createElement(RemotePanelPage, { store, t: makeT(), formatTime, usePanelInfo, ...standardPropStubs }),
   )
 }
 
@@ -613,6 +615,8 @@ describe('远程开发面板渲染', () => {
     expect(dialog).toContain('远端安装 @deepseek-ai/dsh 失败：ENOENT …')
     expect(dialog).toContain('操作过程')
     expect(dialog).toContain('probe')
+    // 时间线时刻由注入的 formatTime 渲染（假格式 T<at>），不再走环境缺省 locale
+    expect(dialog).toContain('T2026-01-01T00:00:01.000Z')
     expect(dialog).toContain('node / npm / pnpm / dsh')
     expect(dialog).toContain('line-a')
     expect(dialog).toContain('line-b')
@@ -720,7 +724,13 @@ describe('远程开发面板渲染', () => {
     api.localRows.mockReturnValue(localRowsFixture())
     const store = await loadedStore()
     const html = renderToStaticMarkup(
-      createElement(RemotePanelPage, { store, t: makeT('en'), usePanelInfo, ...standardPropStubs }),
+      createElement(RemotePanelPage, {
+        store,
+        t: makeT('en'),
+        formatTime,
+        usePanelInfo,
+        ...standardPropStubs,
+      }),
     )
     expect(html).toContain('<h1>Remote development</h1>')
     expect(html).toContain('New')

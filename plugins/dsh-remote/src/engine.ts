@@ -86,12 +86,35 @@ function markedValues(stdout: string): Map<string, string> {
   return values
 }
 
-/** 工具链探查结果（null = 缺失；错误文本不冒充版本）。 */
+/** 工具链探查结果（null = 缺失或版本不达标；错误文本不冒充版本）。 */
 export interface ToolProbe {
   node: string | null
   npm: string | null
   pnpm: string | null
 }
+
+/** `主.次.patch` 版本三元组。 */
+export interface Semver {
+  major: number
+  minor: number
+  patch: number
+}
+
+/** 解析 `v主.次.patch` 版本号（容忍尾缀）；畸形输出为 null。 */
+export function parseSemver(raw: string): Semver | null {
+  const match = /^v(\d+)\.(\d+)\.(\d+)/.exec(raw)
+  return match === null ? null : { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) }
+}
+
+/** 逐段数值比较：version 不低于 floor 为 true。 */
+export function semverAtLeast(version: Semver, floor: Semver): boolean {
+  if (version.major !== floor.major) return version.major > floor.major
+  if (version.minor !== floor.minor) return version.minor > floor.minor
+  return version.patch >= floor.patch
+}
+
+/** 远端 Node 部署下限：与本插件 engines.node 同值（远端实例与本机宿主同栈）。 */
+const NODE_FLOOR: Semver = { major: 24, minor: 22, patch: 3 }
 
 /** 解析一次性工具链探查输出；畸形输出按整体不可用处理（保守失败）。 */
 export function parseToolProbe(stdout: string): ToolProbe {
@@ -100,8 +123,11 @@ export function parseToolProbe(stdout: string): ToolProbe {
     const value = values.get(key)
     return value !== undefined && pattern.test(value) ? value : null
   }
+  // Node 在存在性之上校验部署下限：过低的版本装不出可用的 dsh，与缺失同样不可用
+  const nodeRaw = version('NODE', /^v\d/)
+  const nodeSemver = nodeRaw === null ? null : parseSemver(nodeRaw)
   return {
-    node: version('NODE', /^v\d/),
+    node: nodeSemver !== null && semverAtLeast(nodeSemver, NODE_FLOOR) ? nodeRaw : null,
     npm: version('NPM', /^\d/),
     pnpm: version('PNPM', /^\d/),
   }
@@ -628,8 +654,18 @@ export class RemoteEngine {
     const probe = await this.deps.exec(target, probeCommand)
     const tools = parseToolProbe(probe.stdout)
     const probeDetail = mergedOutput(probe.stdout, probe.stderr)
-    if (tools.node === null)
-      throw new SshFailure('remote-cmd-failed', '远端未安装 Node（需 ≥22.19）', probeDetail)
+    if (tools.node === null) {
+      // 版本过低与缺失同为探查失败；有可解析的版本值时按过低口径给出升级指引
+      const rawNode = markedValues(probe.stdout).get('NODE') ?? ''
+      const floor = `${NODE_FLOOR.major}.${NODE_FLOOR.minor}.${NODE_FLOOR.patch}`
+      throw new SshFailure(
+        'remote-cmd-failed',
+        parseSemver(rawNode) === null
+          ? `远端未安装 Node（部署要求 ≥${floor}）`
+          : `远端 Node ${rawNode} 低于部署要求 ${floor}+，请升级远端 Node 或改用其他登录方式`,
+        probeDetail,
+      )
+    }
     if (tools.npm === null) throw new SshFailure('remote-cmd-failed', '远端未安装 npm', probeDetail)
 
     // pnpm 缺失不自动装（corepack enable 会写系统目录且新版 Node 不再附带）：
