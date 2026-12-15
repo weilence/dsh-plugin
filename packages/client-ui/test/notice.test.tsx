@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NoticeRelay, NoticeToast, ResidentNoticeSlotEntry, ResidentNoticeToast, useNotice } from '../src'
 
 const toastProps: { text: string; holdMs?: number; onDone?: () => void }[] = []
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Toast: (props: { text: string; holdMs?: number; onDone?: () => void }) => {
     toastProps.push({ text: props.text, holdMs: props.holdMs, onDone: props.onDone })
     return <div>{props.text}</div>

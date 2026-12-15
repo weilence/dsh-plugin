@@ -1,4 +1,4 @@
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 export const NS = 'dsh-git'
 export type GitT = TranslateNS<typeof NS>
@@ -63,7 +63,7 @@ export const en: { [Key in GitKey]: string } = {
   'log.noFiles': 'This commit has no file changes.',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'dsh-git': GitKey
   }

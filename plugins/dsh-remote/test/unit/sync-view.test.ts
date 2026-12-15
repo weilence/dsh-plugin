@@ -4,7 +4,7 @@ import type { LocalRowsResponse, RemoteInventoryResponse } from '../../src/share
 import { makeT } from '../i18n'
 
 // rowsOf 是纯投影；模块里其余 UI 依赖与取词无关，桩掉以保持 node 环境可导入。
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Button: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ Button: () => null }))
 vi.mock('@dsh-plugins/client-ui', () => ({
   Dialog: () => null,
   IssueList: () => null,

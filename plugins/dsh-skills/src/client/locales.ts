@@ -1,4 +1,4 @@
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RootId, RootInfo } from '../shared'
 
 /**
@@ -284,7 +284,7 @@ export const en: { [Key in SkillsKey]: string } = {
   'text.nameSeparator': ', ',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'dsh-skills': SkillsKey
   }

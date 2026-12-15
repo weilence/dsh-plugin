@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Dialog, SelectField } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import type { AccountProviderWire } from '../accounts/wire'

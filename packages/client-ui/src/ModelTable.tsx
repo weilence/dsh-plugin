@@ -1,4 +1,4 @@
-import { Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { formatTokenCount } from './format'
 import styles from './ModelTable.module.css'
 

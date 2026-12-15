@@ -1,4 +1,4 @@
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** 本插件的词典命名空间：注册进宿主 locale 服务，语言选择与回退由其统一裁决。 */
 export const NS = 'dsh-prompts'
@@ -35,7 +35,7 @@ export const en: { [Key in PromptsKey]: string } = {
   create: 'Create',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'dsh-prompts': PromptsKey
   }

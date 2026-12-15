@@ -3,7 +3,7 @@
  * 行随菜单关闭而卸载，弹窗必须挂在行外；请求经 requests 桥送达。
  */
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { errMsg } from '@dsh-plugins/shared'

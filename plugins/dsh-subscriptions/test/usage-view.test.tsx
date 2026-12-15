@@ -6,7 +6,7 @@ import { formatReset, providerName } from '../src/client/usage/locales'
 import type { ProviderUsage, UsageFailureCode, UsageFamily, UsageWindow } from '../src/usage/types'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({}))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({}))
 
 function html(result: ProviderUsage | null, active: 'zh' | 'en' = 'zh') {
   return renderToStaticMarkup(createElement(UsageDetails, { result, t: makeT(active), active }))

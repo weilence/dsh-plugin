@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { PickList, type PickItem } from '../src'
 
 // 经包入口间接导入官方 primitives（外部依赖，测试环境解析不到）
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Switch: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ Switch: () => null }))
 
 const rows: PickItem[] = [
   { key: 'a', title: 'alpha' },

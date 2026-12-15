@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { RowDragHandlers } from './drag'
 import { Dialog } from './Dialog'
 import { Pill, type PillData } from './Pill'

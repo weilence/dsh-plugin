@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ErrorDetailDialog, ExpandableCard } from '../src'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconChevronDownOutlineRegular: () => null,
   Modal: ({ title, children }: { title?: React.ReactNode; children?: React.ReactNode }) => (
     <div>

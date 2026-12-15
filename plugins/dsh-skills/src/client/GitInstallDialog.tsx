@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Dialog, IssueList, PickList, SelectField, TextField, type PickItem } from '@dsh-plugins/client-ui'
 import type { GitInstallResponse, GitScanResponse, GitSkillCandidate, RootId, RootInfo } from '../shared'
 import type { SkillsStore } from './store'

@@ -1,4 +1,4 @@
-import { IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './search-box.module.css'
 
 /** 列表过滤搜索框：样式对齐官方插件清单页（ui-settings-plugin-inventory）的搜索——

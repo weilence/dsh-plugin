@@ -9,7 +9,7 @@ import type { ProviderUsageChipProps } from '../src/client/usage/UsageChip'
 import type { AccountStore, AccountsState } from '../src/client/store'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Pill: (props: { children?: React.ReactNode; 'aria-label'?: string }) => (
     <span aria-label={props['aria-label']}>{props.children}</span>
   ),

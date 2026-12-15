@@ -11,7 +11,7 @@ import { SignInDialog } from '../src/client/SignInDialog'
 import type { AccountStore, AccountsState } from '../src/client/store'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, disabled }: { children?: React.ReactNode; disabled?: boolean }) => (
     <button disabled={disabled}>{children}</button>
   ),

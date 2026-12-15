@@ -3,7 +3,7 @@
  */
 import { ResidentNoticeToast } from '@dsh-plugins/client-ui'
 import type { NoticeRelay } from '@dsh-plugins/client-ui/notice-relay'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { messageText, type NS, type PanelMessage } from './locales'
 
 /** 注册方注入面（client.tsx 装配，slot inject 回调提供）。 */

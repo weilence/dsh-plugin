@@ -1,6 +1,6 @@
 /** 预设迁移弹窗：打开时一次性拉取宿主预设清单与加载探针再渲染，目标预设经宿主侧校验。 */
 import { useEffect, useRef, useState } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { errMsg } from '@dsh-plugins/shared'
 import sharedStyles from '@dsh-plugins/client-ui/styles'

@@ -1,4 +1,4 @@
-import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** 右侧栏指南页的固定配色 Git 图标，对齐官方 GuideArtwork* 的 36×36 规格。 */
 export function GuideArtworkGit({ size = 36, className }: IconProps) {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { IssueList, MetaItem, SelectField, TextAreaField, TextField } from '@dsh-plugins/client-ui'
 import type { RootId, RootInfo, SaveRequest, SkillFormat, SkillRow } from '../shared'
 import { SKILL_NAME_PATTERN } from '../shared'

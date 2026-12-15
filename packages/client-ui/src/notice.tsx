@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only：shell.overlay 槽位契约（PropsRuntime 的 SlotMap 声明合并）。
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NoticeRelay, type Notice } from './notice-relay'
 
 const NOTICE_HOLD_MS = 5000

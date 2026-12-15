@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Checkbox, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import {
+  Button,
+  Checkbox,
+  IconRefreshOutlineRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { errMsg } from '@dsh-plugins/shared'
 import type { GitLog, GitRepoInfo, GitRepoScan } from '../shared'
 import { readLog, scanRepos } from './api'

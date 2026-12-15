@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Button, Checkbox, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Checkbox, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { ConfirmDialog, Dialog, IssueList, PickList, type PickItem } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import { errMsg } from '@dsh-plugins/shared'

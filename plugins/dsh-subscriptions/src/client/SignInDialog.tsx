@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Dialog, fieldInputCls } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import type { AccountProviderWire, AuthSequencedEvent } from '../accounts/wire'

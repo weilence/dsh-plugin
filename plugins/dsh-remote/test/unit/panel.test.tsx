@@ -9,7 +9,7 @@ import type { ConnRow, LocalRowsResponse, StateResponse } from '../../src/shared
 import { makeT } from '../i18n'
 
 // 面板结构断言用最小替身：官方按钮 / Toast 只透出文本，共享组件透出关键字段。
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
   Toast: ({ text }: { text: string }) => <div>{text}</div>,
   StateDot: ({ state }: { state: string }) => <span data-state-dot={state} />,

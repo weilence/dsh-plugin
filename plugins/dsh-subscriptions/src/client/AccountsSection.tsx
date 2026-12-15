@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { CardList, ConfirmDialog, ModelTable, Panel } from '@dsh-plugins/client-ui'
 import type { ExpandableCardProps, ModelTableRowData, PillData } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'

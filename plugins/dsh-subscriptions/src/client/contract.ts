@@ -1,5 +1,5 @@
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AuthPromptWire, AuthSequencedEvent } from '../accounts/wire'
 import type { AccountStore } from './store'
 import type { NS } from './locales'

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Button, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** 简化的菜单项（id + 文案）；MenuEntry 的其余形态直接透传 items 亦可。 */
 export interface MenuButtonItem {

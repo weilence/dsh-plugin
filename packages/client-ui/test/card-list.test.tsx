@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CardList } from '../src'
 import { reorderTarget } from '../src/drag'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ IconChevronDownOutlineRegular: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ IconChevronDownOutlineRegular: () => null }))
 
 const rows = ['alpha', 'beta', 'gamma']
 

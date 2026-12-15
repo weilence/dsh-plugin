@@ -1,4 +1,4 @@
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 export const NS = 'dsh-subscriptions'
 
@@ -147,7 +147,7 @@ export const en: { [Key in ModelsKey]: string } = {
   'usage.failure.authorization_changed': 'Authorization changed; query again',
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'dsh-subscriptions': ModelsKey
   }

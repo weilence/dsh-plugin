@@ -1,4 +1,4 @@
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 export const NS = 'dsh-sessions'
 export type SessionsT = TranslateNS<typeof NS>
@@ -27,7 +27,7 @@ export const zh = {
   'migrate.refreshFailed': '迁移完成，但刷新会话列表失败：{detail}。请刷新页面查看新工作区。',
   'preset.title': '迁移 Agent 预设',
   'preset.description':
-    '把会话最后选择的 Agent 预设改写为指定预设（没有选择记录时改写日志头），消息历史保持不变；用于预设被改名或删除后无法恢复的会话。会话必须未在宿主中加载。',
+    '把会话最后选择的 Agent 预设改写为指定预设（没有选择记录时改写日志头），消息历史保持不变；用于预设被改名或删除后无法恢复的会话。会话必须未在宿主中加载；迁移后该会话带上预设记录，headless 一次性运行（`dsh --profile headless --session-id`）将拒绝接管。',
   'preset.target': '目标预设',
   'preset.choose': '请选择预设',
   'preset.loading': '正在加载预设清单…',
@@ -65,7 +65,7 @@ export const en: { [Key in SessionsKey]: string } = {
     'Migrated, but refreshing the session list failed: {detail}. Refresh the page to see the new workspace.',
   'preset.title': 'Migrate Agent preset',
   'preset.description':
-    "Rewrites the session's latest selected Agent preset to the chosen one (or the log header when no selection exists); message history is untouched. Use it when a session cannot resume after its preset was renamed or removed. The session must not be loaded in the host.",
+    "Rewrites the session's latest selected Agent preset to the chosen one (or the log header when no selection exists); message history is untouched. Use it when a session cannot resume after its preset was renamed or removed. The session must not be loaded in the host; after migration the session carries a preset record, and the headless one-shot runner (`dsh --profile headless --session-id`) refuses to adopt it.",
   'preset.target': 'Target preset',
   'preset.choose': 'Select a preset',
   'preset.loading': 'Loading presets…',
@@ -82,7 +82,7 @@ export function messageText(message: Message, t: SessionsT): string {
   return 'text' in message ? message.text : t(message.key, message.params)
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'dsh-sessions': SessionsKey
   }

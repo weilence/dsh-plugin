@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { SearchBox } from '../src'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ IconSearchOutlineRegular: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ IconSearchOutlineRegular: () => null }))
 
 describe('共享搜索框', () => {
   it('官方清单页同款结构：search 输入 + 放大镜，占位与可访问名同词，附视觉隐藏标签', () => {

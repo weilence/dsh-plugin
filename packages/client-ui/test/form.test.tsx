@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { TextField } from '../src'
 
 // form.tsx 引用官方 Input / Tag；测试里以透传桩代替（真实产物外置依赖过多）。
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Input: (props: Record<string, unknown>) => createElement('input', props),
   Tag: ({ children }: { children: string }) => createElement('span', null, children),
 }))

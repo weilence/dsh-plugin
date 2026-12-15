@@ -7,6 +7,8 @@ import { defineDshPluginConfig } from '@dsh-plugins/tsdown-config'
 export default defineDshPluginConfig({
   // id 恒等于 package.json name（client bundle 的 ModuleLoader 注册键）
   id: '@weilence/dsh-mcp',
-  host: { bundle: ['@deepseek-ai/cordis-plugin-loader'] },
+  // Loader 仅剩 type 引用（值 import 的 Group 由宿主模块表解析，neverBundle 外置），
+  // 名单留空：挂着会被构建器提示从未进产物。
+  host: { bundle: [] },
   client: {},
 })

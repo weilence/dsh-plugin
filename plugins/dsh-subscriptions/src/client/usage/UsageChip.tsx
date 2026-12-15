@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   ModelDirectory,
   ModelDirectoryResolver,
@@ -23,7 +23,7 @@ import {
   MenuSurface,
   Pill,
   useDismissOnOutsidePointer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { toneStyles } from '@dsh-plugins/client-ui/tone'
 import { formatReset, intlLocale, providerName, windowName } from './locales'
 import type { ModelsT, NS } from '../locales'

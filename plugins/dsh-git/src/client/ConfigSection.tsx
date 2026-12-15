@@ -4,8 +4,8 @@
  *  重置与官方同口径：只把默认值暂存进草稿，写入仍由保存完成。 */
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { SettingsValueField } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { SettingsValueField } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Panel } from '@dsh-plugins/client-ui'
 import type { NS } from './locales'
 import {

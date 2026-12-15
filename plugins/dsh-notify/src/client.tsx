@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { ToneChip } from '@dsh-plugins/client-ui/tone'
 // Type-only：ctx.remote / ctx.uiSession / ctx.sessions / ctx.uiWorkspace /
 // ctx.slots / ctx.locale 与 plugins.bundle.config 槽位的 Context 声明合并。
@@ -8,10 +8,9 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 // 0.3.0 起会话状态服务独立成包：类型与 uiSession.sessionStatus 声明合并都在这里。
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'

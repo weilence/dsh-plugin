@@ -4,7 +4,7 @@ import {
   Checkbox,
   SegmentedControl,
   SettingsSecretField,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Dialog, IssueList, SearchBox, TextField } from '@dsh-plugins/client-ui'
 import {
   SSH_ALIAS_PATTERN,

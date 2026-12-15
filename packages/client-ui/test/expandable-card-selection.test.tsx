@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExpandableCard } from '../src'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ IconChevronDownOutlineRegular: () => null }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ IconChevronDownOutlineRegular: () => null }))
 
 function markup(selection?: { checked: boolean; label: string; disabled?: boolean }): string {
   return renderToStaticMarkup(

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import shared from './shared.module.css'
 
 /** 通用弹窗：官方 Modal 之上的薄封装，只固化本仓差异——宽度档位

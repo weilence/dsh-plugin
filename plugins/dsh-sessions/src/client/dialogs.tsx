@@ -3,9 +3,9 @@
  * 行随菜单关闭而卸载，弹窗必须挂在行外；成功横幅也由本条目持有（见下），失败行内常驻于弹窗。
  */
 import { useSyncExternalStore, useRef, useState } from 'react'
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MigrateDialog, workspaceSnapshotHook } from './migrate'
 import { messageText, NS, type Message } from './locales'

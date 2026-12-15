@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react'
-import { Input, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Input, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import shared from './shared.module.css'
 import local from './field.module.css'
 

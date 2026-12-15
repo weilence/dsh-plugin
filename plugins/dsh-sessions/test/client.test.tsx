@@ -11,14 +11,16 @@ import { SessionMenuItems } from '../src/client/menu'
 import { createRequestsBridge, type SessionDialogRequest } from '../src/client/requests'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconAgentPresetOutlineRegular: () => null,
   IconWorkspaceTreeOutlineRegular: () => null,
   Button: ({
     variant: _variant,
     size: _size,
     ...props
-  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives').Button>) => <button {...props} />,
+  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').Button>) => (
+    <button {...props} />
+  ),
   MenuItemButton: ({
     onSelect,
     disabled,
@@ -27,7 +29,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
     separatorBefore: _separatorBefore,
     danger: _danger,
     children,
-  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives').MenuItemButton>) => (
+  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').MenuItemButton>) => (
     <button
       role="menuitem"
       data-disabled={disabled}
@@ -45,7 +47,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
     footer,
     closeLabel,
     onClose,
-  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives').Modal>) =>
+  }: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').Modal>) =>
     open ? (
       <section role="dialog">
         <h1>{title}</h1>

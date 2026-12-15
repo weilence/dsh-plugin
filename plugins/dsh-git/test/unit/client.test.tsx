@@ -14,8 +14,8 @@ import {
 } from '../../src/shared'
 import { makeT } from '../i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Button: (props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives').Button>) => (
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: (props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').Button>) => (
     <button {...props} />
   ),
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -38,7 +38,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   // SettingsValueField 的桩：真实产物外置依赖过多无法整体加载，这里按官方 DOM
   // 契约镜像其结构——覆盖徽标 + 恢复默认同现、aria-invalid、说明与错误单槽互斥。
   SettingsValueField: (
-    props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives').SettingsValueField>,
+    props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').SettingsValueField>,
   ) => (
     <div>
       <div>

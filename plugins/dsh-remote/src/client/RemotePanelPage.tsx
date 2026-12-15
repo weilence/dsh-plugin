@@ -8,7 +8,7 @@ import {
   type ReactElement,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, MenuSurface, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, MenuSurface, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   CardList,
   ConfirmDialog,
@@ -20,7 +20,7 @@ import {
   type ExpandableCardProps,
   type PillData,
 } from '@dsh-plugins/client-ui'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ConnOp, ConnProgress, ConnRow, RunningHealth } from '../shared'
 import { targetSummary } from '../shared'
 import { messageText, type NS, type RemoteKey, type RemoteT } from './locales'

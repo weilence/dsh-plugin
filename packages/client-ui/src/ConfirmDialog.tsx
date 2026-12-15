@@ -1,4 +1,4 @@
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import styles from './shared.module.css'
 
 export interface ConfirmDialogProps {
