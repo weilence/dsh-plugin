@@ -4,7 +4,7 @@
 
 ## 定位
 
-- 订阅账号插件（面板 id `dsh-subscriptions`：侧栏 `sidebar.panellist` 入口 + 主区 `main` 全局面板页与设置页 `settings.section` 面板并存，标题「订阅账号」）：用户在网页登录订阅型 Provider，host half 在运行期把账号注册为 `ctx.llm` 路由（`registerAdapter`），模型清单随之出现在会话的模型选择器；不写任何 `llm-pi-ai` 设置。
+- 订阅账号插件（面板 id `dsh-subscriptions`：侧栏 `sidebar.panellist` 入口 + 主区 `main` 全局面板页，标题「订阅账号」；设置页不设入口）：用户在网页登录订阅型 Provider，host half 在运行期把账号注册为 `ctx.llm` 路由（`registerAdapter`），模型清单随之出现在会话的模型选择器；不写任何 `llm-pi-ai` 设置。
 - 国内智谱账号（`zai-coding-cn`）另向 `ctx.web` 注册一对网页搜索 / 阅读 provider，成为官方「网页搜索与获取」设置页可点名的后端（见「网页搜索与获取」节）；原 `@weilence/dsh-zhipu-tools` 的能力已并入本插件。
 - 登录来源三类：`oauth` = pi-ai 内置 Provider 自带的 OAuth（github-copilot / openai-codex / anthropic / openrouter / kimi-coding / xai / meta 等）；`zcode` = 智谱两个 Provider（`zai-coding-cn` / `zai`）在 pi-ai 里只有 API Key，登录走 ZCode 的浏览器授权；`opencode` = OpenCode Go（`opencode-go`）在 pi-ai 里也只有 API Key，登录走 OpenCode Console 的设备授权（与官方 `@opencode/console` 连接器同一协议与 client id，浏览器批准后凭据自动落位，无 Key 可贴）。
 - 同一 Provider 支持多个账号：路由键自动编号（`<providerId>`、`<providerId>-2`、`-3`…），添加时不给账号起名；账号靠登录身份区分——智谱账号的路由名带登录用户名，没有用户名的 OAuth 账号用序号。
@@ -44,10 +44,10 @@
 - `src/catalog/`：models.dev wire 解析（parse）与类型（types）。
 - `src/usage/`：按账号路由键查询的 Provider 分型用量（zhipu / codex / copilot 适配 + 服务层缓存，语义见「用量适配与展示语义」）。
 - `src/web/`：按账号的网页搜索 / 阅读——`search.ts` / `reader.ts`（智谱 MCP 端点调用与严格结果解析，凭据按账号解析）、`providers.ts`（web 服务接口适配）、`registry.ts`（对账注册：增注册、退注销、换名注销重注册）、`shared.ts`（provider id / 标题基名 / 选中说明 / 未知形状描述）。
-- `src/client/index.ts`：client half 入口——词典注册、`AccountStore`、界面语言上报、五个 slot（`main` 全局面板页 + `sidebar.panellist` 侧栏入口、`settings.section` 面板、`conversation.input.right` 用量胶囊、`shell.overlay` 常驻通知）——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
+- `src/client/index.ts`：client half 入口——词典注册、`AccountStore`、界面语言上报、四个 slot（`main` 全局面板页 + `sidebar.panellist` 侧栏入口、`conversation.input.right` 用量胶囊、`shell.overlay` 常驻通知）——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
 - `src/client/language.ts`：`reportUiLanguage`——启动、语言快照变化与连接重建时向 Host 上报界面语言（串行上报，失败不记为已上报），Host 换名后刷新账号目录。
 - `src/client/store.ts`：`AccountStore`——账号目录以 Host 为准（订阅 `credentials/record-updated` / `llm/adapters-updated` / `llm/models-updated`），登录尝试由 700ms 事件轮询循环独占持有，页面刷新后采纳 Host 仍在进行的登录；一次性通知经 `NoticeRelay` 送壳层常驻显示点（机制见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
-- `src/client/`（面板组件）：`AccountsSection`（设置面板：卡片头部右侧「添加账号」，主体是共用的 `AccountsContent`——账号行：路由名、模型数、冲突原因、重新登录 / 刷新模型 / 退出登录；行头可展开该账号的模型表，展开状态按账号键记在面板里）、`AccountsPanelPage`（全局面板页：`PanelPage` 页壳承载标题说明，「添加账号」在页头操作组，主体同为 `AccountsContent`）、`AccountsPanelIcon`（侧栏「订阅账号」入口图标）、`AddAccountDialog`（只选 Provider，不起名）、`SignInDialog`（登录过程面：通知、授权链接 / 设备码、待应答问题、取消）、`AccountsNoticesToast`（`shell.overlay` 常驻 Toast）。
+- `src/client/`（面板组件）：`AccountsContent`（账号目录主体——账号行：路由名、模型数、冲突原因、重新登录 / 刷新模型 / 退出登录；行头可展开该账号的模型表，展开状态按账号键记在面板里）、`AccountsPanelPage`（全局面板页：`PanelPage` 页壳承载标题说明，「添加账号」在页头操作组，主体为 `AccountsContent`）、`AccountsPanelIcon`（侧栏「订阅账号」入口图标）、`AddAccountDialog`（只选 Provider，不起名）、`SignInDialog`（登录过程面：通知、授权链接 / 设备码、待应答问题、取消）、`AccountsNoticesToast`（`shell.overlay` 常驻 Toast）。
 - `src/client/usage/`：会话输入框右侧的用量胶囊与详情，只在当前模型属于账号路由时显示。
 - `src/client/locales.ts`：本插件词典（命名空间 `dsh-subscriptions`）；三个 slot 注册声明 `locale: NS`；`PanelMessage`（`{key, params}` 或 `{text}`）是 store 的消息描述子，渲染期经 `messageText` 取词——Host 原因用 text 原样展示。词典机制、`t` 标准 seat 合成等通用约定见[根 docs/i18n.md](../../../docs/i18n.md)「多语言约定」节。
 

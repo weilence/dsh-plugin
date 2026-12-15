@@ -1,8 +1,6 @@
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AuthPromptWire, AuthSequencedEvent } from '../accounts/wire'
 import type { AccountStore } from './store'
-import type { NS } from './locales'
 
 /** 未应答的问题 = 最后一条 prompt 之后没有同 id 的 answered / withdrawn。 */
 export function activePromptOf(events: readonly AuthSequencedEvent[]) {
@@ -22,11 +20,7 @@ export function selectValueOf(prompt: AuthPromptWire, draft: string): string {
   return options[0]?.id ?? ''
 }
 
-/** 注册方注入面（client/index.ts 装配，slot inject 回调提供）。 */
-export interface AccountsSectionInjected {
+/** 注册方注入面（client/index.ts 装配，main slot 的 inject 回调提供）。 */
+export interface AccountsPanelInjected {
   store: AccountStore
 }
-
-/** 面板主体 props：settings.section 与 main 两张注册面都只消费词典 seat 与注入面——
- *  两张面的运行时份额组件均未消费，窄化声明让同一组件可以直接挂两张面。 */
-export type AccountsSectionProps = PropsLocale<typeof NS> & InjectFace<AccountsSectionInjected>

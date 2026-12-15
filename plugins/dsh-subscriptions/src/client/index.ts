@@ -9,8 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { AccountsPanelIcon } from './AccountsPanelIcon'
 import { AccountsPanelPage } from './AccountsPanelPage'
-import { AccountsSection } from './AccountsSection'
-import type { AccountsSectionInjected } from './contract'
+import type { AccountsPanelInjected } from './contract'
 import { AccountsNoticesToast, type AccountsNoticesInjected } from './AccountsNoticesToast'
 import { reportUiLanguage } from './language'
 import { NS, en, zh } from './locales'
@@ -67,14 +66,14 @@ export function apply(ctx: ClientContext) {
     ),
   )
   // 全局面板：账号目录是日常打开的工作面；点击侧栏入口由侧栏外壳调 layout.selectPanel
-  // 打开，插件不自管导航。设置页里的同一面板保留并存，共用同一个 store 实例。
+  // 打开，插件不自管导航。
   ctx.slots.inject('main', () =>
     ctx.slots.register(
       {
         name: 'main',
         key: ACCOUNTS_PANEL_ID,
         locale: NS,
-        inject: (): AccountsSectionInjected => ({ store }),
+        inject: (): AccountsPanelInjected => ({ store }),
       },
       AccountsPanelPage,
     ),
@@ -89,19 +88,6 @@ export function apply(ctx: ClientContext) {
         label: () => t('section.label'),
       },
       AccountsPanelIcon,
-    ),
-  )
-  ctx.slots.inject('settings.section', () =>
-    ctx.slots.register(
-      {
-        name: 'settings.section',
-        id: 'dsh-subscriptions',
-        order: 12,
-        label: () => t('section.label'),
-        locale: NS,
-        inject: (): AccountsSectionInjected => ({ store }),
-      },
-      AccountsSection,
     ),
   )
   // 一次性通知的常驻显示点：面板 / 弹窗内不渲染 Toast，反馈在触发面关闭前后都能播完。

@@ -1,16 +1,15 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { CardList, ConfirmDialog, ModelTable, Panel } from '@dsh-plugins/client-ui'
+import { CardList, ConfirmDialog, ModelTable } from '@dsh-plugins/client-ui'
 import type { ExpandableCardProps, ModelTableRowData, PillData } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import type { AccountWire, ListingDegradedCode } from '../accounts/wire'
 import { AddAccountDialog } from './AddAccountDialog'
-import type { AccountsSectionProps } from './contract'
 import { messageText } from './locales'
 import type { ModelsKey, ModelsT } from './locales'
 import { SignInDialog } from './SignInDialog'
 import type { AccountStore } from './store'
-import local from './AccountsSection.module.css'
+import local from './AccountsContent.module.css'
 
 const styles = { ...shared }
 
@@ -46,14 +45,15 @@ function tableRowsOf(account: AccountWire): ModelTableRowData[] {
   }))
 }
 
-/** 账号目录主体：状态区、账号卡片与全部弹窗——设置面板与全局面板页共用。
- *  「添加账号」弹窗的开关由页面壳持有：设置面板放在卡片头部右侧，全局面板放在页头操作组。 */
-export function AccountsContent(props: {
+export interface AccountsContentProps {
   store: AccountStore
   t: ModelsT
   addOpen: boolean
   onAddOpenChange: (open: boolean) => void
-}) {
+}
+
+/** 账号目录主体：状态区、账号卡片与全部弹窗——由全局面板承载，「添加账号」弹窗开关在页头操作组。 */
+export function AccountsContent(props: AccountsContentProps) {
   const { store, t, addOpen, onAddOpenChange } = props
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const [signOutKey, setSignOutKey] = useState<string | null>(null)
@@ -166,30 +166,5 @@ export function AccountsContent(props: {
         />
       ) : null}
     </>
-  )
-}
-
-export function AccountsSection(props: AccountsSectionProps) {
-  const { t, store } = props
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  const [addOpen, setAddOpen] = useState(false)
-  const unavailable = state.runtime.ok === false ? state.runtime.reason : undefined
-  return (
-    <Panel
-      title={t('section.label')}
-      subtitle={t('section.subtitle')}
-      headerExtra={
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={unavailable !== undefined || state.providers.length === 0}
-          onClick={() => setAddOpen(true)}
-        >
-          {t('account.add')}
-        </Button>
-      }
-    >
-      <AccountsContent store={store} t={t} addOpen={addOpen} onAddOpenChange={setAddOpen} />
-    </Panel>
   )
 }

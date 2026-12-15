@@ -3,9 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountProviderWire, AccountWire, AuthSequencedEvent } from '../src/accounts/wire'
 import { AddAccountDialog } from '../src/client/AddAccountDialog'
+import { AccountsContent, type AccountsContentProps } from '../src/client/AccountsContent'
 import { AccountsPanelPage, type AccountsPanelPageProps } from '../src/client/AccountsPanelPage'
-import { AccountsSection } from '../src/client/AccountsSection'
-import type { AccountsSectionProps } from '../src/client/contract'
 import { activePromptOf, selectValueOf } from '../src/client/contract'
 import { messageText, type PanelMessage } from '../src/client/locales'
 import { SignInDialog } from '../src/client/SignInDialog'
@@ -216,7 +215,7 @@ const READY: AccountsState = {
   error: null,
 }
 
-function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): AccountsSectionProps {
+function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): AccountsContentProps {
   const store = {
     subscribe: () => () => {},
     getSnapshot: () => state,
@@ -229,15 +228,15 @@ function sectionProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): Account
     decline: vi.fn(),
     cancelSignIn: vi.fn(),
   } as unknown as AccountStore
-  return { t: makeT(active), store } as AccountsSectionProps
+  return { t: makeT(active), store, addOpen: false, onAddOpenChange: vi.fn() } as AccountsContentProps
 }
 
 function section(state: AccountsState, active: 'zh' | 'en' = 'zh') {
-  return renderToStaticMarkup(<AccountsSection {...sectionProps(state, active)} />)
+  return renderToStaticMarkup(<AccountsContent {...sectionProps(state, active)} />)
 }
 
 function panelPageProps(state: AccountsState, active: 'zh' | 'en' = 'zh'): AccountsPanelPageProps {
-  return sectionProps(state, active) as AccountsPanelPageProps
+  return sectionProps(state, active) as unknown as AccountsPanelPageProps
 }
 
 describe('AccountsPanelPage', () => {
@@ -285,11 +284,10 @@ function signIn(
   )
 }
 
-describe('AccountsSection', () => {
-  it('运行时不可用：给出原因，添加入口禁用', () => {
+describe('AccountsContent', () => {
+  it('运行时不可用：主体给出原因', () => {
     const html = section({ ...READY, runtime: { ok: false, reason: '宿主缺少 llm 服务' } })
     expect(html).toContain('账号运行时不可用：宿主缺少 llm 服务')
-    expect(html).toMatch(/<button disabled="">添加账号<\/button>/)
   })
 
   it('加载中、空列表、接口不可达、操作失败各自有常驻文案', () => {
@@ -372,7 +370,7 @@ describe('AccountsSection', () => {
 
   it('英文词典跟随宿主语言', () => {
     const html = section({ ...READY, accounts: [account()] }, 'en')
-    expect(html).toContain('Subscription accounts')
+    expect(html).toContain('Refresh models')
     expect(html).toContain('2 models')
   })
 
@@ -391,7 +389,7 @@ describe('AccountsSection', () => {
 
     it('点击行头展开模型表、再点收起；每个模型的名称 / ID / 容量 / 输入 / 推理档位各占一格', () => {
       act(() => {
-        renderer = create(<AccountsSection {...sectionProps({ ...READY, accounts: [account()] })} />)
+        renderer = create(<AccountsContent {...sectionProps({ ...READY, accounts: [account()] })} />)
       })
       expect(toggles().map((button) => button.props.children)).toEqual(['GitHub Copilot'])
       expect(rows()).toEqual([])
@@ -420,7 +418,7 @@ describe('AccountsSection', () => {
         ],
       }
       act(() => {
-        renderer = create(<AccountsSection {...sectionProps(state)} />)
+        renderer = create(<AccountsContent {...sectionProps(state)} />)
       })
       act(() => toggles()[1]?.props.onClick())
       expect(articles().map((article) => article.props['data-open'])).toEqual(['false', 'true'])
@@ -432,7 +430,7 @@ describe('AccountsSection', () => {
       // 刷新目录后行序颠倒：第二个账号仍展开，首个账号仍收起。
       act(() => {
         renderer?.update(
-          <AccountsSection
+          <AccountsContent
             {...sectionProps({ ...state, accounts: [state.accounts[1], state.accounts[0]] })}
           />,
         )
