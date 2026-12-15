@@ -557,6 +557,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-connectors':
         specifier: 'catalog:'
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-credentials@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-launch-environment@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0))(@deepseek-ai/dsh-mcp-manager@0.3.0-rc.2(@deepseek-ai/cordis-plugin-loader@1.2.0)(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-credentials@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-launch-environment@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-mcp-client@0.3.0-rc.2(0a62f99abcdd6585d27322c895a4390a))(@deepseek-ai/dsh-tools@0.3.0-rc.2(16d0f2f124f447a27f766fc93efb059e))(@deepseek-ai/dsh-typert-protocol@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-util-values@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))
+      '@deepseek-ai/dsh-client-ui-conversation':
+        specifier: 'catalog:'
+        version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)
       '@deepseek-ai/dsh-client-ui-layout':
         specifier: 'catalog:'
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)

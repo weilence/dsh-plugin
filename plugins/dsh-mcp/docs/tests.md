@@ -5,4 +5,5 @@
 - 运行：`pnpm --filter @weilence/dsh-mcp test`（单测；本包无集成测试——写路径全经官方 `connectors` Remote，需要运行中的宿主，不造假桩；人工验收路径：装进 profile 后在 Connectors 页动作区实操导入）。
 - `test/unit/mcpImport.test.ts`：标准 MCP JSON 解析纯函数——三种包装形态、传输形态归一（含 sse）、自动命名、占位符、问题分流、忽略键备注、顶层 `ConfigError`。
 - `test/unit/importer.test.ts`：官方 ServerDraft 映射（stdio / HTTP、auth 固定 none、headers/env 普通行）、凭据前缀归一（`a-b` ≡ `A_B`，`ab` ≠ `a_b`）、名称冲突（现有占用 + 批内重复）、静态保存风险预检（空键名 / `__jsExpr` / 非法 url）、逐台导入编排（假 Remote 面：revision 逐台现取、失败隔离、unavailable 短路、onOutcome 回调、首帧读取）。
+- `test/unit/mcpStatus.test.ts`：MCP 状态映射（connected / connecting / reconnecting / waiting-credentials / waiting-authorization / closed / disabled / failed 五种原因 / 已移除深层详情）、OAuth 阶段与地址 / 错误原文、探测成功 / 两阶段失败 / 清理结果 / 请求失败、列表流订阅（逐帧回调、意外结束与抛错上报、释放调用句柄 dispose、watch 同步抛错）。
 - `test/i18n.ts`：`makeT` 取词桩（与宿主同一种插值语义，common 词条按需快照），供单测取词断言。

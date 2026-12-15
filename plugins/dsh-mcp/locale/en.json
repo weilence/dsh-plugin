@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MCP JSON Import",
-    "description": "Paste standard MCP server JSON in the Connectors tab actions and import each server as a Connectors custom server (profile patch rows), with conversion notes and name conflicts previewed."
+    "title": "MCP Import & Server Status",
+    "description": "Paste standard MCP server JSON in the Connectors tab actions to import each server as a Connectors custom server; inspect registered MCP servers, their live status, and probe results from the session header."
   }
 }

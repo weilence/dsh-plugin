@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MCP JSON 导入",
-    "description": "在 Connectors 页动作区粘贴标准 MCP 服务器 JSON，逐台导入为 Connectors 自定义服务器（profile patch 行），预览转换备注与名称冲突。"
+    "title": "MCP 导入与服务器状态",
+    "description": "在 Connectors 页动作区粘贴标准 MCP 服务器 JSON，逐台导入为 Connectors 自定义服务器；在会话头部查看 MCP 管理器当前登记的服务器、实时状态与探测结果。"
   }
 }

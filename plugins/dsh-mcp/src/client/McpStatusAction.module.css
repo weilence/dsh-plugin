@@ -1,0 +1,7 @@
+/* 与官方会话头部工具按钮同源几何（SessionPanelToggle.module.css）：紧凑按钮自定宽高，图标单独占位。 */
+.trigger {
+  flex: none;
+  gap: 0;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}

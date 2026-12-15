@@ -1,6 +1,6 @@
 # @weilence/dsh-mcp
 
-DSH web 插件：在官方 Plugins 页「Connectors」标签的动作区增加**「JSON 导入」**按钮——粘贴业界标准 MCP 服务器 JSON，预览解析结果后逐台导入为 Connectors 自定义 MCP 服务器（官方 `connectors` Remote 写 profile patch 行，写入即挂载，无需 HMR / 重启）。
+DSH web 插件：在官方 Plugins 页「Connectors」标签的动作区增加**「JSON 导入」**按钮——粘贴业界标准 MCP 服务器 JSON，预览解析结果后逐台导入为 Connectors 自定义 MCP 服务器（官方 `connectors` Remote 写 profile patch 行，写入即挂载，无需 HMR / 重启）；在会话头部右侧工具区增加 **MCP 服务器** 入口，查看 MCP 管理器当前登记的服务器、实时状态与详情，并可逐台探测工具。
 
 ## 功能
 
@@ -9,6 +9,13 @@ DSH web 插件：在官方 Plugins 页「Connectors」标签的动作区增加**
 - **导入前预览**：逐台展示传输形态与端点；转换备注（被忽略的键、自动命名、SSE 弃用）；问题清单（名称非法、缺 command / url、`${PLUGIN_ROOT}` 占位符）；名称冲突预检（与现有服务器或粘贴批内重名，按官方凭据引用前缀归一判定）；官方保存校验会拒绝的静态形态（空键名、`__jsExpr` 保留键、非法 url）提前提示。
 - **逐台写入**：每台写入前先从官方服务器列表流取当前 revision（乐观并发，与官方 Connectors 页同源），再经 `connectors.saveServer` 新建 `mcp-server-<名称>` 行——官方做行 schema 校验、凭据处理并立即挂载；一台失败不影响其余，失败原因（官方拒绝原文）逐台展示在结果清单里。
 - **导入进行中不可关闭弹窗**：官方无法中止写入，结果只在此弹窗展示。
+
+## MCP 服务器状态
+
+- **入口**：会话头部右侧工具区（`conversation.session.header.utilities`）的图标按钮，打开的弹窗挂在常驻 `shell.overlay` 槽位。入口常驻；`remote.mcpManager` 缺席时弹窗明确提示不可用。
+- **列表**：订阅官方 `ctx.remote.mcpManager.watch` 流，实时展示 MCP 管理器当前登记的服务器——包含配置条目、插件注册条目与服务器行，停用、失败和已移除但仍在清理的条目也按状态列出并标注。工具数、连接时间、重连次数、下次重试时间、最近错误、OAuth 授权阶段等信息在详情里给出。
+- **探测**：详情内手动点击「探测」才调用 `ctx.remote.mcpManager.probe`，以一次独立连接返回服务器身份与工具名（截断时注明数量），同时展示连接关闭与清理结果；不触碰活动实例，OAuth 条目可能按官方语义刷新过期令牌。
+- **限制**：只列出 MCP 管理器治理的服务器——静态 `@deepseek-ai/dsh-mcp-client` 行与 agent preset 作用域内的实例不在其中；官方 `mcpManager` Remote 不提供传输方式、URL / command 等配置字段。
 
 ## 映射与限制
 
@@ -24,6 +31,7 @@ DSH web 插件：在官方 Plugins 页「Connectors」标签的动作区增加**
 
 - 官方 Connectors 捆绑包已启用（`remote.connectors` Remote 在位）。
 - profile 能保存自定义服务器：configuration editor、plugin manager、credentials 与 MCP manager 四个服务齐备；不满足时弹窗内明确提示。
+- 查看 MCP 服务器状态需要官方 MCP 管理器 Remote（`remote.mcpManager`）在位；不在位时入口仍显示，弹窗说明原因。
 
 ## 安装
 

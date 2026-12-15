@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-mcp",
   "version": "0.2.0",
-  "description": "JSON import for the DeepSeek Harness Connectors tab: paste standard MCP server JSON and save each server as a custom connector row.",
+  "description": "MCP servers for DeepSeek Harness: import standard MCP server JSON into the Connectors tab and inspect registered MCP servers, live status, and probe results from the session header.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -46,7 +46,8 @@
     "mcp",
     "model-context-protocol",
     "connectors",
-    "json-import"
+    "json-import",
+    "server-status"
   ],
   "engines": {
     "node": ">=24.22.3",
@@ -70,6 +71,7 @@
     "@deepseek-ai/dsh-api-remotes": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",
     "@deepseek-ai/dsh-client-ui-connectors": "catalog:",
+    "@deepseek-ai/dsh-client-ui-conversation": "catalog:",
     "@deepseek-ai/dsh-client-ui-layout": "catalog:",
     "@deepseek-ai/dsh-client-ui-plugin-manager": "catalog:",
     "@deepseek-ai/dsh-client-ui-primitives": "catalog:",

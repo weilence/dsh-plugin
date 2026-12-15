@@ -10,3 +10,8 @@
 - 易错——弹窗不要挂进 `connectors.actions` 单元：该单元随 Connectors 标签页视图切换（列表 ⇄ 服务器页 ⇄ 表单）卸载，进行中的导入会连弹窗一起消失；必须挂 `shell.overlay` 常驻单元，经请求桥联动。
 - 易错——官方 `watchServers` 流的 `for await` 提前 return 即取消订阅（`RemoteStreamHandle` 的约定）：取首帧的 `currentList` 依赖这个语义，不要为「读一帧」改挂常驻流。
 - 内联依赖事实——client 产物内联本仓 workspace 包（`@dsh-plugins/client-ui`、`@dsh-plugins/shared`）；第三方运行时 import 只有 react（宿主模块表供给）。`@deepseek-ai/dsh-client-ui-connectors` 等平台包一律 devDependencies + catalog 同版本，只做类型引用。
+- 易错——`ctx.remote.mcpManager.watch()` 返回 `RemoteStreamHandle`（`AsyncIterable` + `send` / `end` / `dispose`）：打开弹窗时订阅、关闭 / 重试 / 切换 / 卸载时调用 `dispose`；迭代抛错或意外结束都不能静默停在旧列表，需在弹窗内展示原因并允许重试。
+- 易错——管理器 Remote 可用性用 `ctx.inject(['remote.mcpManager'], …)` 跟踪并写入 client 侧来源，但入口与弹窗的 slot 注册必须在该条件作用域之外；否则管理器缺席时整个入口消失，违背入口常驻约定。
+- 易错——官方 `mcpManager` Remote 只覆盖管理器治理的服务器与状态（`watch` / `probe` / `restart`），静态 `dsh-mcp-client` 行、agent preset 作用域实例和传输方式 / URL / command 配置都不在其中；不要靠猜管理器内部状态补齐这些字段。
+- 易错——`mcpManager.probe` 返回 `RemoteResult<McpProbeResult>`：`answer.ok === false` 是请求级拒绝；`answer.ok === true` 后还要看 `value.ok` 区分连接 / 列工具成功与失败，并单独展示 `closeConfirmed` 与 `cleanupError`。
+- 易错——`conversation.session.header.utilities` 的槽位类型来自 `@deepseek-ai/dsh-client-ui-conversation/client` 的 type-only import（devDependencies + catalog，产物不产生运行时 require）；只靠其他包的间接类型不会在本包的类型封闭面里稳定带入该 slot key。
