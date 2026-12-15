@@ -1,9 +1,38 @@
+/* 工具行：档位下拉 + 当前文件路径（与 dsh-mcp / dsh-skills 的工具行同一形态）。 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 复用 client-ui 的 select 样式（默认 width:100%），工具行里收回自然宽度。
+   提一级特异性（.toolbar .scopeSelect）：共享 select 规则被每个插件 bundle
+   各内联一份（同 hash），任一后加载插件的 width:100% 都会在文档序上反超单
+   类覆盖——特异性必须压过它，不能依赖 bundle 内的书写顺序。 */
+.toolbar .scopeSelect {
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 200px;
+}
+
+/* 当前编辑文件的绝对路径：弱化展示，可选中复制。 */
+.pathHint {
+  flex: 1;
+  min-width: 120px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
 .editor {
   display: block;
   box-sizing: border-box;
   width: 100%;
   min-height: 300px;
   height: min(48vh, 480px);
+  margin-top: 8px;
   padding: 12px;
   resize: vertical;
   border-radius: 9px;

@@ -1,47 +1,46 @@
 # dsh-prompts 行为与陷阱
 
-本文件承载 dsh-prompts 的行为与陷阱：插件定位、结构导览、实现约束、提示词段与面板读写的行为，防错提醒紧随相关条目。全仓约定不在此重复，按条内引用读根 docs/ 对应文件。
+本文件承载 dsh-prompts 的行为与陷阱：插件定位、结构导览、实现约束、档位路由与面板交互的行为，防错提醒紧随相关条目。全仓约定不在此重复，按条内引用读根 docs/ 对应文件。
 
 ## 插件定位
 
-- 设置页「系统提示词」插件：管理用户系统提示词正文 `$DSH_HOME/system-prompt.md`，并把它注册进宿主系统提示词组装。
-- 不碰 `AGENTS.md` 指令链（那是 `dsh-agent-instructions` 的职责），也不修改工作区指令。
+- 设置页「AGENTS.md」插件：编辑宿主 `dsh-agent-instructions` 原生加载的两档指令文件——全局档 `resolveDshHome()/AGENTS.md` 与工作区档 `<cwd>/AGENTS.md`。
+- 不注册任何提示词段（历史上经 `ctx.systemPrompt.section` 注入 `system-prompt.md` 的方案已删除）：AGENTS.md 由宿主原生装进会话持久上下文，插件只做编辑器，不碰系统提示词组装。
 
 ## 实现约束
 
-- `interpolate: false` 不可改——用户文本里的未知变量引用会让系统提示词组装失败。
-- 段文本求值抛错会拖垮宿主全部请求——任何读取异常必须空串兜底（并按错误去重警告一次）。
-- 浏览器不能提交目标路径——面板读写目标只由服务端 `resolveDshHome(config.dshHome)` 解析。
+- 全局档在挂载时定位一次（`resolveDshHome()` 读宿主同一 `DSH_HOME` 环境）：面板编辑的必须就是原生加载链读到的文件——不要提供独立目录配置，配置偏离会让编辑落到加载链读不到的位置。
+- 工作区档只由 client 上报的主视图会话 cwd 定位（与 `dsh-mcp` 工作区档同一事实源）：cwd 必须是绝对路径且指向已存在的目录，写侧不递归建目录——否则浏览器给得出可落盘的任意路径。
+- 浏览器不能直接提交目标文件路径——目标只由服务端 `scope` + `cwd` 定位，文件名固定 `AGENTS.md`。
 
 ## 结构导览
 
-- `src/index.ts`：host half——经 `ctx.systemPrompt.section` 注册 `user:system-prompt` 段，并提供面板读写路由。
-- `src/client.tsx`：client half——设置页「系统提示词」分区：原文编辑、创建、保存。
-- `src/shared.ts`：host↔client 共享的路由路径常量与文件数据类型（集中惯例见根 docs/architecture.md）。
+- `src/index.ts`：host half——两档 AGENTS.md 的读写桥接路由（定位、版本并发与原子写）。
+- `src/client.tsx`：client half——设置页「AGENTS.md」分区：档位切换控件、cwd 上报桥、原文编辑、创建、保存。
+- `src/shared.ts`：host↔client 共享的路由路径常量、档位与文件数据类型（集中惯例见根 docs/architecture.md）。
 - `src/client/locales.ts`：本插件 zh / en 词典（机制见根 docs/i18n.md）。
 - `src/client.module.css`：面板样式；`src/css-modules.d.ts`：CSS module 导入的类型声明。
-- `test/host.test.ts`：路由与段的全部测试，覆盖什么见 [tests.md](tests.md)。
+- `test/host.test.ts`：两档路由的全部测试，覆盖什么见 [tests.md](tests.md)。
 - `cordis.patch.yml`：loader 树插件行 insert；`package.json`：包清单（`dsh.client` 声明浏览器名录）——插件行与名录惯例见根 docs/architecture.md。
 - `tsdown.config.ts` / `tsconfig.json`：构建与编译配置（惯例见根 docs/architecture.md）。
 - `locale/zh.json` / `locale/en.json`：插件市场展示元数据（惯例见根 docs/i18n.md）；`icon.svg`：插件图标。
 
-## 提示词段
+## 档位路由
 
-- host half 经 `ctx.systemPrompt.section` 注册 `user:system-prompt` 段：`order: 10500`，位于第一方内容（部署 persona 后缀 10200）之后——用户段变化只影响提示词尾部，前缀 KV 缓存尽量保留。
-- `interpolate: false`：用户文本里的 `{{…}}` 原样保留——不可改，未知变量引用会让系统提示词组装失败。
-- 段文本每次组装同步重读文件（`lstatSync` + `readFileSync`，无缓存）：外部编辑与面板保存都在下一个尚未开始的模型步骤生效——不要为省 IO 加缓存，即时生效依赖每次组装重读。
-- 任何读取异常（权限、非普通文件、超过 1 MiB 等）以空串兜底并按错误去重警告一次——段文本求值抛错会拖垮宿主全部请求，绝不阻塞系统提示词组装。
-- 文件缺失 / 空内容时段自然消失，不占任何 token。
-
-## 面板读写
-
-- 读写路由目标固定为 `resolveDshHome(config.dshHome)/system-prompt.md`——浏览器不能提交目标路径，不接受浏览器指定的任意文件路径。
-- `config.dshHome` 只决定本插件文件所在目录（默认 `$DSH_HOME`，未设置时为 `~/.dsh`），与 `dsh-agent-instructions` 的 `dshHome` 无关联——不要当作同一配置联动修改。
-- client half 在设置页提供原文编辑、创建和保存，不设刷新与删除入口：分区每次挂载即重新读取，重开设置页即重试。
+- 两档共用 `GET /dsh-prompts/file` 与 `POST /dsh-prompts/save`：`scope` 取 `global` / `workspace`，`workspace` 另需 `cwd`（client 上报的主视图会话工作目录）；响应携带服务端定位出的绝对路径、`exists`、正文与 SHA-256 `revision`。
+- 全局档目标是 `resolveDshHome()/AGENTS.md`（默认 `~/.dsh/AGENTS.md`），工作区档是 `<cwd>/AGENTS.md`——两者都是宿主 `dsh-agent-instructions` 的原生候选（全局链第一候选 + 项目链 cwd 级候选），保存后的内容进入尚未开始的模型步骤。
 - 尚不存在时保存即创建；保存前对照读取时的 SHA-256 版本，其他程序已修改文件时返回冲突、不自动覆盖——旧内容不得直接落盘。
 - 读取失败时停止编辑并显示实际错误，禁止覆盖写入。
-- 文件不再需要时清空保存即可：缺失与空内容对段文本同义。
-- 路由只接受预期 Host 的同源请求，写请求必须携带插件专用请求头；单文件上限 1 MiB，符号链接和非普通文件不能编辑——读到这类文件按异常处理，段文本以空串跳过。
+- 文件不再需要时清空保存即可：缺失与空内容对宿主加载同义（候选缺失即不加载）。
+- 路由只接受预期 Host 的同源请求，写请求必须携带插件专用请求头；单文件上限 1 MiB，符号链接和非普通文件不能编辑——读到这类文件按异常处理返回错误。
+- 工作区档的 cwd 校验失败按可定位性区分状态码：非绝对路径 / 不是目录 400，目录不可访问 409——读写两侧同一校验，写侧永不递归建目录。
+
+## 面板交互
+
+- 档位切换控件常驻工具行：全局档标出 `~/.dsh`，工作区档带目录名；切换即重读编辑器，档位写 localStorage 本地记忆（缺省回全局档）。
+- 工作区 cwd 未上报（会话快照过渡期）时不清档位：编辑器禁用并显示原因，cwd 到位即恢复。
+- client half 不设刷新与删除入口：分区每次挂载即重新读取，重开设置页即重试；scope / cwd 变化即重读。
+- 一次性成功通知走 shell.overlay 常驻显示点（共享套件 `ResidentNoticeToast`），错误反馈行内常驻（细则见根 docs/panel.md）。
 
 ## 文档索引
 

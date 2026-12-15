@@ -1,21 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type {} from '@deepseek-ai/dsh-system-prompt'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
-import { FILE_PATH, SAVE_PATH, type PromptFile } from './shared'
+import { FILE_PATH, SAVE_PATH, type AgentsFile, type FileScope } from './shared'
 
-export const inject: string[] = ['webServer', 'systemPrompt']
+export const inject: string[] = ['webServer']
 
-const MAX_PROMPT_BYTES = 1024 * 1024
+const MAX_FILE_BYTES = 1024 * 1024
 
-/** 用户系统提示词正文的文件名；独立于 AGENTS.md，不进入 dsh-agent-instructions 的指令链。 */
-const PROMPT_FILE_NAME = 'system-prompt.md'
+/** AGENTS.md 文件名：全局档与工作区档同名的固定候选——宿主 dsh-agent-instructions
+ *  原生加载这两个位置（全局链第一候选 + 项目链 cwd 级候选），插件只做编辑器，
+ *  不再自建文件或注册提示词段。 */
+const FILE_NAME = 'AGENTS.md'
 
 /** 桥接路由的插件子协议头（client half 的 createBridgeClient 随 POST 发送）。 */
 const HEADER = 'x-dsh-prompts'
@@ -24,23 +25,23 @@ function revision(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-async function readPrompt(path: string): Promise<PromptFile> {
+async function readFileState(path: string): Promise<Pick<AgentsFile, 'exists' | 'content' | 'revision'>> {
   let info
   try {
     info = await lstat(path)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { path, exists: false, content: '', revision: null }
+      return { exists: false, content: '', revision: null }
     }
     throw error
   }
   if (!info.isFile()) throw new HttpError(400, `${path} 不是普通文件，不能通过此面板编辑`)
-  if (info.size > MAX_PROMPT_BYTES) throw new HttpError(413, `${path} 超过 1 MiB，不能通过此面板编辑`)
+  if (info.size > MAX_FILE_BYTES) throw new HttpError(413, `${path} 超过 1 MiB，不能通过此面板编辑`)
   const content = await readFile(path, 'utf8')
-  if (Buffer.byteLength(content) > MAX_PROMPT_BYTES) {
+  if (Buffer.byteLength(content) > MAX_FILE_BYTES) {
     throw new HttpError(413, `${path} 超过 1 MiB，不能通过此面板编辑`)
   }
-  return { path, exists: true, content, revision: revision(content) }
+  return { exists: true, content, revision: revision(content) }
 }
 
 function requireRevision(value: unknown): string | null {
@@ -48,21 +49,21 @@ function requireRevision(value: unknown): string | null {
   throw new HttpError(400, '缺少有效的文件版本，请重新打开设置页')
 }
 
-function checkRevision(actual: PromptFile, expected: string | null): void {
+function checkRevision(actual: AgentsFile, expected: string | null): void {
   if (actual.revision !== expected) {
-    throw new HttpError(409, '系统提示词已在其他位置修改，请重新打开设置页后再编辑')
+    throw new HttpError(409, '文件已在其他位置修改，请重新打开设置页后再编辑')
   }
 }
 
-export interface Config {
-  dshHome?: string
+function scopeOf(value: unknown): FileScope {
+  if (value === 'global' || value === 'workspace') return value
+  throw new HttpError(400, 'scope 必须是 global 或 workspace')
 }
 
-export function apply(ctx: Context, config: Config = {}): void {
-  if (config.dshHome !== undefined && (typeof config.dshHome !== 'string' || !config.dshHome.trim())) {
-    throw new Error('dsh-prompts.dshHome 必须是非空目录路径')
-  }
-  const path = join(resolveDshHome(config.dshHome), PROMPT_FILE_NAME)
+export function apply(ctx: Context): void {
+  // 全局档在挂载时定位一次：与宿主 dsh-agent-instructions 同源（resolveDshHome
+  // 读同一 DSH_HOME 环境），保证面板编辑的就是原生加载链读到的文件。
+  const globalPath = join(resolveDshHome(), FILE_NAME)
   let writing = Promise.resolve()
   const serialize = async (operation: () => Promise<void>): Promise<void> => {
     const next = writing.then(operation)
@@ -70,65 +71,38 @@ export function apply(ctx: Context, config: Config = {}): void {
     await next
   }
 
-  // 段文本在每次组装时同步重读：面板保存与外部编辑都在下一个模型步骤生效。
-  // 任何读取异常都以空串兜底——段文本求值抛错会让整个组装失败，不能让
-  // 一个坏文件拖垮宿主的全部请求；同一错误只警告一次，避免日志刷屏。
-  let warned: string | null = null
-  const warnOnce = (message: string): void => {
-    if (warned === message) return
-    warned = message
-    ctx.logger.warn('dsh-prompts 系统提示词段已忽略：%s', message)
-  }
-  const sectionText = (): string => {
+  /** 工作区档定位：cwd 由 client 上报（主视图会话的工作目录）。只接受绝对路径
+   *  且必须指向已存在的目录——写侧不再递归建目录，浏览器给不出可落盘的任意路径。 */
+  const workspacePathOf = async (value: unknown): Promise<string> => {
+    const cwd = typeof value === 'string' ? value.trim() : ''
+    if (!isAbsolute(cwd)) throw new HttpError(400, '工作区目录必须是绝对路径')
     let info
     try {
-      info = lstatSync(path)
+      info = await statSync(cwd)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        warned = null
-        return ''
-      }
-      warnOnce(errMsg(error))
-      return ''
+      throw new HttpError(409, `工作区目录不可访问（${errMsg(error)}），请重新打开设置页`)
     }
-    if (!info.isFile() || info.size > MAX_PROMPT_BYTES) {
-      warnOnce(`${path} 不是普通文件或超过 1 MiB`)
-      return ''
-    }
-    try {
-      const content = readFileSync(path, 'utf8')
-      if (Buffer.byteLength(content) > MAX_PROMPT_BYTES) {
-        warnOnce(`${path} 不是普通文件或超过 1 MiB`)
-        return ''
-      }
-      warned = null
-      return content
-    } catch (error) {
-      warnOnce(errMsg(error))
-      return ''
-    }
+    if (!info.isDirectory()) throw new HttpError(400, `${cwd} 不是目录`)
+    return join(cwd, FILE_NAME)
   }
 
-  ctx.effect(
-    () =>
-      ctx.systemPrompt.section({
-        name: 'user:system-prompt',
-        // 位于第一方末尾（部署 persona 后缀 10200）之后：用户段变化只影响
-        // 提示词尾部，前缀 KV 缓存尽量保留。
-        order: 10500,
-        text: sectionText,
-        // 用户自由文本原样保留：{{…}} 不做变量插值，未知引用会让组装失败。
-        interpolate: false,
-      }),
-    'dsh-prompts: system prompt section',
-  )
+  const locatePath = async (
+    rawScope: unknown,
+    rawCwd: unknown,
+  ): Promise<{ scope: FileScope; path: string }> => {
+    const scope = scopeOf(rawScope)
+    return { scope, path: scope === 'global' ? globalPath : await workspacePathOf(rawCwd) }
+  }
 
   registerBridgeRoute(ctx, {
     path: FILE_PATH,
     method: 'GET',
     header: HEADER,
     forbidden: '请求来源或方法不允许',
-    handle: async () => ({ ...(await readPrompt(path)) }),
+    handle: async ({ url }) => {
+      const { scope, path } = await locatePath(url.searchParams.get('scope'), url.searchParams.get('cwd'))
+      return { scope, path, ...(await readFileState(path)) }
+    },
   })
 
   registerBridgeRoute(ctx, {
@@ -138,25 +112,26 @@ export function apply(ctx: Context, config: Config = {}): void {
     forbidden: '请求来源或方法不允许',
     handle: async ({ body }) => {
       const expected = requireRevision(body.revision)
-      if (typeof body.content !== 'string') throw new HttpError(400, '提示词内容必须是文本')
+      if (typeof body.content !== 'string') throw new HttpError(400, '文件内容必须是文本')
       const content = body.content
-      if (Buffer.byteLength(content) > MAX_PROMPT_BYTES) throw new HttpError(413, '提示词超过 1 MiB')
+      if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw new HttpError(413, '内容超过 1 MiB')
+      const { scope, path } = await locatePath(body.scope, body.cwd)
       await serialize(async () => {
-        const current = await readPrompt(path)
-        checkRevision(current, expected)
+        const current = await readFileState(path)
+        checkRevision({ scope, path, ...current }, expected)
         await mkdir(dirname(path), { recursive: true })
         if (!current.exists) {
           try {
-            await writeFile(path, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+            await writeFile(path, content, { encoding: 'utf8', flag: 'wx' })
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-              throw new HttpError(409, '系统提示词已在其他位置创建，请重新打开设置页后再编辑')
+              throw new HttpError(409, '文件已在其他位置创建，请重新打开设置页后再编辑')
             }
             throw error
           }
         } else {
-          // 同目录临时文件 + rename（对齐目标文件名），避免读者看到半截提示词。
-          const temp = join(dirname(path), `.${PROMPT_FILE_NAME}.${randomUUID()}.tmp`)
+          // 同目录临时文件 + rename（对齐目标文件名），避免读者看到半截文件。
+          const temp = join(dirname(path), `.${FILE_NAME}.${randomUUID()}.tmp`)
           try {
             const mode = (await lstat(path)).mode & 0o777
             await writeFile(temp, content, { encoding: 'utf8', flag: 'wx', mode })
@@ -170,7 +145,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           }
         }
       })
-      return { ...(await readPrompt(path)) }
+      return { scope, path, ...(await readFileState(path)) }
     },
   })
 }

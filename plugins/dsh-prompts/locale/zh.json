@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "全局提示词",
-    "description": "编辑 DeepSeek Harness 用户级 AGENTS.md 全局提示词。"
+    "title": "AGENTS.md",
+    "description": "编辑 DeepSeek Harness 原生加载的全局与工作区 AGENTS.md 指令文件。"
   }
 }

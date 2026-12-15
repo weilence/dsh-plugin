@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-prompts",
   "version": "0.1.0",
-  "description": "Edit a user system-prompt section that is appended to every model request from the settings page.",
+  "description": "Edit the global and workspace AGENTS.md instruction files that DeepSeek Harness loads natively, from the settings page.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -44,8 +44,8 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
-    "prompts",
-    "agents-md"
+    "agents-md",
+    "instructions"
   ],
   "engines": {
     "node": ">=24.22.3",
@@ -66,15 +66,16 @@
   "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-prompts#readme",
   "devDependencies": {
     "@deepseek-ai/cordis": "catalog:",
+    "@deepseek-ai/dsh-api-session-controller": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",
     "@deepseek-ai/dsh-client-ui-layout": "catalog:",
     "@deepseek-ai/dsh-client-ui-primitives": "catalog:",
     "@deepseek-ai/dsh-client-ui-renderer": "catalog:",
     "@deepseek-ai/dsh-client-ui-settings": "catalog:",
+    "@deepseek-ai/dsh-client-ui-session": "catalog:",
     "@deepseek-ai/dsh-client-ui-slots": "catalog:",
     "@deepseek-ai/dsh-home-paths": "catalog:",
     "@deepseek-ai/dsh-host-webserver": "catalog:",
-    "@deepseek-ai/dsh-system-prompt": "catalog:",
     "@dsh-plugins/client-ui": "workspace:*",
     "@dsh-plugins/shared": "workspace:*",
     "@dsh-plugins/tsdown-config": "workspace:*",
