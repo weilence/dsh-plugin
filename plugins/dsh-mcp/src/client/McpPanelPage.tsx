@@ -220,6 +220,7 @@ export function McpPanelPage(props: McpPanelPageProps) {
             <Button
               variant="primary"
               disabled={state.status !== 'ready'}
+              title={state.status !== 'ready' ? t('action.createDisabled') : undefined}
               onClick={() => {
                 setEditingKey(undefined)
                 setCreating(!creating)

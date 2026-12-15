@@ -70,7 +70,8 @@ export function apply(ctx: Context): void {
   /** 工作区档工作目录（client 上报的主视图会话 cwd）；undefined = 工作区档未定。 */
   let workspaceCwd: string | undefined
   let workspaceUnwatch: (() => void) | undefined
-  /** 最近一次同步的告警（面板展示）。 */
+  /** 最近一次挂载 diff 的告警（面板展示）；文件解析告警由 list 每次现读，
+   *  不存这里——同一条告警会在响应里重复出现。 */
   let lastWarnings: string[] = []
   /** 串行化同步与工作区切换，避免并发 diff 互相覆盖。 */
   let syncTail: Promise<void> = Promise.resolve()
@@ -124,14 +125,10 @@ export function apply(ctx: Context): void {
       workspaceFile === undefined
         ? { state: parseMcpFile(null), text: null, warnings: [] }
         : await readState(workspaceFile)
-    const warnings = [...globalRead.warnings, ...workspaceRead.warnings]
-    warnings.push(
-      ...(await syncEntries(
-        loaderOf(),
-        desiredOf(globalRead.state, workspaceFile === undefined ? null : workspaceRead.state),
-      )),
+    lastWarnings = await syncEntries(
+      loaderOf(),
+      desiredOf(globalRead.state, workspaceFile === undefined ? null : workspaceRead.state),
     )
-    lastWarnings = warnings
   }
 
   const runSync = (): Promise<void> => queue(syncOnce)
@@ -313,7 +310,7 @@ export function apply(ctx: Context): void {
         profileName: profile.name,
         globalPath: globalFile,
         workspacePath: workspaceFile ?? null,
-        warnings: [...lastWarnings, ...globalRead.warnings, ...(workspaceRead?.warnings ?? [])],
+        warnings: [...globalRead.warnings, ...(workspaceRead?.warnings ?? []), ...lastWarnings],
         revisions: {
           global: revisionOf(globalRead.text),
           workspace: workspaceRead === undefined ? null : revisionOf(workspaceRead.text),

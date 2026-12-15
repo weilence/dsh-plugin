@@ -70,7 +70,7 @@ export function normalizeDraft(input: unknown): McpConfigDraft {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) fail('config 必须是 JSON 对象')
   const source = input as Record<string, unknown>
   for (const key of Object.keys(source)) {
-    if (!KNOWN_KEYS.has(key)) fail(`未知字段「${key}」（reconnect 等高级键请直接编辑 patch 文件）`)
+    if (!KNOWN_KEYS.has(key)) fail(`未知字段「${key}」（reconnect 等高级键请在编辑 JSON 视图的高级键里填写）`)
   }
 
   const transport = source.transport
@@ -129,13 +129,16 @@ export function normalizeDraft(input: unknown): McpConfigDraft {
 
 /**
  * DSH 行配置 → 标准 JSON 单服务器映射（编辑 JSON 视图的生成方向）：
- * 外层键即 serverName，type 承载 transport，其余键（含身份保留的高级键）
- * 1:1——与 fromStandardJson 的直接映射方言互逆，往返无损。disabled 是
- * 行级语义，停用时显式输出（启用时省略，对齐标准文件的惯用形态）。
+ * 外层键即 serverName，type 用文件方言（streamable-http 写 http，与
+ * entryFromDraft 落盘一致），其余键（含身份保留的高级键）1:1——与
+ * fromStandardJson 的直接映射方言互逆，往返无损。disabled 是行级语义，
+ * 停用时显式输出（启用时省略，对齐标准文件的惯用形态）。
  */
 export function toStandardJson(config: Record<string, unknown>, disabled = false): Record<string, unknown> {
   const { serverName, transport, ...rest } = config
-  const body: Record<string, unknown> = { type: transport, ...(disabled ? { disabled: true } : {}), ...rest }
+  // type 与文件落盘同源：streamable-http 在文件方言里写作 http。
+  const type = transport === 'streamable-http' ? 'http' : transport
+  const body: Record<string, unknown> = { type, ...(disabled ? { disabled: true } : {}), ...rest }
   return { [String(serverName)]: body }
 }
 

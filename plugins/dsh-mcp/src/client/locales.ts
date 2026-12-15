@@ -21,6 +21,7 @@ export const zh = {
     '管理全局（~/.dsh/mcp.json）与工作区（<工作区>/.mcp.json）两份文件里的 MCP 服务器：保存即挂载，运行状态与工具数量实时展示。',
 
   'action.create': '新建',
+  'action.createDisabled': '服务器目录尚未就绪',
   'action.refresh': '刷新',
   'action.enable': '启用',
   'action.disable': '停用',
@@ -31,7 +32,7 @@ export const zh = {
   'list.global': '全局',
   'list.workspace': '工作区级',
   'list.workspaceNamed': '工作区级（{name}）',
-  'list.emptyScope': '这份文件里还没有服务器。点「新建服务器」开始，或直接编辑文件。',
+  'list.emptyScope': '这份文件里还没有服务器。点「新建」开始，或直接编辑文件。',
   'list.emptyFiltered': '没有匹配「{keyword}」的服务器',
   'scope.label': '管理范围',
   'search.placeholder': '搜索过滤：名称 / 端点 / 错误',
@@ -69,7 +70,7 @@ export const zh = {
   'input.jsonEditLabel': '配置（外层键即服务器名，名称以当前行为准）',
   'input.jsonPasteLabel':
     '粘贴 JSON（支持 {"mcpServers": {...}} 包装、{"名称": {...}} 直接映射与单个服务器对象）',
-  'input.needSingleEntry': '需要恰好一个服务器对象；多台批量导入请用「新建服务器」的 JSON 粘贴',
+  'input.needSingleEntry': '需要恰好一个服务器对象；多台批量导入请用「新建」的 JSON 粘贴',
   'input.duplicateInBatch': '服务器名「{name}」已存在（或与本批重名）',
   'input.scope': '写入档位',
   'input.scopeGlobal': '全局（~/.dsh/mcp.json）',
@@ -143,6 +144,7 @@ export const en: { [Key in McpKey]: string } = {
     'Manage MCP servers from the global (~/.dsh/mcp.json) and workspace (<workspace>/.mcp.json) files: saving mounts them immediately, with live status and tool counts.',
 
   'action.create': 'New',
+  'action.createDisabled': 'Server catalog is not ready yet',
   'action.refresh': 'Refresh',
   'action.enable': 'Enable',
   'action.disable': 'Disable',
@@ -153,7 +155,7 @@ export const en: { [Key in McpKey]: string } = {
   'list.global': 'Global',
   'list.workspace': 'Workspace',
   'list.workspaceNamed': 'Workspace ({name})',
-  'list.emptyScope': 'No servers in this file yet. Click "New server" to start, or edit the file directly.',
+  'list.emptyScope': 'No servers in this file yet. Click "New" to start, or edit the file directly.',
   'list.emptyFiltered': 'No servers match "{keyword}"',
   'scope.label': 'Scope',
   'search.placeholder': 'Search: name / endpoint / error',
@@ -194,8 +196,7 @@ export const en: { [Key in McpKey]: string } = {
   'input.jsonEditLabel': 'Configuration (the outer key is the server name; the name follows the current row)',
   'input.jsonPasteLabel':
     'Paste JSON (supports the {"mcpServers": {...}} wrapper, a direct {"name": {...}} map, or a single server object)',
-  'input.needSingleEntry':
-    'Exactly one server object is required; to import several, use "New server" JSON paste',
+  'input.needSingleEntry': 'Exactly one server object is required; to import several, use "New" JSON paste',
   'input.duplicateInBatch': 'Server name "{name}" already exists (or duplicates one in this batch)',
   'input.scope': 'Write scope',
   'input.scopeGlobal': 'Global (~/.dsh/mcp.json)',

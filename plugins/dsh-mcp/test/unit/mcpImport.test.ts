@@ -187,6 +187,10 @@ describe('toStandardJson', () => {
       url: 'https://mcp.example.com/mcp',
       headers: { Authorization: 'Bearer x' },
     })
+    // type 与文件落盘同源：streamable-http 写作 http（entryFromDraft 同款）。
+    expect(json).toEqual({
+      remote: { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer x' } },
+    })
     const row = fromStandardJson(JSON.stringify(json)).rows[0]!
     expect(row.draft.transport).toBe('streamable-http')
     expect(row.draft.url).toBe('https://mcp.example.com/mcp')

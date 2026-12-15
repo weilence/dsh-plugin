@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-mcp",
   "version": "0.1.0",
-  "description": "MCP server management for DeepSeek Harness: browse live server state and edit patch-layer configuration from the settings page.",
+  "description": "MCP server management for DeepSeek Harness: browse live server state and edit .mcp.json configuration from the settings page.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
