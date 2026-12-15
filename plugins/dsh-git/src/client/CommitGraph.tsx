@@ -425,7 +425,6 @@ export function CommitGraph({
   }
 
   const hoverFiles = hover === null ? undefined : filesCache.get(hover.commit.hash)
-  const hoverBody = hover === null ? '' : (hover.commit.body ?? '')
   const hoverSummary =
     hoverFiles?.phase === 'done'
       ? {
@@ -457,8 +456,7 @@ export function CommitGraph({
           </span>
         </p>
         <p className={css.cardSubject}>{hover.commit.subject}</p>
-        {/* host half 未重启的升级窗口内 body 字段可能缺席 */}
-        {hoverBody.length > 0 && <p className={css.cardBody}>{hoverBody}</p>}
+        {hover.commit.body.length > 0 && <p className={css.cardBody}>{hover.commit.body}</p>}
         {hoverSummary !== null && hoverSummary.count > 0 && (
           <p className={css.cardSummary}>
             {t('log.summary', {

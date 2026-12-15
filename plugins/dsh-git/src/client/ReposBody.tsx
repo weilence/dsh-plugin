@@ -65,16 +65,18 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
       return
     }
     const epoch = ++scanEpoch.current
+    const controller = new AbortController()
     setScan({ phase: 'loading' })
-    scanRepos(cwd, new AbortController().signal)
+    scanRepos(cwd, controller.signal)
       .then((result) => {
-        if (epoch !== scanEpoch.current) return
+        if (controller.signal.aborted || epoch !== scanEpoch.current) return
         setScan({ phase: 'done', scan: result })
       })
       .catch((error: unknown) => {
-        if (epoch !== scanEpoch.current) return
+        if (controller.signal.aborted || epoch !== scanEpoch.current) return
         setScan({ phase: 'failed', error: errMsg(error) })
       })
+    return () => controller.abort()
   }, [cwd, refreshTick])
 
   const repos = scan.phase === 'done' ? scan.scan.repos : []
@@ -95,16 +97,18 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
       return
     }
     const epoch = ++logEpoch.current
+    const controller = new AbortController()
     setLog({ phase: 'loading' })
-    readLog(effectiveSelected, new AbortController().signal)
+    readLog(effectiveSelected, controller.signal)
       .then((result) => {
-        if (epoch !== logEpoch.current) return
+        if (controller.signal.aborted || epoch !== logEpoch.current) return
         setLog({ phase: 'done', log: result })
       })
       .catch((error: unknown) => {
-        if (epoch !== logEpoch.current) return
+        if (controller.signal.aborted || epoch !== logEpoch.current) return
         setLog({ phase: 'failed', error: errMsg(error) })
       })
+    return () => controller.abort()
   }, [effectiveSelected, refreshTick])
 
   const refresh = () => setRefreshTick((tick) => tick + 1)

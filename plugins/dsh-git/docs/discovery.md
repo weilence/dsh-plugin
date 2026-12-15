@@ -9,10 +9,10 @@
 
 ## 结构导览
 
-- `src/index.ts`：host half，`apply` 注册 repos / locate 路由与目录右键菜单（log / files 链路实现见 docs/history.md）。
+- `src/index.ts`：host half，`apply` 注册 repos / log / files / locate 四条桥接路由（log / files 链路实现见 docs/history.md）；目录右键菜单不在 host half，由 `src/client.tsx` 注册。
 - `src/scan.ts`：仓库扫描与三类判定（`scanGitRepositories`、`PRUNED_DIRS`）、逐级上探定位（`locateGitRepository`）。
 - `src/shared.ts`：host 与 client 共用的路由常量与 wire 类型（与提交历史共用）。
-- `src/client.tsx`：client half，两段式注册（标签类型 + keyed 槽位标签体）。
+- `src/client.tsx`：client half，两段式注册（标签类型 + keyed 槽位标签体）、插件详情页配置面板与目录右键菜单。
 - `src/client/ReposBody.tsx`：仓库面板主体（扫描、仓库选择、头部控件、提交行与展开详情的容器）。
 - `src/client/ReposBody.module.css`：仓库面板样式。
 - `src/client/contextOpen.ts`：目录右键菜单的一次性待应用选择 store（版本递增）。
@@ -30,7 +30,7 @@
 ## 路由与 wire 契约
 
 - 四条路由：`POST /plugins/dsh-git/repos`（扫描）、`POST /plugins/dsh-git/log`（提交图）、`POST /plugins/dsh-git/files`（单提交文件变更）、`POST /plugins/dsh-git/locate`（定位）。
-- guard 模式与 dsh-sessions 相同：`requestRejection` + `isTrustedFetch` + `x-dsh-git: 1` 请求头。
+- 路由统一经共享包 `registerBridgeRoute` 注册：宿主认证（`connection.admit`）→ 回环 Host 头 → 方法 → 可信来源（`sec-fetch-site`）与子协议头（POST 校验 `x-dsh-git: 1`）。
 - 目录参数先 `stat` 预检；log 的 limit 非法直接 400；files 的 hash 校验 4–40 位十六进制。
 - host 与 client 的路由常量和 wire 类型集中在 `src/shared.ts`；client 侧封装在 `src/client/api.ts`（请求头区分子协议的机制见根 docs/architecture.md）。
 - locate 入参 `{cwd, dir}` → `{repoRoot}`；dir 越出 cwd 或链上无仓库返回 `repoRoot: null`（200，动作不显示）。
