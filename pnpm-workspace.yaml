@@ -40,6 +40,7 @@ catalog:
   # 运行无碍，但本仓 typecheck 需要，显式钉住直至上游改为正式依赖。
   '@deepseek-ai/dsh-client-store': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-conversation': 0.3.0-rc.2
+  '@deepseek-ai/dsh-client-ui-chat': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-context-menu': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-layout': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-model-selection': 0.3.0-rc.2

@@ -10,6 +10,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MigrateDialog, workspaceSnapshotHook } from './migrate'
 import { messageText, NS, type Message } from './locales'
 import { PresetDialog } from './preset'
+import { RewindDialog } from './rewind-dialog'
 import type { RequestsBridge } from './requests'
 
 /** shell.overlay 注入面：请求桥、迁移弹窗的工作区快照钩子与加载探针。 */
@@ -56,12 +57,20 @@ export function SessionDialogsEntry({
         onSuccess={succeed}
         onClose={bridge.close}
       />
-    ) : (
+    ) : request.kind === 'preset' ? (
       <PresetDialog
         key={`${request.kind}:${request.sessionId}`}
         t={t}
         target={request}
         probeSessionLoaded={probeSessionLoaded}
+        onSuccess={succeed}
+        onClose={bridge.close}
+      />
+    ) : (
+      <RewindDialog
+        key={`${request.kind}:${request.messageId}`}
+        t={t}
+        target={request}
         onSuccess={succeed}
         onClose={bridge.close}
       />

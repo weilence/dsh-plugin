@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index'
-import { MIGRATE_PATH, PRESET_PATH, PRESETS_PATH } from '../src/shared'
+import { MIGRATE_PATH, PRESET_PATH, PRESETS_PATH, REWIND_PATH } from '../src/shared'
 
 const operations = vi.hoisted(() => ({
   migrateSession: vi.fn(),
@@ -91,8 +91,10 @@ describe('宿主路由', () => {
     operations.listPresets.mockResolvedValue(['coder', 'writer'])
   })
 
-  it('注册迁移与预设三条路由', () => {
-    expect([...api.handlers.keys()].sort()).toEqual([MIGRATE_PATH, PRESETS_PATH, PRESET_PATH].sort())
+  it('注册迁移、预设与回退四条路由', () => {
+    expect([...api.handlers.keys()].sort()).toEqual(
+      [MIGRATE_PATH, PRESETS_PATH, PRESET_PATH, REWIND_PATH].sort(),
+    )
   })
 
   it('协议与方法拦截对所有路由一致', async () => {

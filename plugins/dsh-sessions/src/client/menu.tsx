@@ -8,11 +8,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NS } from './locales'
-import type { SessionDialogRequest } from './requests'
+import type { MenuDialogRequest } from './requests'
 
 /** 菜单条目的注入面：弹窗请求出口（弹窗本体挂在 shell.overlay，不随菜单关闭卸载）。 */
 export interface SessionMenuInjected {
-  open: (request: SessionDialogRequest) => void
+  open: (request: MenuDialogRequest) => void
 }
 
 type SessionMenuItemsProps = PropsRuntime<'sidebar.workspaces.session.menu.item'> &
@@ -36,7 +36,7 @@ export function SessionMenuItems({
   const title = displayTitle !== '' ? displayTitle : sessionId
   const retained = Object.values(summary?.retainedBy ?? {}).some((count) => count > 0)
   const loaded = summary?.running === true || retained
-  const request = (kind: SessionDialogRequest['kind']): void => {
+  const request = (kind: MenuDialogRequest['kind']): void => {
     setMenuOpen(false)
     open({ kind, sessionId, title })
   }

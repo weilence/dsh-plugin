@@ -3,11 +3,14 @@ import {
   MIGRATE_PATH,
   PRESET_PATH,
   PRESETS_PATH,
+  REWIND_PATH,
   type MigrateRequest,
   type MigrateResult,
   type PresetRequest,
   type PresetResult,
   type PresetsResult,
+  type RewindRequest,
+  type RewindResult,
 } from '../shared'
 
 const api = createBridgeClient('x-dsh-sessions')
@@ -28,4 +31,9 @@ export async function fetchPresets(): Promise<string[]> {
 export async function migrateSessionPreset(sessionId: string, toPreset: string): Promise<PresetResult> {
   const body: PresetRequest = { sessionId, toPreset }
   return api.request<PresetResult>(PRESET_PATH, { method: 'POST', body: JSON.stringify(body) })
+}
+
+export async function rewindSessionToMessage(sessionId: string, messageId: string): Promise<RewindResult> {
+  const body: RewindRequest = { sessionId, messageId }
+  return api.request<RewindResult>(REWIND_PATH, { method: 'POST', body: JSON.stringify(body) })
 }

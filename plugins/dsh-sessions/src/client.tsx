@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 // Type-only：ctx.remote 的 session 生成面（含 state 探针）声明合并。
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -11,6 +12,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionDialogsEntry, type SessionDialogsInjected } from './client/dialogs'
 import { workspaceSnapshotHook } from './client/migrate'
+import { RewindButton } from './client/rewind-button'
+import { installChatViewVisibility, type VisibilityContext } from './client/rewind-visibility'
+import type { RewindDialogRequest } from './client/requests'
 import { SessionMenuItems, type SessionMenuInjected } from './client/menu'
 import { NS, en, zh } from './client/locales'
 import { createRequestsBridge } from './client/requests'
@@ -19,6 +23,13 @@ export const inject = ['slots', 'locale', 'sessions', 'workspaces']
 
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-sessions: locale')
+  // 就地回退的渲染过滤：标记 Definition + chat builder 包装（私有缝，见 docs/rewind.md）。
+  // 私有缝（uiConversation.views/events）的结构子集：client 根运行期满足，
+  // 安装器逐成员守卫；类型面以断言接入（docs/rewind.md 有缝位说明）。
+  ctx.effect(
+    () => installChatViewVisibility(ctx as unknown as VisibilityContext),
+    'dsh-sessions: rewind chat visibility',
+  )
   // 两个 half 的同名 sessions 在联合类型检查中相遇；浏览器入口只持有官方 ISessions。
   const sessions = ctx.sessions as unknown as ISessions
   // 官方被动探针：session.state 的 active ⇔ 宿主为该会话持有活 agent，与守卫所查的
@@ -60,6 +71,23 @@ export function apply(ctx: Context): void {
         }),
       },
       SessionDialogsEntry,
+    ),
+  )
+  // 用户消息操作行的 ↶ 按钮：session 作用域槽位，inject 收到框架解析的 sessionId。
+  ctx.slots.inject('conversation.chat.user-actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.user-actions',
+        id: 'dsh-sessions.rewind',
+        locale: NS,
+        inject: (sessionId: SessionId) => ({
+          sessionId,
+          open: (request: RewindDialogRequest) => {
+            bridge.open(request)
+          },
+        }),
+      },
+      RewindButton,
     ),
   )
 }

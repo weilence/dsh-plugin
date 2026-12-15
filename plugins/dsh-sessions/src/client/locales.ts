@@ -36,6 +36,14 @@ export const zh = {
   'preset.working': '正在迁移…',
   'preset.done': '已把「{title}」的预设从「{from}」迁移到「{to}」',
   'preset.unchanged': '「{title}」的预设已是「{preset}」，无需迁移',
+  'rewind.actionTitle': '回退到此处',
+  'rewind.title': '回退对话',
+  'rewind.description':
+    '把对话就地回退到这条消息之前：目标消息及其之后的内容从模型上下文与当前对话中撤回，日志完整保留、可审计。运行中的回合会被打断；确认后目标消息文本回填输入框（输入框非空时不覆盖）。',
+  'rewind.confirm': '回退',
+  'rewind.working': '正在回退…',
+  'rewind.done': '已就地回退；目标消息文本已回填输入框。',
+  'rewind.doneNoRefill': '已就地回退；输入框非空，目标消息文本未自动回填。',
 } as const
 
 export type SessionsKey = keyof typeof zh
@@ -74,6 +82,15 @@ export const en: { [Key in SessionsKey]: string } = {
   'preset.working': 'Migrating…',
   'preset.done': 'Migrated the preset of "{title}" from "{from}" to "{to}"',
   'preset.unchanged': 'The preset of "{title}" is already "{preset}"; nothing to migrate',
+  'rewind.actionTitle': 'Rewind to here',
+  'rewind.title': 'Rewind conversation',
+  'rewind.description':
+    'Rewinds the conversation in place to just before this message: the target message and everything after it are withdrawn from the model context and the current view, while the log stays fully preserved and auditable. A running turn is interrupted; after confirmation the target message text is restored to the composer (never overwriting a non-empty draft).',
+  'rewind.confirm': 'Rewind',
+  'rewind.working': 'Rewinding…',
+  'rewind.done': 'Rewound in place; the target message text has been restored to the composer.',
+  'rewind.doneNoRefill':
+    'Rewound in place; the composer was not empty, so the target message text was not restored.',
 }
 
 export type Message = { key: SessionsKey; params?: Record<string, string | number> } | { text: string }

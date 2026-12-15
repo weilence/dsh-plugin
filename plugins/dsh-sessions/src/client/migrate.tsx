@@ -6,6 +6,7 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { MigrateDialogRequest } from './requests'
 import { errMsg } from '@dsh-plugins/shared'
 import sharedStyles from '@dsh-plugins/client-ui/styles'
 import { migrateSessionToWorkspace } from './api'
@@ -37,7 +38,7 @@ export interface MigrateDialogInjected {
 
 type MigrateDialogProps = {
   t: SessionsT
-  target: Pick<SessionDialogRequest, 'sessionId' | 'title'>
+  target: MigrateDialogRequest
   useWorkspaceList: () => WorkspaceSnapshot
   refreshSessions: () => Promise<void>
   probeSessionLoaded: (sessionId: SessionId, signal?: AbortSignal) => Promise<boolean>

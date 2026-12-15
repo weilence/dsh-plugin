@@ -1,6 +1,18 @@
 export const MIGRATE_PATH = '/dsh-sessions/migrate'
 export const PRESET_PATH = '/dsh-sessions/preset'
 export const PRESETS_PATH = '/dsh-sessions/presets'
+export const REWIND_PATH = '/dsh-sessions/rewind'
+
+export interface RewindRequest {
+  sessionId: string
+  messageId: string
+}
+
+export interface RewindResult {
+  ok: true
+  /** 目标消息文本：client 据此回填 composer；附件不参与回退。 */
+  text: string
+}
 
 export interface MigrateRequest {
   sessionId: string
