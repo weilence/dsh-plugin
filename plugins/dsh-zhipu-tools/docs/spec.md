@@ -22,11 +22,11 @@
 
 ## 源码结构与依赖
 
-- `src/providers.ts`：`WebSearchProvider` / `WebFetchProvider` 适配层。搜索直通核心（核心已返回 web 服务同构类型，`maxResults` 由 web 服务统一截断——智谱侧无对应入参）；抓取把 webReader 的 Markdown 正文映射为 `statusCode: 200 + kind: 'text'`（提取失败由核心抛 `WebError`，不伪装成空页）；两者声明 `title`（官方设置页下拉按 `title ?? id` 显示，未声明就露原始 id）与 `description`（选中后在下拉下方展示的说明行，LocalizedText 由客户端按界面语言解析）；`available()` 须同步且不发网络——凭据在场性用快照表达（apply 时与凭据变更事件到达时刷新）。
+- `src/providers.ts`：`WebSearchProvider` / `WebFetchProvider` 适配层。搜索直通核心（核心已返回 web 服务同构类型，`maxResults` 由 web 服务统一截断——智谱侧无对应入参）；抓取把 webReader 的 Markdown 正文映射为 `statusCode: 200 + kind: 'text'`（提取失败由核心抛 `WebError`，不伪装成空页）；两者声明 `title`（官方设置页下拉按 `title ?? id` 显示，未声明就露原始 id）与 `description`（选中后在下拉下方展示的说明行，LocalizedText 由客户端按界面语言解析）；`available()` 须同步且不发网络——凭据在场性用快照表达（apply 时与凭据变更事件到达时刷新）；`ready?(llmProvider)` 复用同一快照——宿主 0.3.0 起按它门控模型工具，凭据缺席时模型看不到本插件工具（取舍见 docs/decisions.md）。
 - `src/search.ts`：智谱搜索核心（可调用函数，`ZhipuSearch = (query, signal?) => Promise<WebSearchResult>`）。每次搜索解析凭据、经 SDK 建立短连接、检查远端工具名称及 `search_query` schema、严格解析来源并关闭连接；请求禁止跟随携带 Bearer 的重定向。
 - `src/reader.ts`：智谱网页阅读核心（webReader MCP），结构镜像 search.ts——短连接、工具发现 + `url` schema 检查、`redirect: 'error'`、严格解析。取正文的候选形状按序：单文本块 JSON（可双层编码）里的 `content` / `reader_result.content`（HTTP 契约嵌套层）→ 非 JSON 单文本块本身（MCP 可能直接回 Markdown）→ structuredContent；空白正文与无正文字段的形状明确报错；超时 60s（reader 侧页面抓取比搜索慢）。
 - `src/index.ts`：apply 装配，`inject: ['credentials', 'web', 'configEditor']`；搜索与阅读共用 `requireKey`（见「Provider 侧」）；订阅 `credentials/reference-updated` 刷新凭据快照（见「Provider 侧」）；启动时读 locale 偏好解析下拉显示名（configEditor 只读）。
-- `src/shared.ts`：两个 provider id、下拉显示名（按语言各一份）与选中说明、`KEY_REFS`（凭据候选引用名）单一事实源。
+- `src/shared.ts`：两个 provider id、下拉显示名（按语言各一份）与选中说明、`KEY_REFS`（凭据候选引用名）与 `describeShape`（结果解析报错的未知形状描述）单一事实源。
 - `@modelcontextprotocol/client`：运行时直接依赖（search / reader 经 SDK 调智谱 MCP 端点）。
 - 由宿主提供：`@deepseek-ai/dsh-web`（`WebError` 运行时值 + provider 类型 + `ctx.web` 合并）、`dsh-credentials`（凭据解析与 `credentials/reference-updated` 事件）。
 - 构建为 host-only：tsdown 工厂缺省即不产出 client bundle，package.json 相应不声明 `dsh.client`。

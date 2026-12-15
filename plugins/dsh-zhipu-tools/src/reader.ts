@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { WebError } from '@deepseek-ai/dsh-web'
+import { describeShape } from './shared'
 
 const READER_URL = 'https://open.bigmodel.cn/api/mcp/web_reader/mcp'
 // 官方文档的工具名是 webReader；与搜索侧同理，接受驼峰 / 蛇形两种拼写。
@@ -9,15 +10,6 @@ const MAX_CONTENT_CHARS = 2_000_000
 
 function readerError(message: string, cause?: unknown): WebError {
   return new WebError(message, 'WEB_PROVIDER_ERROR', cause === undefined ? undefined : { cause })
-}
-
-/** 一句话描述未知形状（诊断用，不展开内容）。 */
-function describeShape(value: unknown): string {
-  if (Array.isArray(value)) return `数组(${value.length} 项)`
-  if (typeof value === 'object' && value !== null) {
-    return `对象(${Object.keys(value).slice(0, 5).join(', ')})`
-  }
-  return typeof value
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

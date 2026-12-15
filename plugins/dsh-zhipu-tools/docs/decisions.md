@@ -8,5 +8,5 @@
 - 快照刷新路径的解析故障原文进日志：provider 调用前就能看到凭据层故障，不必等到 `web_search` 报错。
 - 下拉显示名（`title`）在启动时按宿主 locale 偏好取一（显式 `zh*` 中文、其余用英文）：seam 契约里 `title` 是 `string`——官方 provider 的多语言靠客户端词典按 id 翻译，插件 provider 无此路径。宿主 user-settings 的 locale 行是官方语言设置的同一事实源，显式选择即可启动时对齐界面语言；缺席（跟随浏览器）宿主无从得知，取英文兜底而非双语并列——并列文案冗长，英文对未显式选语言者歧义最小。运行中改语言接受「重启后生效」的快照语义。选中说明（`description`）走 LocalizedText，由客户端按界面语言解析（未命中语言回退 en）。
 - 抓取把 webReader 的 Markdown 正文映射为 `statusCode: 200 + kind: 'text'`：webReader 不报目标页状态码与最终 URL，口径对齐官方 Fetch API provider——「成功即目标页取回」。
-- 未实现宿主 0.2.2 为 provider 接口新增的可选 `ready?(llmProvider)`（缺省即就绪，模型请求的准入门控）：凭据缺席时经 `available()`/`requireKey` 的显式失败与本插件「清晰失败」语义一致。
+- 实现 provider 的可选 `ready?(llmProvider)`（宿主 0.3.0 起按 `searchReady` / `fetchReady` 门控模型工具，缺省即就绪）：凭据缺席时直接不让模型看到 `web_search` / `web_fetch`，不再等调用发生才经 `requireKey` 显式失败；判定复用凭据在场性快照（与 `available()` 同源、同步且不发网络），llmProvider 不参与判定——凭据是插件级的，与模型路由无关。
 - 未给来源标 `summary` 字段（模型读的长摘录，`web_search` 输出取 `summary ?? snippet`）：智谱 `content→snippet` 已作为摘录 fallback 到达模型，改标无增益。

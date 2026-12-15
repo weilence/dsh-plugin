@@ -34,6 +34,18 @@ describe('ZhipuSearchProvider', () => {
     ready = true
     expect(provider.available()).toBe(true)
   })
+
+  it('ready 跟随快照', async () => {
+    let credentialReady = false
+    const provider = new ZhipuSearchProvider(
+      SEARCH_PROVIDER_TITLES.zh,
+      vi.fn() as unknown as ZhipuSearch,
+      () => credentialReady,
+    )
+    await expect(provider.ready()).resolves.toBe(false)
+    credentialReady = true
+    await expect(provider.ready()).resolves.toBe(true)
+  })
 })
 
 describe('ZhipuFetchProvider', () => {
@@ -65,5 +77,17 @@ describe('ZhipuFetchProvider', () => {
       () => true,
     )
     await expect(provider.fetch({ url: 'https://a' })).rejects.toThrow('目标无可用内容')
+  })
+
+  it('ready 跟随快照', async () => {
+    let credentialReady = false
+    const provider = new ZhipuFetchProvider(
+      FETCH_PROVIDER_TITLES.en,
+      vi.fn() as unknown as ZhipuReader,
+      () => credentialReady,
+    )
+    await expect(provider.ready()).resolves.toBe(false)
+    credentialReady = true
+    await expect(provider.ready()).resolves.toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { WebSearchResult, WebSearchSource } from '@deepseek-ai/dsh-web'
+import { describeShape } from './shared'
 
 const SEARCH_URL = 'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp'
 const TOOL_NAMES = new Set(['web_search_prime', 'webSearchPrime'])
@@ -47,15 +48,6 @@ function sourceFrom(value: unknown): WebSearchSource {
       ? { snippet: safeSearchText(source.content) }
       : {}),
   }
-}
-
-/** 一句话描述未知形状（诊断用，不展开内容）。 */
-function describeShape(value: unknown): string {
-  if (Array.isArray(value)) return `数组(${value.length} 项)`
-  if (typeof value === 'object' && value !== null) {
-    return `对象(${Object.keys(value).slice(0, 5).join(', ')})`
-  }
-  return typeof value
 }
 
 export function parseSearchResult(result: {

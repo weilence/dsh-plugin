@@ -43,6 +43,11 @@ export class ZhipuSearchProvider implements WebSearchProvider {
     return this.isAvailable()
   }
 
+  async ready(): Promise<boolean> {
+    // 凭据是插件级的，与模型路由无关：签名不收 llmProvider，快照即准入门控。
+    return this.isAvailable()
+  }
+
   search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
     // maxResults 由 web 服务统一截断：智谱侧无对应入参。
     return this.searchCore(request.query, signal)
@@ -67,6 +72,11 @@ export class ZhipuFetchProvider implements WebFetchProvider {
   }
 
   available(): boolean {
+    return this.isAvailable()
+  }
+
+  async ready(): Promise<boolean> {
+    // 凭据是插件级的，与模型路由无关：签名不收 llmProvider，快照即准入门控。
     return this.isAvailable()
   }
 

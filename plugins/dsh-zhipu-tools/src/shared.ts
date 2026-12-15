@@ -1,4 +1,4 @@
-/** 插件侧常量：两个 provider id 与智谱凭据候选引用名，provider 注册与凭据解析共用。 */
+/** 插件侧共享事实：provider id、凭据候选引用名与未知形状描述，注册、凭据解析与结果解析共用。 */
 
 /** 智谱凭据的候选引用名（首选在前），凭据解析按序尝试。 */
 export const KEY_REFS = ['ZAI_CODING_CN_API_KEY', 'ZAI_API_KEY'] as const
@@ -28,3 +28,12 @@ export const FETCH_PROVIDER_DESCRIPTION = {
   en: 'Fetches page content through the Zhipu web reader; returns extracted Markdown.',
   zh: '经智谱网页阅读抓取页面，返回提取的 Markdown 正文。',
 } as const
+
+/** 一句话描述未知形状（诊断用，不展开内容）。 */
+export function describeShape(value: unknown): string {
+  if (Array.isArray(value)) return `数组(${value.length} 项)`
+  if (typeof value === 'object' && value !== null) {
+    return `对象(${Object.keys(value).slice(0, 5).join(', ')})`
+  }
+  return typeof value
+}
