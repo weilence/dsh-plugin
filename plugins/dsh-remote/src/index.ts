@@ -55,7 +55,7 @@ import {
   type TestRequest,
 } from './shared'
 
-export const inject: string[] = ['webServer', 'connection', 'connection.authentication']
+export const inject: string[] = ['webServer']
 
 /** 本机工具探针（结果缓存到进程生命周期）。 */
 async function probeTool(command: string, args: string[]): Promise<boolean> {
@@ -355,19 +355,7 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
   }
 
   const guard = (req: IncomingMessage, res: ServerResponse, method: 'GET' | 'POST'): boolean => {
-    // 0.3.0 起 requestRejection 并入 admit：恒返回 {peer} 或 {rejection} 对象。
-    const admission = ctx.connection.admit(req)
-    if ('rejection' in admission) {
-      writeJson(res, admission.rejection, {
-        error:
-          admission.rejection === 403
-            ? '请求来源不允许'
-            : admission.rejection === 503
-              ? '宿主认证服务暂不可用'
-              : '远端请求未通过宿主认证',
-      })
-      return false
-    }
+    // 认证由宿主路由默认 required 准入在分发前完成，这里只做 Host / 方法 / 来源校验。
     if (!isExpectedHost(req, ctx.webServer.host) || req.method !== method) {
       writeJson(res, 403, { error: 'forbidden' })
       return false

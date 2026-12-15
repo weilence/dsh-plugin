@@ -52,7 +52,6 @@ interface Harness {
   profileDir: string
   homeDir: string
   engine: RemoteEngine
-  rejectRequests(rejection: 401 | 403 | 503 | undefined): void
   request(
     method: string,
     path: string,
@@ -136,9 +135,7 @@ async function makeHarness(): Promise<Harness> {
     'utf8',
   )
   const registrations = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
-  let rejection: 401 | 403 | 503 | undefined
   const ctx = {
-    connection: { admit: () => (rejection === undefined ? { peer: undefined } : { rejection }) },
     effect: (register: () => unknown) => register(),
     webServer: {
       host: '127.0.0.1',
@@ -202,9 +199,6 @@ async function makeHarness(): Promise<Harness> {
     profileDir,
     homeDir,
     engine,
-    rejectRequests: (value) => {
-      rejection = value
-    },
     request,
   }
 }
@@ -377,91 +371,6 @@ describe('dsh-remote 路由', () => {
     })
     expect(fired.status).toBe(200)
     expect(fired.body).toMatchObject({ started: true })
-  })
-
-  it.each([401, 403] as const)(
-    '宿主拒绝 %s 时所有路由均先认证，不泄露启动 token 或执行操作',
-    async (status) => {
-      await harness.engine.save({
-        label: '开发机',
-        target: { kind: 'alias', alias: 'dev-box' },
-        rememberSecret: false,
-      })
-      const [connection] = harness.engine.rows()
-      const rows = vi.spyOn(harness.engine, 'rows').mockReturnValue([
-        {
-          ...connection,
-          state: {
-            ...connection.state,
-            phase: 'running',
-            running: {
-              url: 'http://127.0.0.1:19999/?token=private-launch-token',
-              localPort: 19999,
-              remotePort: 19387,
-              pid: 4242,
-              since: '2027-01-01',
-              machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
-              instance: { dsh: '0.1.7-rc.2', plugin: '0.1.0' },
-              drift: null,
-              localDsh: '0.1.7-rc.2',
-              health: null,
-            },
-          },
-        },
-      ])
-      const actions = [
-        vi.spyOn(harness.engine, 'load'),
-        vi.spyOn(harness.engine, 'save'),
-        vi.spyOn(harness.engine, 'remove'),
-        vi.spyOn(harness.engine, 'probe'),
-        vi.spyOn(harness.engine, 'setSessionSecret'),
-        vi.spyOn(harness.engine, 'remoteInventory'),
-        vi.spyOn(harness.engine, 'startConnect'),
-        vi.spyOn(harness.engine, 'startUpgradeRemote'),
-        vi.spyOn(harness.engine, 'startRestartRemote'),
-        vi.spyOn(harness.engine, 'startSync'),
-      ]
-      harness.rejectRequests(status)
-      const routes = [
-        ['GET', '/dsh-remote/state'],
-        ['GET', '/dsh-remote/local-rows'],
-        ['POST', '/dsh-remote/save'],
-        ['POST', '/dsh-remote/delete'],
-        ['POST', '/dsh-remote/test'],
-        ['GET', '/dsh-remote/ssh-hosts'],
-        ['POST', '/dsh-remote/secret'],
-        ['POST', '/dsh-remote/remote-inventory'],
-        ['POST', '/dsh-remote/connect'],
-        ['POST', '/dsh-remote/upgrade'],
-        ['POST', '/dsh-remote/restart'],
-        ['POST', '/dsh-remote/sync'],
-      ]
-      for (const [method, path] of routes) {
-        const response = await harness.request(method, path, {
-          id: 'dev-box',
-          label: '未授权修改',
-          target: { kind: 'alias', alias: 'new-box' },
-          rememberSecret: false,
-          kind: 'skills',
-          names: ['skill'],
-        })
-        expect(response.status).toBe(status)
-        expect(response.body).toEqual({
-          error: status === 401 ? '远端请求未通过宿主认证' : '请求来源不允许',
-        })
-        expect(JSON.stringify(response.body)).not.toContain('private-launch-token')
-      }
-      expect(rows).not.toHaveBeenCalled()
-      for (const action of actions) expect(action).not.toHaveBeenCalled()
-    },
-  )
-
-  it('宿主认证优先于旧 Host 与方法守卫', async () => {
-    harness.rejectRequests(401)
-    expect(
-      (await harness.request('GET', '/dsh-remote/state', undefined, { host: 'evil.example:1' })).status,
-    ).toBe(401)
-    expect((await harness.request('POST', '/dsh-remote/state', {})).status).toBe(401)
   })
 
   it('跨站 sec-fetch 与错误 Host 头拒绝 403', async () => {

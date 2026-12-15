@@ -10,7 +10,7 @@ import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { FILE_PATH, SAVE_PATH, type PromptFile } from './shared'
 
-export const inject: string[] = ['webServer', 'systemPrompt', 'connection', 'connection.authentication']
+export const inject: string[] = ['webServer', 'systemPrompt']
 
 const MAX_PROMPT_BYTES = 1024 * 1024
 

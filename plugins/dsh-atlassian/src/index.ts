@@ -29,16 +29,7 @@ import {
   type TestResponse,
 } from './shared'
 
-export const inject: string[] = [
-  'credentials',
-  'tools',
-  'agents',
-  'commands',
-  'webServer',
-  'configEditor',
-  'connection',
-  'connection.authentication',
-]
+export const inject: string[] = ['credentials', 'tools', 'agents', 'commands', 'webServer', 'configEditor']
 
 /**
  * Atlassian 集成的 host half：多站点配置（本插件行 config）+ 凭据（宿主凭据库，

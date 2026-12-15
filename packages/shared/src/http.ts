@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
-// ctx.webServer 与 ctx.connection 的 Context 声明合并（type-only，不进产物）。
-import type {} from '@deepseek-ai/dsh-client-connection'
+// ctx.webServer 的 Context 声明合并（type-only，不进产物）。
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from './index'
 
@@ -93,10 +92,6 @@ export interface BridgeRoute {
   method: 'GET' | 'POST'
   /** 插件子协议头（POST 校验请求头值 '1'；client half 的 createBridgeClient 随 POST 发送）。 */
   header: string
-  /** admit 拒绝时的 401 文案；缺省「请求未通过宿主认证」。 */
-  unauthorized?: string
-  /** admit 判来源不允许时的 403 文案；缺省「forbidden」。 */
-  sourceForbidden?: string
   /** Host / 方法 / 协议标记不符的 403 文案；缺省「forbidden」。 */
   forbidden?: string
   /** 业务执行：返回 200 JSON 对象；抛 HttpError 按其状态码折叠，其余按 500。 */
@@ -104,11 +99,12 @@ export interface BridgeRoute {
 }
 
 /**
- * 桥接路由的统一注册：宿主认证（admit）→ Host 头 → 方法 → 可信来源与子协议头
- * （POST）→ JSON 体解析 → 业务执行；错误统一折叠为 `{ error }` JSON。
- * 使用方插件的 inject 必须同时声明 `connection` 与 `connection.authentication`：
- * admit 经 cordis traceable 代理读该点分子服务时按调用方上下文解析，缺声明即抛
- * cannot get property without inject。
+ * 桥接路由的统一注册：Host 头 → 方法 → 可信来源与子协议头（POST）→ JSON 体
+ * 解析 → 业务执行；错误统一折叠为 `{ error }` JSON。
+ * 认证由宿主完成：路由未声明 `auth` 即默认 `required`，宿主在分发前准入并在
+ * 拒绝时自行响应 401/403/503（0.3.0 起 requestRejection 并入该准入），handler
+ * 收到的请求都已过认证——插件侧不再自调 `connection.admit`，使用方也无需为
+ * 桥接路由注入 `connection`。
  */
 export function registerBridgeRoute(ctx: Context, route: BridgeRoute): void {
   ctx.effect(
@@ -118,16 +114,6 @@ export function registerBridgeRoute(ctx: Context, route: BridgeRoute): void {
         path: route.path,
         handler: async (req: IncomingMessage, res: ServerResponse) => {
           try {
-            const admission = ctx.connection.admit(req)
-            if ('rejection' in admission) {
-              writeJson(res, admission.rejection, {
-                error:
-                  admission.rejection === 403
-                    ? (route.sourceForbidden ?? 'forbidden')
-                    : (route.unauthorized ?? '请求未通过宿主认证'),
-              })
-              return
-            }
             if (!isExpectedHost(req, ctx.webServer.host) || req.method !== route.method) {
               writeJson(res, 403, { error: route.forbidden ?? 'forbidden' })
               return

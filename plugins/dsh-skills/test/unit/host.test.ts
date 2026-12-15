@@ -73,7 +73,6 @@ describe('dsh-skills 路由', () => {
         fn()
         return () => {}
       },
-      connection: { admit: () => ({ peer: undefined }) },
       webServer: {
         host: '127.0.0.1',
         register(route: {

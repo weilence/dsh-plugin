@@ -57,7 +57,6 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
 
   const ctx = {
     effect: (register: () => unknown, _label?: string) => register(),
-    connection: { admit: () => ({ peer: undefined }) },
     webServer: {
       host: '127.0.0.1',
       register: (route: {

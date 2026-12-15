@@ -19,7 +19,6 @@ const log = vi.hoisted(() => ({ readGitLog: vi.fn(), readCommitFiles: vi.fn() })
 vi.mock('../../src/log', () => log)
 
 describe('Git 插件宿主路由', () => {
-  let rejection: 401 | 403 | undefined
   let handlers: Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>
   let root: string
 
@@ -53,7 +52,6 @@ describe('Git 插件宿主路由', () => {
 
   beforeEach(async () => {
     vi.resetAllMocks()
-    rejection = undefined
     handlers = new Map()
     root = await mkdtemp(join(tmpdir(), 'dsh-git-host-'))
     apply({
@@ -70,7 +68,6 @@ describe('Git 插件宿主路由', () => {
           return () => handlers.delete(route.path)
         },
       },
-      connection: { admit: () => (rejection === undefined ? { peer: undefined } : { rejection }) },
     } as never)
   })
 
@@ -157,14 +154,6 @@ describe('Git 插件宿主路由', () => {
     expect(
       (await request({ repo: join(root, 'missing'), hash: 'a1b2c3d' }, {}, 'POST', FILES_PATH)).status,
     ).toBe(400)
-  })
-
-  it.each([401, 403] as const)('必须通过宿主认证（%s）', async (status) => {
-    rejection = status
-    expect(await request()).toEqual({
-      status,
-      body: { error: status === 401 ? 'Git 插件请求未通过宿主认证' : '请求来源不允许' },
-    })
   })
 
   it('拒绝跨站、错误协议标记和方法', async () => {

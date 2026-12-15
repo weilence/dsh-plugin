@@ -21,7 +21,6 @@ vi.mock('../src/preset', async (importOriginal) => ({
 
 interface Harness {
   handlers: Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>
-  rejection: 401 | 403 | undefined
   request(
     data?: unknown,
     headers?: Record<string, string | undefined>,
@@ -34,7 +33,6 @@ interface Harness {
 function harness(): Harness {
   const state: Harness = {
     handlers: new Map(),
-    rejection: undefined,
     async request(
       data = { sessionId: 's', workspaceId: 'w' },
       headers = {},
@@ -79,9 +77,6 @@ function harness(): Harness {
         return () => state.handlers.delete(route.path)
       },
     },
-    connection: {
-      admit: () => (state.rejection === undefined ? { peer: undefined } : { rejection: state.rejection }),
-    },
   } as never)
   return state
 }
@@ -100,19 +95,8 @@ describe('宿主路由', () => {
     expect([...api.handlers.keys()].sort()).toEqual([MIGRATE_PATH, PRESETS_PATH, PRESET_PATH].sort())
   })
 
-  it('认证与协议拦截对所有路由一致', async () => {
+  it('协议与方法拦截对所有路由一致', async () => {
     for (const path of [MIGRATE_PATH, PRESETS_PATH, PRESET_PATH]) {
-      api.rejection = 401
-      expect(await api.request({}, {}, 'POST', undefined, path)).toEqual({
-        status: 401,
-        body: { error: '会话管理请求未通过宿主认证' },
-      })
-      api.rejection = 403
-      expect(await api.request({}, {}, 'POST', undefined, path)).toEqual({
-        status: 403,
-        body: { error: '请求来源不允许' },
-      })
-      api.rejection = undefined
       expect(
         (await api.request({}, { 'sec-fetch-site': 'cross-site' }, 'POST', undefined, path)).status,
       ).toBe(403)

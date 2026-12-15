@@ -144,7 +144,6 @@ async function makeHarness(): Promise<Harness> {
   }
   const ctx = {
     effect: (register: () => unknown) => register(),
-    connection: { admit: () => ({ peer: undefined }) },
     webServer: {
       host: '127.0.0.1',
       register(options: {
