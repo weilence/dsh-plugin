@@ -1,0 +1,73 @@
+/* 「JSON 导入」弹窗：预览行、备注与结果列表，颜色全部取宿主主题变量。 */
+.error {
+  color: var(--dsw-alias-state-error-primary);
+  margin-bottom: 8px;
+}
+
+.count {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  margin: 8px 0;
+}
+
+.rows {
+  display: grid;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.rowName {
+  font-weight: 600;
+}
+
+.rowTransport {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.rowEndpoint {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  word-break: break-all;
+  margin-top: 2px;
+}
+
+.notes {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.rowProblem {
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.summary {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.outcomes {
+  display: grid;
+  gap: 8px;
+}
+
+.outcomeOk {
+  margin-left: 8px;
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.outcomeFail {
+  margin-left: 8px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.outcomeFailDetail {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  word-break: break-all;
+  margin-top: 4px;
+}

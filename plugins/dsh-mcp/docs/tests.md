@@ -2,9 +2,7 @@
 
 本文件承载测试地图：每个测试文件覆盖什么、如何运行；单测 / 集成的划分标准与手动执行约定见根 `docs/testing.md`。
 
-- 运行：单测 `pnpm --filter @weilence/dsh-mcp test`（默认只跑单测，四项检查随之只覆盖单测）；集成测试手动 `pnpm --filter @weilence/dsh-mcp test:integration`（全仓 `pnpm -r test:integration`，重要改动与发版前应跑一遍）。
-- `test/unit/mcpFile.test.ts` / `test/unit/mcpApply.test.ts` / `test/unit/mcpConfig.test.ts` / `test/unit/mcpImport.test.ts`：纯函数单测——分别覆盖 `.mcp.json` 方言解析与 round-trip、挂载 diff、配置校验、标准 MCP JSON 导入导出。
-- `test/unit/store.test.ts`：fake timers + mock list 应答，验证过渡态轮询的起停与写请求 revision / cwd 附带。
-- `test/unit/host.test.ts`：假 ctx + 假 loader（记录 create / update / remove，store 与真 Loader 同为 Dict 形态）+ 两份临时文件，做六路由的完整请求-响应测试（host 路由测试范本见根 `docs/testing.md`，拆分过的包在 `test/unit/` 下）。
-- `test/integration/probe.test.ts`：探测集成测试——真 node 子进程 + 真本地 SSE 服务器，含真超时语义。
-- `test/i18n.ts`：`makeT` 取词桩（与宿主同一种插值语义，common 词条按需快照），供单测使用。
+- 运行：`pnpm --filter @weilence/dsh-mcp test`（单测；本包无集成测试——写路径全经官方 `connectors` Remote，需要运行中的宿主，不造假桩；人工验收路径：装进 profile 后在 Connectors 页动作区实操导入）。
+- `test/unit/mcpImport.test.ts`：标准 MCP JSON 解析纯函数——三种包装形态、传输形态归一（含 sse）、自动命名、占位符、问题分流、忽略键备注、顶层 `ConfigError`。
+- `test/unit/importer.test.ts`：官方 ServerDraft 映射（stdio / HTTP、auth 固定 none、headers/env 普通行）、凭据前缀归一（`a-b` ≡ `A_B`，`ab` ≠ `a_b`）、名称冲突（现有占用 + 批内重复）、静态保存风险预检（空键名 / `__jsExpr` / 非法 url）、逐台导入编排（假 Remote 面：revision 逐台现取、失败隔离、unavailable 短路、onOutcome 回调、首帧读取）。
+- `test/i18n.ts`：`makeT` 取词桩（与宿主同一种插值语义，common 词条按需快照），供单测取词断言。

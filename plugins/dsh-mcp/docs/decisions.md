@@ -2,12 +2,11 @@
 
 本文件承载已确认的行为决策与取舍理由（为什么是这个行为）；行为表现见 [docs/spec.md](spec.md)，实证与禁止事项见 [docs/traps.md](traps.md)。
 
-- 事实源与生效机制：以两份 `.mcp.json` 为持久化事实源，挂载走 Loader 运行时 API 当场生效——没有 HMR 依赖、没有重启需求，区别于经 patch watcher 的两层用户 patch 链路（全仓机制见根 `docs/patch.md`）。
-- 动态条目只存内存、重启重放：Loader 根树不可持久化，持久化只认两份文件，不另设插件私有存储。
-- 作用域收窄：cordis.patch.yml 与其他插件挂的 MCP 行不读取、不展示、不修改——挂载 diff 只认自己 `mcpx-` 前缀 id，触碰外部行会劫持 / 破坏宿主与其他插件的挂载。
-- 工作区档命名与位置对齐 Claude Code / Cursor 的项目惯例（`<工作区>/.mcp.json`），跟随主视图会话的工作目录。
-- 同名遮蔽语义（工作区档生效、全局档标记遮蔽不挂载、删除工作区档条目即恢复）对齐 Claude Code 的项目覆盖语义。
-- 保存前强制连接检查 + 显式跳过：把连不上的配置拦在落盘前；失败展示原因，再点一次「保存」显式跳过，任何输入变动重置跳过标记。
-- 无效条目不代改：文件里原样保留（写回身份不变），面板只展示原因与允许删除，修复走手工改文件。
-- 过渡态用轮询跟进而非事件推送：宿主侧 fiber 转变没有任何推送通道（Loader 不发状态变化事件），轮询是唯一自动跟进手段；落定即停、面板关闭（无订阅者）即停。
-- stdio 探测选 cross-spawn：与官方 StdioClientTransport 同源、args 直接传递不经 shell 插值，两平台行为一致（偏离的后果见 docs/traps.md）。
+- 功能从「MCP 管理面板」改为「Connectors 页动作区的 JSON 导入」：官方 Connectors 已是自定义 MCP 服务器的宿主内管理面（patch 行、凭据、OAuth、启停），0.1.x 的两份 `.mcp.json` 是第二事实源——同名冲突、两处启停、两套凭据语义的维护成本大于收益；JSON 导入补的正是官方导入（Codex / Claude Code 文件扫描）没有的「粘贴任意标准 MCP JSON」能力。
+- 全部写入经官方 `connectors.saveServer`，不自建路由、不改 patch：官方侧有行 schema 校验、凭据引用与回滚、revision 乐观并发、写入即挂载；绕过任何一层都要自己重造并偏离官方语义。
+- 每台写入前现取列表流首帧拿 revision：流的每次行变更后都会重发一帧，首帧即当前值；批量串行写入时上一台的成功会让缓存的 revision 立即失效，逐台现取是最简单且不会过期的做法。
+- `auth` 固定 `none`、headers / env 明文落行：JSON 里没有可信的鉴权形态信息，猜 `token` / `oauth` 会写出连不上的配置；`Authorization` 头原样保留在 `auth: none` 下官方校验放行。凭据引用化（`secret` 行 + `${credential:…}`）与 OAuth 是官方表单的能力，需要时导入后到表单里编辑。
+- 官方行写不进的键忽略并逐键备注，不静默丢弃：`ServerDraft` 形态固定没有透传通道，静默丢键会让「导入成功」掩盖配置丢失；逐键备注把取舍如实交给用户。
+- 导入进行中不可关闭弹窗：官方无法中止写入，关掉弹窗等于丢弃尚未展示的逐台结果。
+- 弹窗挂 `shell.overlay` 常驻、动作行只发请求：connectors.actions 单元随 Connectors 标签页视图切换卸载，弹窗随行卸载会丢掉进行中的导入与结果。
+- host half 保持 no-op 插件行：client bundle 进 boot 依赖宿主已激活的插件行（仓库强制约定），host 侧确实无事可做。

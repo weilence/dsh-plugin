@@ -41,6 +41,7 @@ catalog:
   '@deepseek-ai/dsh-client-store': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-conversation': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-chat': 0.3.0-rc.2
+  '@deepseek-ai/dsh-client-ui-connectors': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-context-menu': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-layout': 0.3.0-rc.2
   '@deepseek-ai/dsh-client-ui-model-selection': 0.3.0-rc.2

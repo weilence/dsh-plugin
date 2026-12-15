@@ -2,7 +2,7 @@
 
 本文件承载写用户层配置插件共用的 patch 机制；强制约定（round-trip、`config` 整体替换）见根 AGENTS.md「强制约定」。
 
-写用户层配置的插件直接编辑两层用户 patch：dsh-mcp，与在远端做同类合并的 dsh-remote（dsh-zhipu-tools 曾在此列：provider 选择回归官方设置页、插件并入 dsh-subscriptions 后已不写用户层配置，目录亦已删除）。
+写用户层配置的插件直接编辑两层用户 patch：在远端做同类合并的 dsh-remote（dsh-mcp 曾在此列：MCP 服务器管理回归官方 Connectors 页、插件改为其动作区的 JSON 导入后不再写用户层配置；dsh-zhipu-tools 也曾在此列：provider 选择回归官方设置页、插件并入 dsh-subscriptions 后已不写用户层配置，目录亦已删除）。
 
 直接编辑 patch 的插件共用这一机制：
 

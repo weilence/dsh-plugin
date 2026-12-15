@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { ConfigError, extrasOf, fromStandardJson, toStandardJson } from '../../src/mcpConfig'
+import { ConfigError, fromStandardJson } from '../../src/mcpConfig'
 import { messageText } from '../../src/client/locales'
 import { makeT } from '../i18n'
 
 describe('fromStandardJson', () => {
-  it('解析 mcpServers 包装的多个服务器并身份保留未知键', () => {
+  it('解析 mcpServers 包装的多个服务器，官方行不支持的键忽略并备注', () => {
     const result = fromStandardJson(
       JSON.stringify({
         mcpServers: {
@@ -22,19 +22,17 @@ describe('fromStandardJson', () => {
     expect(result.problems).toEqual([])
     expect(result.rows).toHaveLength(2)
     const [first, second] = result.rows
-    expect(first.serverName).toBe('context7')
-    expect(first.draft).toEqual({
+    expect(first?.serverName).toBe('context7')
+    expect(first?.draft).toEqual({
       transport: 'stdio',
-      serverName: 'context7',
       command: 'npx',
       args: ['-y', '@upstash/context7-mcp'],
       env: { API_KEY: 'k' },
     })
-    expect(first.extras).toEqual({ reconnect: { retries: 3 } })
-    expect(messageText(first.notes[0]!, makeT())).toContain('reconnect')
-    expect(second.serverName).toBe('remote')
-    expect(second.draft.transport).toBe('streamable-http')
-    expect(second.draft.url).toBe('https://mcp.example.com/mcp')
+    expect(first?.notes.some((note) => messageText(note, makeT()).includes('reconnect'))).toBe(true)
+    expect(second?.serverName).toBe('remote')
+    expect(second?.draft.transport).toBe('streamable-http')
+    expect(second?.draft.url).toBe('https://mcp.example.com/mcp')
   })
 
   it('单个服务器对象：从 command / URL 自动推导名称，无需手填', () => {
@@ -85,22 +83,13 @@ describe('fromStandardJson', () => {
     expect(result.rows[0]?.notes.some((note) => messageText(note, makeT()).includes('已弃用'))).toBe(true)
   })
 
-  it('disabled 语义转换为行级停用：不进 config，带备注', () => {
+  it('disabled 键没有导入语义：忽略并备注，行照常产出', () => {
     const result = fromStandardJson(
       JSON.stringify({ mcpServers: { a: { type: 'stdio', command: 'x', disabled: true } } }),
     )
     const row = result.rows[0]!
-    expect(row.disabled).toBe(true)
-    expect(row.extras.disabled).toBeUndefined()
-    expect(row.draft).not.toHaveProperty('disabled')
+    expect(row.draft).toEqual({ transport: 'stdio', command: 'x' })
     expect(row.notes.some((note) => messageText(note, makeT()).includes('disabled'))).toBe(true)
-  })
-
-  it('disabled 缺省或 false 视为启用', () => {
-    const absent = fromStandardJson(JSON.stringify({ a: { type: 'stdio', command: 'x' } }))
-    expect(absent.rows[0]?.disabled).toBe(false)
-    const off = fromStandardJson(JSON.stringify({ a: { type: 'stdio', command: 'x', disabled: false } }))
-    expect(off.rows[0]?.disabled).toBe(false)
   })
 
   it('${PLUGIN_ROOT} 类占位符报为问题条目', () => {
@@ -132,8 +121,7 @@ describe('fromStandardJson', () => {
       JSON.stringify({ mcpServers: { a: { type: 'http', url: 'https://x/mcp', command: 'x' } } }),
     )
     expect(result.rows[0]?.notes.some((note) => messageText(note, makeT()).includes('command'))).toBe(true)
-    expect(result.rows[0]?.draft.command).toBeUndefined()
-    expect(result.rows[0]?.extras.command).toBeUndefined()
+    expect(result.rows[0]?.draft).toEqual({ transport: 'streamable-http', url: 'https://x/mcp' })
   })
 
   it('顶层结构问题抛带词典描述子的 ConfigError', () => {
@@ -151,79 +139,5 @@ describe('fromStandardJson', () => {
     expect(thrown).toBeInstanceOf(ConfigError)
     const descriptor = (thrown as ConfigError).descriptor
     expect(descriptor && messageText(descriptor, makeT())).toContain('不是合法的 JSON')
-  })
-})
-
-describe('toStandardJson', () => {
-  it('与 fromStandardJson 的直接映射方言互逆：type 承载 transport，高级键往返无损', () => {
-    const config = {
-      transport: 'stdio',
-      serverName: 'context7',
-      command: 'npx',
-      args: ['-y', '@upstash/context7-mcp'],
-      reconnect: { retries: 3 },
-    }
-    const json = toStandardJson(config)
-    expect(json).toEqual({
-      context7: {
-        type: 'stdio',
-        command: 'npx',
-        args: ['-y', '@upstash/context7-mcp'],
-        reconnect: { retries: 3 },
-      },
-    })
-
-    const result = fromStandardJson(JSON.stringify(json))
-    const row = result.rows[0]!
-    expect(row.draft.transport).toBe('stdio')
-    expect(row.draft.command).toBe('npx')
-    expect(row.extras).toEqual({ reconnect: { retries: 3 } })
-  })
-
-  it('streamable-http 形态同样互逆', () => {
-    const json = toStandardJson({
-      transport: 'streamable-http',
-      serverName: 'remote',
-      url: 'https://mcp.example.com/mcp',
-      headers: { Authorization: 'Bearer x' },
-    })
-    // type 与文件落盘同源：streamable-http 写作 http（entryFromDraft 同款）。
-    expect(json).toEqual({
-      remote: { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer x' } },
-    })
-    const row = fromStandardJson(JSON.stringify(json)).rows[0]!
-    expect(row.draft.transport).toBe('streamable-http')
-    expect(row.draft.url).toBe('https://mcp.example.com/mcp')
-  })
-
-  it('行级 disabled 停用态往返无损；启用时省略该键', () => {
-    const disabledJson = toStandardJson({ transport: 'stdio', serverName: 'a', command: 'x' }, true)
-    expect(disabledJson).toEqual({ a: { type: 'stdio', disabled: true, command: 'x' } })
-    expect(fromStandardJson(JSON.stringify(disabledJson)).rows[0]?.disabled).toBe(true)
-
-    const enabledJson = toStandardJson({ transport: 'stdio', serverName: 'a', command: 'x' })
-    expect(enabledJson).toEqual({ a: { type: 'stdio', command: 'x' } })
-    expect(fromStandardJson(JSON.stringify(enabledJson)).rows[0]?.disabled).toBe(false)
-  })
-})
-
-describe('extrasOf', () => {
-  it('剔除已知键与 type，只留高级键', () => {
-    expect(
-      extrasOf({
-        type: 'stdio',
-        command: 'x',
-        transport: 'stdio',
-        reconnect: { retries: 1 },
-        maxInstructionBytes: 5,
-      }),
-    ).toEqual({ reconnect: { retries: 1 }, maxInstructionBytes: 5 })
-  })
-
-  it('非对象 / 空 / 只含已知键时返回 undefined', () => {
-    expect(extrasOf(undefined)).toBeUndefined()
-    expect(extrasOf('x')).toBeUndefined()
-    expect(extrasOf({})).toBeUndefined()
-    expect(extrasOf({ command: 'x' })).toBeUndefined()
   })
 })

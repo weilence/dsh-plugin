@@ -1,28 +1,27 @@
 import { errMsg } from '@dsh-plugins/shared'
 import type { McpKey, PanelMessage } from './client/locales'
-import type { McpConfigDraft, McpEffectiveConfig, McpTransport } from './shared'
-import { SERVER_NAME_PATTERN } from './shared'
 
-const KNOWN_KEYS = new Set([
-  'transport',
-  'serverName',
-  'command',
-  'args',
-  'env',
-  'cwd',
-  'url',
-  'headers',
-  'toolCallTimeoutMs',
-  'failOnStartupError',
-])
+/** 官方 Connectors 自定义行支持的两种传输形态（ServerDraft['transport'] 同源）。 */
+export type McpTransport = 'stdio' | 'streamable-http'
 
-const STDIO_ONLY_KEYS = ['command', 'args', 'env', 'cwd'] as const
-const HTTP_ONLY_KEYS = ['url', 'headers'] as const
+/** 服务器名约束：官方 SERVER_NAME 同源，决定模型侧工具名前缀 mcp__<名称>__*。 */
+export const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+
+/** 解析出的一个服务器配置：只承载官方行能落盘的键（表单外键一律忽略并备注）。 */
+export interface McpConfigDraft {
+  transport: McpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+}
 
 export class ConfigError extends Error {
   /**
-   * client 侧解析失败的词典描述子（浏览器渲染期取词）；host 校验路径只有
-   * message——errMsg 过线，浏览器按 {text} 原样展示，不翻译。
+   * 解析失败的词典描述子（浏览器渲染期取词随宿主语言）；非词典路径只有
+   * message，按 {text} 原样展示。
    */
   readonly descriptor: PanelMessage | undefined
 
@@ -36,7 +35,7 @@ function fail(message: string): never {
   throw new ConfigError(message)
 }
 
-/** client 侧解析失败：message 用稳定键名（日志可读），展示经描述子取词。 */
+/** 解析失败：message 用稳定键名（日志可读），展示经描述子取词。 */
 function failKey(key: McpKey, params?: Record<string, unknown>): never {
   throw new ConfigError(key, { key, params })
 }
@@ -65,114 +64,22 @@ function stringRecord(
   return Object.keys(record).length > 0 ? record : undefined
 }
 
-// 未知键直接拒绝：防止拼写错误的字段被静默丢弃
-export function normalizeDraft(input: unknown): McpConfigDraft {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) fail('config 必须是 JSON 对象')
-  const source = input as Record<string, unknown>
-  for (const key of Object.keys(source)) {
-    if (!KNOWN_KEYS.has(key)) fail(`未知字段「${key}」（reconnect 等高级键请在编辑 JSON 视图的高级键里填写）`)
-  }
-
-  const transport = source.transport
-  if (transport !== 'stdio' && transport !== 'streamable-http')
-    fail('transport 必须是 stdio 或 streamable-http')
-
-  const serverName = source.serverName
-  if (typeof serverName !== 'string' || !SERVER_NAME_PATTERN.test(serverName)) {
-    fail('serverName 需匹配 ^[A-Za-z0-9_-]{1,32}$（将作为模型侧工具名前缀 mcp__<serverName>__*）')
-  }
-
-  const draft: McpConfigDraft = { transport, serverName }
-
-  if (transport === 'stdio') {
-    const command = optionalString(source, 'command', 'command')
-    if (command === undefined) fail('stdio 传输需要 command（可执行文件）')
-    draft.command = command
-    const args = source.args
-    if (args !== undefined && args !== null) {
-      if (!Array.isArray(args) || args.some((item) => typeof item !== 'string')) fail('args 必须是字符串数组')
-      if (args.length > 0) draft.args = args
-    }
-    const env = stringRecord(source, 'env', 'env')
-    if (env !== undefined) draft.env = env
-    const cwd = optionalString(source, 'cwd', 'cwd')
-    if (cwd !== undefined) draft.cwd = cwd
-  } else {
-    const url = optionalString(source, 'url', 'url')
-    if (url === undefined) fail('streamable-http 传输需要 url（MCP 端点）')
-    let parsed: URL
-    try {
-      parsed = new URL(url)
-    } catch {
-      fail('url 不是合法的 URL')
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') fail('url 协议必须是 http 或 https')
-    draft.url = url
-    const headers = stringRecord(source, 'headers', 'headers')
-    if (headers !== undefined) draft.headers = headers
-  }
-
-  const timeout = source.toolCallTimeoutMs
-  if (timeout !== undefined && timeout !== null) {
-    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) {
-      fail('toolCallTimeoutMs 必须是正数（毫秒）')
-    }
-    draft.toolCallTimeoutMs = timeout
-  }
-  const failOnStartupError = source.failOnStartupError
-  if (failOnStartupError !== undefined && failOnStartupError !== null) {
-    if (typeof failOnStartupError !== 'boolean') fail('failOnStartupError 必须是布尔值')
-    draft.failOnStartupError = failOnStartupError
-  }
-  return draft
-}
-
-/**
- * DSH 行配置 → 标准 JSON 单服务器映射（编辑 JSON 视图的生成方向）：
- * 外层键即 serverName，type 用文件方言（streamable-http 写 http，与
- * entryFromDraft 落盘一致），其余键（含身份保留的高级键）1:1——与
- * fromStandardJson 的直接映射方言互逆，往返无损。disabled 是行级语义，
- * 停用时显式输出（启用时省略，对齐标准文件的惯用形态）。
- */
-export function toStandardJson(config: Record<string, unknown>, disabled = false): Record<string, unknown> {
-  const { serverName, transport, ...rest } = config
-  // type 与文件落盘同源：streamable-http 在文件方言里写作 http。
-  const type = transport === 'streamable-http' ? 'http' : transport
-  const body: Record<string, unknown> = { type, ...(disabled ? { disabled: true } : {}), ...rest }
-  return { [String(serverName)]: body }
-}
-
-export function endpointOf(config: McpConfigDraft | McpEffectiveConfig): string {
-  if (config.transport === 'stdio') {
-    const parts = [
-      typeof config.command === 'string' ? config.command : '',
-      ...(Array.isArray(config.args) ? (config.args as unknown[]) : []),
-    ]
-    return parts.filter((part) => typeof part === 'string' && part.length > 0).join(' ')
-  }
-  return typeof config.url === 'string' ? config.url : ''
-}
-
-/** 标准 JSON 导入解析出的一个服务器：已知键草稿 + 未知键身份保留 + 转换备注。 */
+/** 解析出的一个服务器：名称 + 配置草稿 + 转换备注（渲染期随宿主语言取词）。 */
 export interface JsonRow {
   /** 服务器名：mcpServers / 直接映射的键名，或单个服务器对象自动推导的名称。 */
   serverName: string
   draft: McpConfigDraft
-  /** 表单外的高级键原样透传（host 合并进 patch，由 Loader 加载时校验）。 */
-  extras: Record<string, unknown>
-  /** disabled 键的语义转换结果：true 表示保存后停用该行（不写入 config）。 */
-  disabled: boolean
-  /** 转换备注（词典描述子），渲染期随宿主语言取词。 */
+  /** 转换备注（词典描述子）：被忽略的键、形态归一等，导入前如实告知。 */
   notes: PanelMessage[]
 }
 
 export interface McpJsonParseResult {
   rows: JsonRow[]
-  /** 单台服务器的问题用词典描述子表达，渲染期随宿主语言取词。 */
+  /** 单台服务器的问题：不产出行，渲染期随宿主语言取词。 */
   problems: { name: string; message: PanelMessage }[]
 }
 
-/** Agent Plugins 的 ${PLUGIN_ROOT} 类占位符：DSH 无插件根概念，无法解析。 */
+/** Agent Plugins 的 ${PLUGIN_ROOT} 类占位符：官方行没有解析它们的语境，无法落盘。 */
 const PLACEHOLDER_PATTERN = /\$\{[A-Za-z0-9_]+\}/
 
 function hasPlaceholder(value: unknown): boolean {
@@ -203,9 +110,9 @@ function transportOfEntry(value: Record<string, unknown>, notes: PanelMessage[])
   return undefined
 }
 
-/** 从一个服务器对象抽出已知键草稿（类型不合的键跳过，交由 host 严格校验）。 */
-function draftOfEntry(name: string, value: Record<string, unknown>, transport: McpTransport): McpConfigDraft {
-  const draft: McpConfigDraft = { transport, serverName: name }
+/** 从一个服务器对象抽出官方行能落盘的键（类型不合的键跳过，留空交官方校验拒绝）。 */
+function draftOfEntry(value: Record<string, unknown>, transport: McpTransport): McpConfigDraft {
+  const draft: McpConfigDraft = { transport }
   if (transport === 'stdio') {
     if (typeof value.command === 'string' && value.command.length > 0) draft.command = value.command
     if (
@@ -221,22 +128,22 @@ function draftOfEntry(name: string, value: Record<string, unknown>, transport: M
     if (typeof value.url === 'string' && value.url.length > 0) draft.url = value.url
     if (isStringRecord(value.headers)) draft.headers = value.headers
   }
-  if (
-    typeof value.toolCallTimeoutMs === 'number' &&
-    Number.isFinite(value.toolCallTimeoutMs) &&
-    value.toolCallTimeoutMs > 0
-  ) {
-    draft.toolCallTimeoutMs = value.toolCallTimeoutMs
-  }
-  if (typeof value.failOnStartupError === 'boolean') draft.failOnStartupError = value.failOnStartupError
   return draft
 }
 
+/** 各传输形态能映射进草稿的键；其余键（disabled、高级键、未知键）忽略并备注。 */
+const MAPPED_KEYS: Record<McpTransport, readonly string[]> = {
+  stdio: ['type', 'command', 'args', 'env', 'cwd'],
+  'streamable-http': ['type', 'url', 'headers'],
+}
+const STDIO_ONLY_KEYS = ['command', 'args', 'env', 'cwd'] as const
+const HTTP_ONLY_KEYS = ['url', 'headers'] as const
+
 // 解析粘贴的标准 MCP JSON，名称一律来自 JSON 本身：mcpServers 包装 / 直接映射 /
-// 单个服务器对象（名称从 command 或 URL 推导）三种等价写法（方言细节见
-// mcpImport.test.ts）。转换原则：能映射的键全部映射；映射不到的已知语义键
-// （disabled）丢弃并备注；其余未知键身份保留进 extras 并备注。顶层结构问题
-// 抛带词典描述子的 ConfigError；单个服务器的问题进 problems 不影响其余。
+// 单个服务器对象（名称从 command 或 URL 推导）三种等价写法。转换原则：官方行
+// 能落盘的键全部映射；落不进行的键（disabled、toolCallTimeoutMs、reconnect、
+// 未知键等）丢弃并逐键备注——官方 ServerDraft 形态固定，没有透传通道。顶层
+// 结构问题抛带词典描述子的 ConfigError；单个服务器的问题进 problems 不影响其余。
 export function fromStandardJson(text: string): McpJsonParseResult {
   const trimmed = text.trim()
   if (trimmed.length === 0) failKey('import.emptyInput')
@@ -268,7 +175,7 @@ export function fromStandardJson(text: string): McpJsonParseResult {
       problems.push({ name, message: { key: 'import.transportUnknown' } })
       return
     }
-    const draft = draftOfEntry(name, value, transport)
+    const draft = draftOfEntry(value, transport)
     if (transport === 'stdio' && draft.command === undefined) {
       problems.push({ name, message: { key: 'import.stdioCommandMissing' } })
       return
@@ -277,26 +184,22 @@ export function fromStandardJson(text: string): McpJsonParseResult {
       problems.push({ name, message: { key: 'import.httpUrlMissing' } })
       return
     }
-    const otherKeys = transport === 'stdio' ? HTTP_ONLY_KEYS : STDIO_ONLY_KEYS
-    const dropped = otherKeys.filter((field) => value[field] !== undefined)
+    const mapped = new Set(MAPPED_KEYS[transport])
+    const otherTransportKeys = transport === 'stdio' ? HTTP_ONLY_KEYS : STDIO_ONLY_KEYS
+    const dropped = otherTransportKeys.filter((field) => value[field] !== undefined)
     if (dropped.length > 0) {
       notes.push({
         key: 'import.note.ignoredKeys',
         params: { side: transport === 'stdio' ? 'HTTP' : 'stdio', keys: dropped.join(' / ') },
       })
     }
-    // disabled 的语义转换：映射为行级停用（保存后由 host 落停用覆盖行），
-    // 不写入 config。仅精确的 true 生效，其余值按未停用处理。
-    const disabled = value.disabled === true
-    if (disabled) notes.push({ key: 'import.note.disabledConverted' })
-    const extras: Record<string, unknown> = {}
-    for (const [field, fieldValue] of Object.entries(value)) {
-      if (field !== 'type' && field !== 'disabled' && !KNOWN_KEYS.has(field)) extras[field] = fieldValue
+    const unsupported = Object.keys(value).filter((field) => !mapped.has(field) && field !== 'disabled')
+    if (unsupported.length > 0) {
+      notes.push({ key: 'import.note.unsupportedKeys', params: { keys: unsupported.join(' / ') } })
     }
-    if (Object.keys(extras).length > 0) {
-      notes.push({ key: 'import.note.preservedKeys', params: { keys: Object.keys(extras).join(' / ') } })
-    }
-    rows.push({ serverName: name, draft, extras, disabled, notes })
+    // 官方行写死为开启（行级开关在 Connectors 页切换），disabled 无导入语义。
+    if (value.disabled === true) notes.push({ key: 'import.note.disabledIgnored' })
+    rows.push({ serverName: name, draft, notes })
   }
 
   const asServerObject = (value: unknown): Record<string, unknown> | undefined =>
@@ -365,19 +268,11 @@ function deriveServerName(value: Record<string, unknown>): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined
 }
 
-/**
- * host 侧过滤 JSON 导入的透传键：剔除与已知键同名的项（防绕过草稿
- * 校验），非对象输入或缺失时返回 undefined。
- */
-export function extrasOf(input: unknown): Record<string, unknown> | undefined {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
-  const result: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
-    if (!KNOWN_KEYS.has(key) && key !== 'type') result[key] = value
+/** 预览一行展示的端点摘要：stdio 为 command + args，HTTP 为 url。 */
+export function endpointOf(row: JsonRow): string {
+  const { draft } = row
+  if (draft.transport === 'stdio') {
+    return [draft.command ?? '', ...(draft.args ?? [])].filter((part) => part.length > 0).join(' ')
   }
-  return Object.keys(result).length > 0 ? result : undefined
-}
-
-export function transportOf(config: Record<string, unknown>): McpTransport | undefined {
-  return config.transport === 'stdio' || config.transport === 'streamable-http' ? config.transport : undefined
+  return draft.url ?? ''
 }

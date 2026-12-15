@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MCP 管理",
-    "description": "浏览并管理当前 profile 的 MCP 服务器：运行状态、注册工具与 .mcp.json 配置。"
+    "title": "MCP JSON 导入",
+    "description": "在 Connectors 页动作区粘贴标准 MCP 服务器 JSON，逐台导入为 Connectors 自定义服务器（profile patch 行），预览转换备注与名称冲突。"
   }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MCP Management",
-    "description": "Browse and manage the profile's MCP servers: live state, registered tools, and .mcp.json configuration."
+    "title": "MCP JSON Import",
+    "description": "Paste standard MCP server JSON in the Connectors tab actions and import each server as a Connectors custom server (profile patch rows), with conversion notes and name conflicts previewed."
   }
 }

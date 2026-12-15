@@ -1,0 +1,9 @@
+/* 与官方 Connectors 动作按钮同源几何（CustomServers.module.css 的 .addServer）：
+ * 动作区行高 32px，缺这层补丁按钮会比旁边两枚矮一截。 */
+.action {
+  height: 32px;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0 12px;
+  border-radius: var(--dsw-radius-md);
+}

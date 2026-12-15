@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-mcp",
-  "version": "0.1.0",
-  "description": "MCP server management for DeepSeek Harness: browse live server state and edit .mcp.json configuration from the settings page.",
+  "version": "0.2.0",
+  "description": "JSON import for the DeepSeek Harness Connectors tab: paste standard MCP server JSON and save each server as a custom connector row.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -19,7 +19,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-renderer"
       ]
     }
@@ -37,8 +37,7 @@
     "prepack": "tsdown",
     "watch": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run test/unit",
-    "test:integration": "vitest run test/integration"
+    "test": "vitest run test/unit"
   },
   "license": "MIT",
   "keywords": [
@@ -46,7 +45,8 @@
     "dsh-plugin",
     "mcp",
     "model-context-protocol",
-    "mcp-management"
+    "connectors",
+    "json-import"
   ],
   "engines": {
     "node": ">=24.22.3",
@@ -55,10 +55,6 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
-  },
-  "dependencies": {
-    "@deepseek-ai/cosmokit": "catalog:",
-    "cross-spawn": "^7.0.6"
   },
   "repository": {
     "type": "git",
@@ -71,30 +67,20 @@
   "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-mcp#readme",
   "devDependencies": {
     "@deepseek-ai/cordis": "catalog:",
-    "@deepseek-ai/cordis-plugin-loader": "catalog:",
-    "@deepseek-ai/dsh-api-session-controller": "catalog:",
-    "@deepseek-ai/dsh-app-boot": "catalog:",
+    "@deepseek-ai/dsh-api-remotes": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",
-    "@deepseek-ai/dsh-client-store": "catalog:",
+    "@deepseek-ai/dsh-client-ui-connectors": "catalog:",
     "@deepseek-ai/dsh-client-ui-layout": "catalog:",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "catalog:",
     "@deepseek-ai/dsh-client-ui-primitives": "catalog:",
     "@deepseek-ai/dsh-client-ui-renderer": "catalog:",
-    "@deepseek-ai/dsh-client-ui-session": "catalog:",
-    "@deepseek-ai/dsh-client-ui-sidebar": "catalog:",
     "@deepseek-ai/dsh-client-ui-slots": "catalog:",
-    "@deepseek-ai/dsh-host-webserver": "catalog:",
-    "@deepseek-ai/dsh-mcp-client": "catalog:",
-    "@deepseek-ai/dsh-tools": "catalog:",
     "@dsh-plugins/client-ui": "workspace:*",
     "@dsh-plugins/shared": "workspace:*",
     "@dsh-plugins/tsdown-config": "workspace:*",
-    "@types/cross-spawn": "^6.0.6",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
-    "@types/react-dom": "catalog:",
-    "lightningcss": "catalog:",
     "react": "catalog:",
-    "react-dom": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
