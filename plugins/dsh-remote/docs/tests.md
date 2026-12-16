@@ -20,7 +20,7 @@
 - `connections.test.ts`：目标与访问配置校验（地址 / 端口 / 用户 / 密钥文件存在性；bindAddress 必须 IP 字面量、accessHost 走主机名形态、缺省自动）；口令落点规则（记住 / 会话 / 清除 / 切认证方式不沿用）；v3 持久化与旧版本损坏即弃 + 0600 写盘；`toRemoteConnection` 脱敏与访问配置投影。
 - `gateway.test.ts`：`exchangeInstanceCookie` 与 `callRemoteGateway` 对真本地 http server——同 authority Cookie 校验矩阵（缺失 / domain / 错误 Path / 重复 / 错误 location 各自拒绝）、认证失败（401 / 500 / 302）不跟随跳转、Cookie 不跨 authority；网关 RPC 的请求头与载荷形态、信封 ok true / false 两态、非 JSON / 坏信封 / 接口跳转各按实际原因失败；`callInstanceRoute` 的本插件路由通道（裸 JSON 载荷、octet-stream 二进制上传、HTTP 状态与原文透传、跳转拒绝）；`openRemoteStreamFirst` 的流通道（真 ws 服务端校验握手 Cookie / origin、open 帧形状、item 首帧后 cancel 收尾；假 socket 的 error 帧透传 / 首帧前 end / 超时各按显式失败收口）。
 - `probe.test.ts`：`parseToolProbe` 的探查合并输出解析——三个工具齐全时拿到各自版本、工具缺失时对应字段为 null（错误文本不冒充版本）、输出畸形（无标记行 / 空输出）按整体不可用处理。
-- `pack.test.ts`：`packPackage` 的 pnpm 解析口径——win32 解析不到 pnpm 时抛可读的显式错误、不经 shell（端到端打包语义由集成的 `pack.test.ts` 真 pnpm 覆盖）。
+- `pack.test.ts`：`packPackage` 的本机拦截分支——win32 解析不到 pnpm 时抛可读的显式错误、不经 shell；包根有 package.json 而无任何 JS 产物时显式报错且发生在 spawn 之前（端到端打包语义由集成的 `pack.test.ts` 真 pnpm 覆盖）。
 - `engine.test.ts`：用 fake ssh / 可达性 / 扫描依赖做全链集成——
   - 连接含部署段：tgz 推送与版本对比、token 解析；systemd 启动段——单元 stdin 落盘断言 / 无 systemctl、linger 失败、总线不可达、start 失败的分类报错（无 nohup 回退）/ 服务事实缺失部署段中止。
   - 实例版本判定组：复用直连 / 自报版本落后回环 systemctl stop / 旧插件 404 回环 / 非 404 失败显式报错不盲目重启 / 重启后仍不匹配只回环一次 / 复用实例健康检查不过自愈回环。
@@ -36,7 +36,7 @@
 
 ## 集成（test/integration/，手动运行）
 
-- `pack.test.ts`：真跑 `pnpm pack` 校验产物命名与错误上抛（Windows / 无 pnpm 跳过）。
+- `pack.test.ts`：真跑 `pnpm pack --config.ignore-scripts=true` 校验产物命名、错误上抛与「prepack 不执行」（Windows / 无 pnpm 跳过）。
 
 ## 测试辅助
 

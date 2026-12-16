@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { connect } from 'node:net'
@@ -140,16 +141,47 @@ export interface PackOptions {
   resolvePnpm?: () => string | null
 }
 
+/** 包根是否有任何 JS 产物文件（.js/.mjs/.cjs）：产物目录随包而异（本仓库
+ *  tsdown 统一 lib，第三方包可能是 dist 等），跳过 node_modules 与 .git 的
+ *  递归扫描，以「存在可加载的 JS 文件」为准。 */
+async function hasBuiltJs(root: string): Promise<boolean> {
+  const skip = new Set(['node_modules', '.git'])
+  const pending: string[] = [root]
+  for (;;) {
+    const dir = pending.pop()
+    if (dir === undefined) return false
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue // 不可读目录不中止判定：其余部分扫到产物即算有
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (!skip.has(entry.name)) pending.push(join(dir, entry.name))
+      } else if (entry.isFile() && /\.(?:js|mjs|cjs)$/i.test(entry.name)) {
+        return true
+      }
+    }
+  }
+}
+
 /**
- * 本地组装任意插件包根的 tgz：`pnpm pack` 打包——发布语义（files 白名单、
- * prepack 构建、catalog:/workspace: 依赖落成具体 range），产物名即
- * <扁平化包名>-<version>.tgz。插件判等是版本号（见 shared.pluginStatus），文件
- * 选择不影响判定；workspace 协议不改写则远端 pnpm 解析不了依赖
- * （ERR_PNPM_SPEC_NOT_SUPPORTED_BY_ANY_RESOLVER，catalog: 实际发生过）。
- * 打包走标准工具，不用系统 tar 手拼；宿主进程必须解析得到 pnpm——GUI 启动
- * 不继承 shell rc 的 PATH，Windows 先按 PATH × 扩展名显式解析出绝对路径，
- * 找不到直接显式报错，也绝不把「命令不存在」交给 cmd 报本地化错误（不回退
- * 自实现打包：两套打包行为会让产物不确定）。staging 留在系统 tmp，交给 OS 清理。
+ * 本地组装任意插件包根的 tgz：`pnpm pack --config.ignore-scripts=true` 打包
+ * ——发布语义（files 白名单、catalog:/workspace: 依赖落成具体 range），产物
+ * 名即 <扁平化包名>-<version>.tgz。ignore-scripts 让打包成为纯传输动作、不执行
+ * 包内任何脚本：同步 / 部署传输的是本机当前已构建的产物，不隐式重构建——
+ * link 安装下重建会重写本机运行中插件的产物文件，触发宿主 HMR 重载、砸掉
+ * 打开中的面板页面（实际发生过）；同步第三方插件时也不在其包目录里执行任意
+ * 脚本。传输前提是产物存在：包根有 package.json 而没有任何 JS 产物文件时
+ * 显式报错（典型：新 clone 未构建），不静默打出缺产物的坏包。插件判等是
+ * 版本号（见 shared.pluginStatus），文件选择不影响判定；workspace 协议不改写
+ * 则远端 pnpm 解析不了依赖（ERR_PNPM_SPEC_NOT_SUPPORTED_BY_ANY_RESOLVER，
+ * catalog: 实际发生过）。打包走标准工具，不用系统 tar 手拼；宿主进程必须
+ * 解析得到 pnpm——GUI 启动不继承 shell rc 的 PATH，Windows 先按 PATH ×
+ * 扩展名显式解析出绝对路径，找不到直接显式报错，也绝不把「命令不存在」交给
+ * cmd 报本地化错误（不回退自实现打包：两套打包行为会让产物不确定）。staging
+ * 留在系统 tmp，交给 OS 清理。
  */
 export async function packPackage(
   root: string,
@@ -164,19 +196,32 @@ export async function packPackage(
     if (resolved === null) throw new SshFailure('local-tool-missing', PNPM_MISSING_MESSAGE)
     file = resolved
   }
-  // pnpm 的 --json 会被 prepack 脚本的 stdout 污染，产物名不解析输出，改为读
-  // 全新空目录里唯一落地的 tgz。解析到 .exe 直接 spawn（不经 cmd，参数不加
+  // 传输前提是产物存在：包根缺 package.json 交给 pnpm 报错（原样上抛）；
+  // 有 package.json 而无任何 JS 产物在这里显式拦截（发生在 spawn 之前，不真
+  // 跑 pnpm），不静默打出缺产物的坏包
+  if (existsSync(join(real, 'package.json')) && !(await hasBuiltJs(real))) {
+    throw new SshFailure(
+      'unknown',
+      `包根 ${real} 没有任何构建产物（.js）：打包不执行包内构建脚本（传输当前产物），请先构建后重试`,
+    )
+  }
+  // 产物名不解析 pnpm 输出（--json 与包内脚本输出都不可靠），改为读全新空
+  // 目录里唯一落地的 tgz。解析到 .exe 直接 spawn（不经 cmd，参数不加
   // 引号）；.cmd 只能走 shell，命令路径与目标目录都加引号；unix 保持参数数组
   // 不经 shell（临时目录路径可能含空格）。
   const isScript = isWin32 && /\.(?:cmd|bat)$/i.test(file)
   const destination = isScript ? `--pack-destination="${staging}"` : `--pack-destination=${staging}`
   const chunks: Buffer[] = []
   const result = await new Promise<{ code: number }>((resolve, reject) => {
-    const child = spawn(isScript ? `"${file}"` : file, ['pack', destination], {
-      cwd: real,
-      windowsHide: true,
-      shell: isScript,
-    })
+    const child = spawn(
+      isScript ? `"${file}"` : file,
+      ['pack', '--config.ignore-scripts=true', destination],
+      {
+        cwd: real,
+        windowsHide: true,
+        shell: isScript,
+      },
+    )
     child.stdout?.on('data', (chunk: Buffer) => {
       chunks.push(chunk)
     })
@@ -215,7 +260,8 @@ export async function packPackage(
   return { path, fileName }
 }
 
-/** 部署自装：本插件打包（prepack 即 tsdown，产物在打包时现建）。 */
+/** 部署自装：本插件打包（--ignore-scripts 纯传输；宿主进程正在运行本插件，
+ *  产物必然已在盘上，打包只是把它装进 tgz）。 */
 async function packPlugin(): Promise<{ path: string; fileName: string }> {
   return packPackage(pluginPackageRoot())
 }
