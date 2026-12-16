@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { Dialog, fieldInputCls } from '@dsh-plugins/client-ui'
+import { Dialog, MenuSelect, fieldInputCls } from '@dsh-plugins/client-ui'
 import shared from '@dsh-plugins/client-ui/styles'
 import type { AccountProviderWire, AuthSequencedEvent } from '../accounts/wire'
 import { activePromptOf, selectValueOf } from './contract'
@@ -94,17 +94,16 @@ export function SignInDialog(props: {
           <div className={styles.sectionTitle}>{activePrompt.prompt.message}</div>
           <div className={local.promptRow}>
             {activePrompt.prompt.kind === 'select' ? (
-              <select
-                className={styles.select}
+              <MenuSelect
+                className={local.promptSelect}
+                label={activePrompt.prompt.message}
                 value={selectValueOf(activePrompt.prompt, selectDraft)}
-                onChange={(event) => setSelectDraft(event.target.value)}
-              >
-                {(activePrompt.prompt.options ?? []).map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                options={(activePrompt.prompt.options ?? []).map((option) => ({
+                  value: option.id,
+                  label: option.label,
+                }))}
+                onChange={setSelectDraft}
+              />
             ) : (
               <div className={local.promptControl}>
                 <Input

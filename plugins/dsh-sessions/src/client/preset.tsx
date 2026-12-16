@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
 import sharedStyles from '@dsh-plugins/client-ui/styles'
 import { fetchPresets, migrateSessionPreset } from './api'
@@ -118,24 +119,19 @@ export function PresetDialog({
         {loadPhase === 'loaded' ? <p role="alert">{t('session.loadedBlocking')}</p> : null}
         <label>
           {t('preset.target')}
-          <select
-            data-modal-autofocus
+          <MenuSelect
             value={preset}
+            label={t('preset.target')}
+            options={[
+              { value: '', label: t('preset.choose') },
+              ...(phase.kind === 'ready' ? phase.presets.map((id) => ({ value: id, label: id })) : []),
+            ]}
             disabled={busy || phase.kind !== 'ready'}
-            onChange={(event) => {
-              setPreset(event.target.value)
+            onChange={(id) => {
+              setPreset(id)
               setNotice(null)
             }}
-          >
-            <option value="">{t('preset.choose')}</option>
-            {phase.kind === 'ready'
-              ? phase.presets.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))
-              : null}
-          </select>
+          />
         </label>
         {phase.kind === 'loading' ? (
           <p role="status">{t('preset.loading')}</p>

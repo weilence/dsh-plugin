@@ -8,6 +8,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ Button: () => n
 vi.mock('@dsh-plugins/client-ui', () => ({
   Dialog: () => null,
   IssueList: () => null,
+  MenuSelect: () => null,
   PickList: () => null,
   SelectField: () => null,
 }))

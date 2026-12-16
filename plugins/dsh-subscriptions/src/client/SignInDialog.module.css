@@ -10,3 +10,9 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* 选择题的 MenuSelect 锚点与文本输入同位：占满问题行剩余宽度。 */
+.promptSelect {
+  flex: 1 1 auto;
+  min-width: 0;
+}

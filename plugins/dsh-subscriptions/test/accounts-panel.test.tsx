@@ -129,21 +129,30 @@ vi.mock('@dsh-plugins/client-ui', () => ({
       {props.actions}
     </div>
   ),
-  SelectField: (props: {
-    label: React.ReactNode
+  // SignInDialog 的选择题走 MenuSelect：静态桩只渲染锚点按钮（回退显示当前项文案）。
+  MenuSelect: (props: {
+    label: string
     value: string
-    options: { value: string; label: string }[]
+    options: readonly { value: string; label: string }[]
   }) => (
-    <label>
+    <button type="button" aria-label={props.label} aria-haspopup="menu">
+      {props.options.find((option) => option.value === props.value)?.label ?? props.value}
+    </button>
+  ),
+  // SelectField 的 MenuSelect 桩：锚点显示当前项文案，选项行平铺——对齐共享组件
+  // 的展开态契约（锚点带可访问名，行按钮以 data-item 标识）。
+  SelectField: (props: { label: string; value: string; options: { value: string; label: string }[] }) => (
+    <span>
       {props.label}
-      <select value={props.value}>
-        {props.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
+      <button type="button" aria-label={props.label} aria-haspopup="menu">
+        {props.options.find((option) => option.value === props.value)?.label ?? props.value}
+      </button>
+      {props.options.map((option) => (
+        <button key={option.value} data-item={option.value}>
+          {option.label}
+        </button>
+      ))}
+    </span>
   ),
   TextField: (props: {
     label: React.ReactNode
@@ -532,7 +541,8 @@ describe('SignInDialog', () => {
         seq: 1,
       },
     ])
-    expect(select).toMatch(/<option[^>]*value="a"[^>]*>A<\/option><option[^>]*value="b"[^>]*>B<\/option>/)
+    expect(select).toContain('aria-label="选账号"')
+    expect(select).toMatch(/<button[^>]*>A</)
     expect(
       signIn([
         { kind: 'prompt', promptId: 1, prompt: { kind: 'text', message: 'x' }, seq: 1 },

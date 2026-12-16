@@ -6,6 +6,7 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
 import type { GitLog, GitRepoInfo, GitRepoScan } from '../shared'
 import { readLog, scanRepos } from './api'
@@ -121,19 +122,17 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
   return (
     <div className={css.body}>
       <header className={css.header}>
-        <select
-          className={css.select}
+        <MenuSelect
+          className={css.repoSelect}
           value={effectiveSelected ?? ''}
-          aria-label={t('repo.select')}
+          label={t('repo.select')}
+          options={repos.map((repo) => ({
+            value: repo.root,
+            label: repo.relPath === '.' ? repo.name : `${repo.name}（${repo.relPath}）`,
+          }))}
           disabled={repos.length === 0}
-          onChange={(event) => setSelected(event.target.value)}
-        >
-          {repos.map((repo) => (
-            <option key={repo.root} value={repo.root}>
-              {repo.relPath === '.' ? repo.name : `${repo.name}（${repo.relPath}）`}
-            </option>
-          ))}
-        </select>
+          onChange={setSelected}
+        />
         <Checkbox checked={showMeta} onChange={setShowMeta} label={t('options.authorTime')} />
         <Tooltip label={t('refresh')} side="bottom" delayMs={500}>
           <Button

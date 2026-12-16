@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ComponentProps } from 'react'
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -14,6 +14,37 @@ import { makeT } from './i18n'
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconAgentPresetOutlineRegular: () => null,
   IconWorkspaceTreeOutlineRegular: () => null,
+  IconChevronDownOutlineRegular: () => null,
+  // MenuSelect 的 Menu 桩：open 时在锚点旁渲染行按钮——与共享组件契约一致。
+  Menu: ({
+    open,
+    anchor,
+    items,
+    onSelect,
+  }: {
+    open: boolean
+    anchor?: ReactNode
+    items?: readonly { id: string; label: ReactNode; disabled?: boolean }[]
+    onSelect?: (id: string) => void
+  }) => (
+    <span>
+      {anchor}
+      {open ? (
+        <div data-menu="">
+          {items?.map((item) => (
+            <button
+              key={item.id}
+              data-item={item.id}
+              disabled={item.disabled}
+              onClick={() => onSelect?.(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
+  ),
   Button: ({
     variant: _variant,
     size: _size,
@@ -234,7 +265,9 @@ type ProbeFn = (sessionId: SessionId, signal?: AbortSignal) => Promise<boolean>
 function dialogsHarness(request: SessionDialogRequest | null, options: { probe?: ProbeFn } = {}) {
   const bridge = createRequestsBridge()
   if (request !== null) bridge.open(request)
-  const workspaceSource = source(workspaceSnapshot())
+  const base = workspaceSnapshot()
+  // project 是合法迁移目标：当前工作区按成员资格派生，含会话的工作区不会进选择列表。
+  const workspaceSource = source(workspaceSnapshot({ items: [{ ...base.items[0]!, sessionIds: [] }] }))
   const useWorkspaceList = () => useSyncExternalStore(workspaceSource.subscribe, workspaceSource.getSnapshot)
   const refresh = vi.fn<ISessions['refresh']>(async () => {})
   const probeSessionLoaded: ProbeFn = options.probe ?? vi.fn(async () => false)
@@ -327,9 +360,11 @@ describe('弹窗宿主', () => {
     })
     // 等加载探针落定为未加载后再操作（默认探针返回 false）。
     await act(async () => {})
-    const select = renderer.root.findByType('select')
     act(() => {
-      select.props.onChange({ target: { value: 'project' } })
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    act(() => {
+      renderer.root.findByProps({ 'data-item': 'project' }).props.onClick()
     })
     await act(async () => {
       clickButton(renderer, '迁移')
@@ -349,9 +384,11 @@ describe('弹窗宿主', () => {
       title: 'Alpha investigation',
     })
     await act(async () => {})
-    const select = renderer.root.findByType('select')
     act(() => {
-      select.props.onChange({ target: { value: 'project' } })
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    act(() => {
+      renderer.root.findByProps({ 'data-item': 'project' }).props.onClick()
     })
     await act(async () => {
       clickButton(renderer, '迁移')
@@ -365,10 +402,12 @@ describe('弹窗宿主', () => {
     const { renderer } = dialogsHarness({ kind: 'preset', sessionId: alpha, title: 'Alpha investigation' })
     await act(async () => {})
     expect(fetchPresets).toHaveBeenCalledOnce()
-    const options = renderer.root.findAllByType('option').map((node) => String(node.props.value))
-    expect(options).toContain('coder')
+    act(() => {
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    expect(renderer.root.findAllByProps({ 'data-item': 'coder' })).toHaveLength(1)
     await act(async () => {
-      renderer.root.findByType('select').props.onChange({ target: { value: 'writer' } })
+      renderer.root.findByProps({ 'data-item': 'writer' }).props.onClick()
     })
     await act(async () => {
       clickButton(renderer, '迁移')
@@ -410,7 +449,10 @@ describe('弹窗宿主', () => {
     )
     await act(async () => {})
     await act(async () => {
-      renderer.root.findByType('select').props.onChange({ target: { value: 'writer' } })
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    await act(async () => {
+      renderer.root.findByProps({ 'data-item': 'writer' }).props.onClick()
     })
     expect(confirmButton(renderer).props.disabled).toBe(false)
     expect(text(renderer).some((value) => value.includes('会话已加载在宿主内存中'))).toBe(false)

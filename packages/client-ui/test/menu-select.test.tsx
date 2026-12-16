@@ -112,4 +112,22 @@ describe('菜单选择器（对齐官方语言选择器）', () => {
     renderers.push(disabledRenderer)
     expect(disabledRenderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.disabled).toBe(true)
   })
+
+  it('invalid 时锚点带 aria-invalid 非法标记；缺省不带', () => {
+    const html = renderToStaticMarkup(
+      createElement(MenuSelect, {
+        label: 'scope',
+        value: 'global',
+        options: OPTIONS,
+        invalid: true,
+        onChange: () => {},
+      }),
+    )
+    expect(html).toContain('aria-invalid="true"')
+    expect(
+      renderToStaticMarkup(
+        createElement(MenuSelect, { label: 'scope', value: 'global', options: OPTIONS, onChange: () => {} }),
+      ),
+    ).not.toContain('aria-invalid')
+  })
 })

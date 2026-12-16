@@ -7,6 +7,7 @@ import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { MigrateDialogRequest } from './requests'
+import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
 import sharedStyles from '@dsh-plugins/client-ui/styles'
 import { migrateSessionToWorkspace } from './api'
@@ -140,22 +141,22 @@ export function MigrateDialog({
         {loadPhase === 'loaded' ? <p role="alert">{t('session.loadedBlocking')}</p> : null}
         <label>
           {t('workspace')}
-          <select
-            data-modal-autofocus
+          <MenuSelect
             value={workspaceId}
+            label={t('workspace')}
+            options={[
+              { value: '', label: t('workspace.choose') },
+              ...choices.map((workspace) => ({
+                value: workspace.workspaceId,
+                label: `${workspace.title} — ${workspace.path}`,
+              })),
+            ]}
             disabled={busy || !ready}
-            onChange={(event) => {
-              setWorkspaceId(event.target.value)
+            onChange={(id) => {
+              setWorkspaceId(id)
               setNotice(null)
             }}
-          >
-            <option value="">{t('workspace.choose')}</option>
-            {choices.map((workspace) => (
-              <option key={workspace.workspaceId} value={workspace.workspaceId}>
-                {workspace.title} — {workspace.path}
-              </option>
-            ))}
-          </select>
+          />
         </label>
         {snapshot.error !== null ? (
           <p role="alert">

@@ -1,12 +1,16 @@
 import { createElement } from 'react'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { TextField } from '../src'
+import { SelectField, TextField } from '../src'
 
-// form.tsx 引用官方 Input / Tag；测试里以透传桩代替（真实产物外置依赖过多）。
+// form.tsx 引用官方 Input / Tag 与共享 MenuSelect；官方件以透传桩代替，
+// Menu 桩静态渲染只出锚点（真实产物外置依赖过多）。
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Input: (props: Record<string, unknown>) => createElement('input', props),
   Tag: ({ children }: { children: string }) => createElement('span', null, children),
+  IconChevronDownOutlineRegular: () => createElement('span'),
+  Menu: ({ anchor }: { anchor?: ReactNode }) => createElement('span', null, anchor),
 }))
 
 describe('字段行统一契约（对齐官方 SettingsValueField）', () => {
@@ -52,5 +56,36 @@ describe('字段行统一契约（对齐官方 SettingsValueField）', () => {
     expect(html).toContain('已覆盖')
     expect(html).toContain('恢复默认')
     expect(html).not.toContain('type="button" disabled')
+  })
+
+  it('SelectField：锚点显示当前项文案，字段标签作可访问名', () => {
+    const html = renderToStaticMarkup(
+      createElement(SelectField, {
+        label: '默认模型',
+        value: 'sonnet',
+        options: [
+          { value: 'sonnet', label: 'Sonnet' },
+          { value: 'opus', label: 'Opus' },
+        ],
+        onChange: () => {},
+      }),
+    )
+    expect(html).toContain('aria-label="默认模型"')
+    expect(html).toContain('aria-haspopup="menu"')
+    expect(html).toContain('Sonnet')
+  })
+
+  it('SelectField 错误态：锚点 aria-invalid 标红，说明槽原位换红字', () => {
+    const html = renderToStaticMarkup(
+      createElement(SelectField, {
+        label: '默认模型',
+        value: 'sonnet',
+        options: [{ value: 'sonnet', label: 'Sonnet' }],
+        error: '请选择模型',
+        onChange: () => {},
+      }),
+    )
+    expect(html).toContain('aria-invalid="true"')
+    expect(html).toContain('请选择模型')
   })
 })

@@ -13,18 +13,6 @@
   gap: 16px;
 }
 
-.fields input,
-.fields select {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: inherit;
-  border: 1px solid var(--dsw-alias-border-l4);
-  border-radius: 6px;
-  font: inherit;
-}
-
 .path,
 .warning,
 .feedback {

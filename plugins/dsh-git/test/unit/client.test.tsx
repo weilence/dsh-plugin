@@ -1,5 +1,5 @@
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReposBody } from '../../src/client/ReposBody'
 import { ConfigSection } from '../../src/client/ConfigSection'
@@ -18,7 +18,38 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: (props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').Button>) => (
     <button {...props} />
   ),
+  IconChevronDownOutlineRegular: () => null,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  // MenuSelect 的 Menu 桩：open 时在锚点旁渲染行按钮——与共享组件契约一致。
+  Menu: ({
+    open,
+    anchor,
+    items,
+    onSelect,
+  }: {
+    open: boolean
+    anchor?: ReactNode
+    items?: readonly { id: string; label: ReactNode; disabled?: boolean }[]
+    onSelect?: (id: string) => void
+  }) => (
+    <span>
+      {anchor}
+      {open ? (
+        <div data-menu="">
+          {items?.map((item) => (
+            <button
+              key={item.id}
+              data-item={item.id}
+              disabled={item.disabled}
+              onClick={() => onSelect?.(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
+  ),
   IconRefreshOutlineRegular: () => null,
   // 官方 Checkbox 的桩：镜像「input + 文案标签」契约，测试按 type=checkbox 驱动。
   Checkbox: ({
@@ -203,9 +234,22 @@ describe('Git 仓库标签体', () => {
         body: JSON.stringify({ repo: '/workspace/alpha', limit: 500 }),
       }),
     )
-    expect(tree.root.findAll((node: ReactTestInstance) => node.type === 'option')).toHaveLength(2)
+    // 仓库选择器（MenuSelect）展开后列出全部仓库；收起后锚点不参与行查询
+    // （行查询统一要求 onMouseEnter：锚点按钮只有 aria-expanded，不携带行悬停）。
+    await act(async () => {
+      tree.root.findByProps({ 'aria-label': t('repo.select') }).props.onClick()
+    })
+    expect(
+      tree.root.findAll((node: ReactTestInstance) => node.props['data-item'] !== undefined),
+    ).toHaveLength(2)
+    await act(async () => {
+      tree.root.findByProps({ 'aria-label': t('repo.select') }).props.onClick()
+    })
     const collapsed = () =>
-      tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] === false)
+      tree.root.findAll(
+        (node: ReactTestInstance) =>
+          node.props['aria-expanded'] === false && typeof node.props.onMouseEnter === 'function',
+      )
     // 收起行默认只有主题；作者与时间不显示，顶部也不再有路径与分支
     const visible = texts(tree)
     expect(visible).toContain('merge feature')
@@ -244,9 +288,10 @@ describe('Git 仓库标签体', () => {
       tree = renderBody('/workspace')
     })
     await act(async () => {
-      tree.root
-        .findByProps({ 'aria-label': t('repo.select') })
-        .props.onChange({ target: { value: '/workspace/beta' } })
+      tree.root.findByProps({ 'aria-label': t('repo.select') }).props.onClick()
+    })
+    await act(async () => {
+      tree.root.findByProps({ 'data-item': '/workspace/beta' }).props.onClick()
     })
     const calls = fetchMock.mock.calls.filter(([path]: readonly unknown[]) => path === LOG_PATH)
     expect(calls).toHaveLength(2)
@@ -298,7 +343,10 @@ describe('Git 仓库标签体', () => {
       tree = renderBody('/workspace')
     })
     const collapsedRows = () =>
-      tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] === false)
+      tree.root.findAll(
+        (node: ReactTestInstance) =>
+          node.props['aria-expanded'] === false && typeof node.props.onMouseEnter === 'function',
+      )
     const rows = collapsedRows()
     expect(rows).toHaveLength(3)
     await act(async () => {
@@ -354,7 +402,10 @@ describe('Git 仓库标签体', () => {
         tree = renderBody('/workspace')
       })
       const row = () =>
-        tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] !== undefined)[0]!
+        tree.root.findAll(
+          (node: ReactTestInstance) =>
+            node.props['aria-expanded'] !== undefined && typeof node.props.onMouseEnter === 'function',
+        )[0]!
       const enter = () =>
         row().props.onMouseEnter({
           currentTarget: { getBoundingClientRect: () => ({ top: 0, bottom: 100 }) },
@@ -443,7 +494,10 @@ describe('Git 仓库标签体', () => {
         tree = renderBody('/workspace')
       })
       const rows = () =>
-        tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] !== undefined)
+        tree.root.findAll(
+          (node: ReactTestInstance) =>
+            node.props['aria-expanded'] !== undefined && typeof node.props.onMouseEnter === 'function',
+        )
       const enter = (index: number) =>
         rows()[index]!.props.onMouseEnter({
           currentTarget: { getBoundingClientRect: () => ({ top: 0, bottom: 100 }) },
@@ -485,7 +539,10 @@ describe('Git 仓库标签体', () => {
         tree = renderBody('/workspace')
       })
       const row = () =>
-        tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] !== undefined)[0]!
+        tree.root.findAll(
+          (node: ReactTestInstance) =>
+            node.props['aria-expanded'] !== undefined && typeof node.props.onMouseEnter === 'function',
+        )[0]!
       // 展开行远高于紧凑行，验证锚点与驻留判定都只认紧凑行部分
       const rect = { top: 40, bottom: 300 }
       const enter = (target?: unknown) =>
@@ -547,7 +604,10 @@ describe('Git 仓库标签体', () => {
         tree = renderBody('/workspace')
       })
       const row = () =>
-        tree.root.findAll((node: ReactTestInstance) => node.props['aria-expanded'] !== undefined)[0]!
+        tree.root.findAll(
+          (node: ReactTestInstance) =>
+            node.props['aria-expanded'] !== undefined && typeof node.props.onMouseEnter === 'function',
+        )[0]!
       await act(async () => {
         row().props.onMouseEnter({
           currentTarget: { getBoundingClientRect: () => ({ top: 0, bottom: 100 }) },

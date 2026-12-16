@@ -17,11 +17,13 @@ export function MenuSelect<T extends string>(props: {
   value: T
   options: readonly MenuSelectOption<T>[]
   disabled?: boolean
-  /** 附加类挂在锚点按钮上（工具行的宽度布局用）。 */
+  /** 附加类挂在锚点按钮上（工具行 / 字段行的宽度布局用）。 */
   className?: string
+  /** 非法态：锚点以 aria-invalid 标红（红环样式在锚点 CSS），错误文案由调用方的说明槽承载。 */
+  invalid?: boolean
   onChange(value: T): void
 }) {
-  const { label, value, options, disabled, className, onChange } = props
+  const { label, value, options, disabled, className, invalid, onChange } = props
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
   const activeLabel = options.find((option) => option.value === value)?.label ?? value
@@ -48,6 +50,7 @@ export function MenuSelect<T extends string>(props: {
           aria-label={label}
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-invalid={invalid || undefined}
           disabled={disabled}
           onClick={() => setOpen((previous) => !previous)}
         >

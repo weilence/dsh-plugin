@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { Input, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { MenuSelect } from './MenuSelect'
 import shared from './shared.module.css'
 import local from './field.module.css'
 
@@ -165,7 +166,7 @@ export function TextField(props: {
   )
 }
 
-/** 下拉选择的字段行封装（官方无对应组件，保留自绘 .select）。 */
+/** 下拉选择的字段行封装（官方无 Select 组件，内部沿用共享 MenuSelect 药丸形态）。 */
 export function SelectField<T extends string>(props: {
   label: string
   value: T
@@ -180,25 +181,19 @@ export function SelectField<T extends string>(props: {
   override?: FieldOverride
 }) {
   const { label, value, options, disabled, onChange, error, hint, override } = props
-  const id = useId()
   const invalid = error !== undefined && error.length > 0
   return (
-    <Field label={label} htmlFor={id} hint={hint} invalid={invalid} invalidLabel={error} override={override}>
-      <select
-        id={id}
-        className={styles.select}
+    <Field label={label} hint={hint} invalid={invalid} invalidLabel={error} override={override}>
+      {/* 锚点是裸按钮：可访问名复用字段标签，不再走 htmlFor 关联。 */}
+      <MenuSelect
+        label={label}
+        className={styles.fieldSelect}
         value={value}
+        options={options}
         disabled={disabled}
-        aria-invalid={invalid || undefined}
-        // option 的 value 都来自 T 类型的 options，DOM 只回传 string
-        onChange={(event) => onChange(event.target.value as T)}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value} disabled={option.disabled}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+        invalid={invalid}
+        onChange={onChange}
+      />
     </Field>
   )
 }

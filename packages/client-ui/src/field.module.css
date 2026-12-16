@@ -94,6 +94,13 @@
   opacity: 0.55;
 }
 
+/* 字段行里的 MenuSelect 锚点：拉通字段列全宽。box-sizing 必须显式声明
+   （button 默认 content-box 会把 padding 加在 100% 之外，同 .fieldInput）。 */
+.fieldSelect {
+  box-sizing: border-box;
+  width: 100%;
+}
+
 /* 输入框 + 右侧联动按钮（TextField addon）：输入占满剩余宽度（自身已
    width:100% + min-width:0，flex 收缩让位）；按钮 stretch 对齐输入框
    高度、不收缩不换行——CJK 文本按字符收缩会把文字挤成竖排。 */

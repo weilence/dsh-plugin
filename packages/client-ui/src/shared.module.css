@@ -87,9 +87,8 @@
   overflow-wrap: anywhere;
 }
 
-/* select 与 textarea 没有官方对应组件，保留自绘样式（单行文本一律用官方
-   Input 原语，不再自绘）。 */
-.select,
+/* textarea 没有官方对应组件，保留自绘样式（单行文本一律用官方 Input 原语，
+   下拉一律用共享 MenuSelect，不再自绘）。 */
 .textarea {
   box-sizing: border-box;
   width: 100%;
@@ -111,20 +110,14 @@
   resize: vertical;
 }
 
-.select:focus,
 .textarea:focus {
   outline: none;
   border-color: var(--dsw-alias-brand-primary);
 }
 
 /* 非法态红边：排在 :focus 之后，压过聚焦品牌色（对齐官方 aria-invalid）。 */
-.select[aria-invalid='true'],
 .textarea[aria-invalid='true'] {
   border-color: var(--dsw-alias-state-error-primary);
-}
-
-.select:disabled {
-  opacity: 0.55;
 }
 
 .hint {

@@ -138,6 +138,7 @@ vi.mock('@dsh-plugins/client-ui', () => ({
   SearchBox: ({ label }: { label: string }) => <input aria-label={label} />,
   IssueList: () => null,
   PickList: () => null,
+  MenuSelect: () => null,
   SelectField: () => null,
 }))
 

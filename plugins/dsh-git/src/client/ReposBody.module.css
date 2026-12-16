@@ -12,18 +12,12 @@
   padding: 10px 12px;
 }
 
-.select {
+.repoSelect {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  font-size: 13px;
-  font-weight: 600;
-  color: inherit;
-  /* 比面板背景亮一档，保证控件有区分度 */
-  background: var(--dsw-alias-bg-layer-3);
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 8px;
-  padding: 0 8px;
+  /* 超长仓库名在锚点内截断，不撑破头部行（药丸自身样式由 MenuSelect 携带）。 */
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .summary {

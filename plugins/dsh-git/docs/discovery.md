@@ -47,7 +47,7 @@
 - 两段式注册：标签类型进 `ctx.sidebarRightTabs.register`（`extension` 优先带缺省，指南入口 order 40 排在官方 files / terminal / browser 之后）；标签体进 keyed 槽位 `sidebar.right.pane.tab`（key = 类型 id `@weilence/dsh-git`）。
 - 扫描根取 `PropsRuntime` 标准份额 `sessionId` 对应的 `SessionSummary.cwd`；无 cwd 显示原因、不发请求；扫描与读提交各自以序号防串台。
 - 仓库选择默认「会话目录所在仓库 → 首个仓库」；重扫后选中仓库消失则回落，未消失不换。
-- 头部控件：仓库下拉（底色 `bg-layer-3` 与面板区分）、「显示作者 / 时间」勾选（默认不勾）、刷新按钮（同时重扫仓库与重读提交图）。
+- 头部控件：仓库选择器（共享 kit 的 MenuSelect 药丸锚点，撑满头部行剩余宽度）、「显示作者 / 时间」勾选（默认不勾）、刷新按钮（同时重扫仓库与重读提交图）。
 - 头部摘要：仓库根路径与当前分支不显示（下拉已含仓库名与相对路径，分支在提交图 HEAD 芯片可见）；仅非标准形态（裸仓库 / 关联工作树）显示形态标记行。
 - `formatTime` 与 `formatRelative` 注入 ReposBody（均事件时间取词，跟随宿主语言；后者用 `Intl.RelativeTimeFormat`）。
 - 空仓库显示空态；git 不可用、非 git 目录等失败原因行内常驻展示。

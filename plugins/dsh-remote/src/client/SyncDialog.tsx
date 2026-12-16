@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { ConfirmDialog, Dialog, IssueList, PickList, type PickItem } from '@dsh-plugins/client-ui'
-import shared from '@dsh-plugins/client-ui/styles'
+import { ConfirmDialog, Dialog, IssueList, MenuSelect, PickList, type PickItem } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
 import {
   mcpStatus,
@@ -396,16 +395,15 @@ export function SyncDialog(props: {
             {kind === 'plugins' ? (
               <label className={local.installRow}>
                 <span className={local.installLabel}>{t('sync.registryInstallLabel')}</span>
-                <select
-                  className={shared.select}
+                <MenuSelect
+                  label={t('sync.registryInstallLabel')}
                   value={draft.registryPluginInstall}
-                  onChange={(event) =>
-                    patch({ registryPluginInstall: event.target.value as RegistryPluginInstall })
-                  }
-                >
-                  <option value="remote">{t('sync.registryInstall.remote')}</option>
-                  <option value="push">{t('sync.registryInstall.push')}</option>
-                </select>
+                  options={[
+                    { value: 'remote', label: t('sync.registryInstall.remote') },
+                    { value: 'push', label: t('sync.registryInstall.push') },
+                  ]}
+                  onChange={(install) => patch({ registryPluginInstall: install })}
+                />
               </label>
             ) : null}
             {rows.length === 0 ? (
