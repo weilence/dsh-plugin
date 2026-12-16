@@ -2097,7 +2097,7 @@ describe('RemoteEngine', () => {
     expect(upload?.path).toContain('pkg=weilence-dsh-mcp')
   })
 
-  it('sync plugins：勾选自身 → 本地传输装毕显式重启实例（stop + 完整连接收尾）', async () => {
+  it('sync plugins：勾选自身 → ssh 部署通道装毕重启实例（不经远端任何路由）', async () => {
     const clock = fakeClock()
     let activeChecks = 0
     makeEngine({
@@ -2109,6 +2109,14 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
+        if (command.includes('dsh plugin --profile') && command.includes(' add ')) {
+          // 同步段的 ssh 自装：add 同条连接读回版本（0.1.0 = 本机版本，验证通过）
+          return {
+            code: 0,
+            stdout: '__VERIFY__{"name":"@weilence/dsh-remote","version":"0.1.0"}\n',
+            stderr: '',
+          }
+        }
         if (command.includes('is-active')) {
           activeChecks += 1
           // 首次连接单元复用；重启分支 stop 之后走全新启动
@@ -2130,22 +2138,70 @@ describe('RemoteEngine', () => {
     await waitFor(
       () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
     )
-    // 自身走本地传输：pack 本机包根 + payload 经实例路由上传 + add tgz
-    // （部署段版本相等不再重装）
-    expect(fake.packedRoots()).toEqual(['D:/Code/dsh-plugins/plugins/dsh-remote'])
-    const uploads = fake.instanceCalls.filter((call) => call.path.includes('/dsh-remote/payload'))
-    expect(uploads).toHaveLength(1)
-    expect(uploads[0]?.path).toContain('name=packed-1.0.0.tgz')
-    expect(uploads[0]?.path).toContain('pkg=weilence-dsh-remote')
-    // 装毕显式重启：远端 half 的重启路由触发 + 完整连接（runConnect 自带 settle，
-    // 不二次 settle）；重启触发不走 ssh
-    expect(fake.instanceCalls.some((call) => call.path.includes('/dsh-remote/restart-instance'))).toBe(true)
-    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
+    // 自身走 ssh 部署通道（对远端旧版自身零依赖）：packPlugin 打包 → pushFile
+    // 推 payload 目录 → dsh plugin add 强制安装 → systemctl stop 重启 → 完整装配
+    expect(fake.packCount()).toBe(1)
+    expect(fake.packedRoots()).toEqual([])
+    expect(fake.filePushes).toHaveLength(1)
+    expect(
+      fake.calls.some(
+        (call) => call.command.includes('dsh plugin --profile') && call.command.includes(' add '),
+      ),
+    ).toBe(true)
+    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
+    expect(fake.instanceCalls.filter((call) => call.path.includes('/dsh-remote/payload'))).toHaveLength(0)
+    expect(fake.instanceCalls.some((call) => call.path.includes('/dsh-remote/restart-instance'))).toBe(false)
+    // 只勾自身：无网关安装
+    expect(fake.gatewayCalls).toEqual([])
     const state = engine.stateOf('dev-box')
     expect(state.phase).toBe('running')
     expect(state.running).not.toBeNull()
     expect(state.progress?.steps.map((step) => step.step)).toContain('restart-instance')
     expect(state.lastSync.plugins).toMatchObject({ installed: ['@weilence/dsh-remote'] })
+  })
+
+  it('sync plugins：自身与插件同勾 → 自身最先 ssh 装毕重启，其余经新实例网关安装', async () => {
+    const timeline: string[] = []
+    await syncPlugins(['@weilence/dsh-mcp', '@weilence/dsh-remote'], {
+      // 本机清单两行：自身 + dsh-mcp（勾选过滤按清单行，deps 只定安装形态）
+      profilePatch: [
+        '- insert:',
+        '    - id: dsh-remote-self',
+        "      name: '@weilence/dsh-remote'",
+        '- insert:',
+        '    - id: dsh-mcp',
+        "      name: '@weilence/dsh-mcp'",
+      ].join('\n'),
+      profileDeps: {
+        '@weilence/dsh-remote': 'link:D:/Code/dsh-plugins/plugins/dsh-remote',
+        '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp',
+      },
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes('dsh plugin --profile') && command.includes(' add ')) {
+          timeline.push('self-add')
+          return {
+            code: 0,
+            stdout: '__VERIFY__{"name":"@weilence/dsh-remote","version":"0.1.0"}\n',
+            stderr: '',
+          }
+        }
+        if (command.includes('systemctl --user stop')) timeline.push('stop')
+        return undefined
+      },
+      gateway: (method) => {
+        if (method === 'pluginManager/installBundle') timeline.push('gateway-install')
+        return { ok: true, value: { application: 'applied', changed: true, stage: 'enable', target: '' } }
+      },
+    })
+    // 用户先勾 mcp 后勾自身，执行仍以自身置首：ssh add 与 stop 都发生在其余
+    // 插件的网关安装之前
+    expect(timeline.slice(0, 2)).toEqual(['self-add', 'stop'])
+    expect(timeline[2]).toBe('gateway-install')
+    expect(engine.stateOf('dev-box').lastSync.plugins).toMatchObject({
+      installed: ['@weilence/dsh-remote', '@weilence/dsh-mcp'],
+    })
   })
 
   it('sync plugins：旧无 scope 名 dsh-remote 不可经同步安装（npm 已被第三方占用）', async () => {

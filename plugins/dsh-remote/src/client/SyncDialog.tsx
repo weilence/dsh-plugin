@@ -112,7 +112,7 @@ const MCP_UNSUPPORTED_KEYS: Record<McpUnsupported, RemoteKey> = {
 }
 
 /** 勾选含自身时提交前需要确认：同步自身装毕会重启远端实例加载新代码
- *  （引擎侧 stop + 完整 runConnect，见 startSync 的 restart-instance 步骤）。 */
+ *  （引擎侧 ssh 自装 + stopInstance + 完整装配，见 doPluginSync 的自身段）。 */
 export function selfSyncNeedsConfirm(kind: SyncKind, names: readonly string[]): boolean {
   return kind === 'plugins' && names.includes(REMOTE_PLUGIN_NAME)
 }

@@ -832,49 +832,7 @@ export class RemoteEngine {
     if (registered && remoteVersion !== null && remoteVersion === localPluginVersion) {
       this.step(id, 'verify', `已装 ${REMOTE_PLUGIN_NAME}@${remoteVersion}，跳过`)
     } else {
-      const packed = await this.deps.packPlugin()
-      this.step(id, 'push', packed.fileName)
-      await this.deps.pushFile(target, packed.path, '~/.dsh/dsh-remote/payload', packed.fileName)
-      this.step(id, 'install-plugin', packed.fileName)
-      const add = await this.deps.exec(
-        target,
-        `dsh plugin --profile ${shQuote(REMOTE_PROFILE)} add "$HOME/.dsh/dsh-remote/payload/${packed.fileName}" && echo __VERIFY__"$(cat ${remoteModulePkg} | tr -d '\\n\\r')"`,
-        {
-          timeoutMs: OP_TIMEOUT_MS,
-        },
-      )
-      if (add.code !== 0) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端安装 ${REMOTE_PLUGIN_NAME} 失败：${summarizeOutput(add.stdout, add.stderr)}`,
-          mergedOutput(add.stdout, add.stderr),
-        )
-      }
-      // 假阳性防线：add 退出码 0 不等于装上——输出末尾读回的版本确认（与 add
-      //  同一条连接，多行 JSON 已压平进标记行）
-      this.step(id, 'verify')
-      let settledVersion: string | null = null
-      try {
-        const parsed = JSON.parse(markedValues(add.stdout).get('VERIFY') ?? '') as {
-          version?: unknown
-        }
-        settledVersion =
-          typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : null
-      } catch {
-        // 读不回即视为未装上
-      }
-      if (settledVersion === null) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端 ${REMOTE_PLUGIN_NAME} 安装后读不回 package.json：请重跑部署并查看远端 pnpm 输出`,
-        )
-      }
-      if (localPluginVersion !== null && settledVersion !== localPluginVersion) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端装上的版本 ${settledVersion} 与本机 ${localPluginVersion} 不一致`,
-        )
-      }
+      await this.installSelfViaSsh(id, target)
     }
 
     // systemd 服务事实齐备才能进启动段（unit 内容的原料）——缺失即显式报错，
@@ -911,6 +869,58 @@ export class RemoteEngine {
       // dsh 取对齐后的实际版本：部署段要么装成 wantVersion、要么远端本就更新
       // （跳过降级，记远端实际值）；node / npm 是探查原值（面板行展示的事实）
       machine: { node: tools.node, npm: tools.npm, dsh: effectiveDsh },
+    }
+  }
+
+  /** 自身经 ssh 部署通道装到远端 profile：打包（纯传输）→ 推送 payload 目录 →
+   *  `dsh plugin add` → 读回 package.json 确认版本（add 退出码 0 不代表装上，
+   *  VERIFY 标记行与 add 同一条连接回传）。部署段（ensureDeployed，同版本时
+   *  调用方已先行跳过）与插件同步的自身段（勾选即强制重推，不判等）共用这条
+   *  通道——独立于远端实例进程，对远端正在运行的旧自身零依赖。 */
+  private async installSelfViaSsh(id: string, target: SshTarget): Promise<void> {
+    const remoteModulePkg = `~/.dsh/profiles/${REMOTE_PROFILE}/node_modules/${REMOTE_PLUGIN_NAME}/package.json`
+    const packed = await this.deps.packPlugin()
+    this.step(id, 'push', packed.fileName)
+    await this.deps.pushFile(target, packed.path, '~/.dsh/dsh-remote/payload', packed.fileName)
+    this.step(id, 'install-plugin', packed.fileName)
+    const add = await this.deps.exec(
+      target,
+      `dsh plugin --profile ${shQuote(REMOTE_PROFILE)} add "$HOME/.dsh/dsh-remote/payload/${packed.fileName}" && echo __VERIFY__"$(cat ${remoteModulePkg} | tr -d '\\n\\r')"`,
+      {
+        timeoutMs: OP_TIMEOUT_MS,
+      },
+    )
+    if (add.code !== 0) {
+      throw new SshFailure(
+        'remote-cmd-failed',
+        `远端安装 ${REMOTE_PLUGIN_NAME} 失败：${summarizeOutput(add.stdout, add.stderr)}`,
+        mergedOutput(add.stdout, add.stderr),
+      )
+    }
+    // 假阳性防线：add 退出码 0 不等于装上——输出末尾读回的版本确认（与 add
+    //  同一条连接，多行 JSON 已压平进标记行）
+    this.step(id, 'verify')
+    let settledVersion: string | null = null
+    try {
+      const parsed = JSON.parse(markedValues(add.stdout).get('VERIFY') ?? '') as {
+        version?: unknown
+      }
+      settledVersion = typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : null
+    } catch {
+      // 读不回即视为未装上
+    }
+    if (settledVersion === null) {
+      throw new SshFailure(
+        'remote-cmd-failed',
+        `远端 ${REMOTE_PLUGIN_NAME} 安装后读不回 package.json：请重跑部署并查看远端 pnpm 输出`,
+      )
+    }
+    const localPluginVersion = this.deps.localPluginVersion
+    if (localPluginVersion !== null && settledVersion !== localPluginVersion) {
+      throw new SshFailure(
+        'remote-cmd-failed',
+        `远端装上的版本 ${settledVersion} 与本机 ${localPluginVersion} 不一致`,
+      )
     }
   }
 
@@ -956,144 +966,155 @@ export class RemoteEngine {
     })()
   }
 
+  /** 连接 / 升级 / 重启 / 恢复共用的收尾包装：装配成功 settle 到 running，
+   *  失败 fail（错误详情进面板错误行）。 */
   private async runConnect(connection: StoredConnection): Promise<void> {
     const id = connection.id
     try {
-      const target = this.sshTargetOf(connection)
-      const runtime = this.runtimeOf(id)
-      runtime.running = null
-
-      // 本机现读目标版本（部署对齐 + 实例判定的同一基准）；读不到直接中止——
-      // 禁止回退安装 npm latest 的论证见 ensureDeployed。
-      const targetVersion = await this.deps.currentDshVersion()
-      if (targetVersion === null) {
-        throw new SshFailure(
-          'unknown',
-          '本机 dsh 运行时版本探测失败（@deepseek-ai/dsh-app-boot 不可达）：远端不回退安装 latest，已中止装配',
-        )
-      }
-
-      // 部署段先行（幂等，已装齐时直接跳过）；装配完成进入启动段（阶段驱动面板 pill）
-      const { paths: servicePaths, machine } = await this.ensureDeployed(id, targetVersion)
-      // 远端 $HOME 定格（payload 的绝对 spec 拼装用）；运行态清空时随之失效
-      runtime.remoteHome = servicePaths.home
-      runtime.phase = 'starting'
-
-      // 复用实例先验明正身再接受：版本快照由实例自报（进程内 apply 时定格，
-      // 部署段事后升级磁盘换不动活进程），与本机不一致（本机已升级 / 远端是
-      // 未带版本接口的旧插件）或复用实例无响应时杀旧重启收敛一次；重启后再
-      // 不匹配按原样报错，不无限回环。
-      let restarted = false
-      let accepted:
-        | {
-            accessUrl: string
-            port: number
-            pid: number
-            instance: { dsh: string | null; plugin: string | null }
-            drift: VersionDrift | null
-            localDsh: string
-          }
-        | undefined
-      for (;;) {
-        const launched = await this.launchInstance(target, id, servicePaths)
-
-        // 访问地址 = 绑定地址（或访问主机名）+ 实例真实监听口（就绪行为准）+
-        // 启动 token：浏览器「打开」、心跳版本查询与插件同步网关全部走它。
-        const accessHostOrIp = servicePaths.trustedHost ?? accessHostDisplay(servicePaths.host)
-        const accessUrl = buildAccessUrl(accessHostOrIp, launched.launch.remotePort, launched.launch.token)
-        this.step(id, 'access', `http://${accessHostOrIp}:${launched.launch.remotePort}/`)
-
-        // 健康检查：直连访问地址取任意 HTTP 响应（远端对无凭据 GET / 应答 401，
-        // 401 也算活）。失败先分网络与实例：TCP 不通属防火墙 / 安全组 / 路由
-        // 问题，重启实例无益，显式报错；TCP 通而 HTTP 不应答才是实例侧问题，
-        // 走复用实例的收敛路径。
-        let healthy = false
-        for (let attempt = 0; attempt < HEALTH_RETRY && !healthy; attempt += 1) {
-          await this.deps.delay(HEALTH_INTERVAL_MS)
-          healthy = await this.deps.healthCheck(accessUrl)
-        }
-        if (!healthy) {
-          const reachable = await this.deps.instanceReachable(servicePaths.host, launched.launch.remotePort)
-          if (!reachable) {
-            throw new SshFailure(
-              'instance-unreachable',
-              `实例端口从本机不可达（TCP 连不上 ${servicePaths.host}:${launched.launch.remotePort}）：SSH 可用而端口不通几乎总是远端防火墙 / 云安全组未放行该端口的入站，请放行后重连；本机经 VPN 等才能到达该地址时同理`,
-            )
-          }
-          // 复用实例健康检查不过 = 实例病了（旧就绪行还在、HTTP 不应答）——重启
-          // 自愈一次；新启动的实例失败属于环境问题，重启无益。
-          if (restarted || !launched.reused)
-            throw new SshFailure(
-              'unreachable',
-              '实例健康检查失败：端口可达但没有取到任何 HTTP 响应（实例未正常监听）',
-            )
-          restarted = true
-          this.step(id, 'restart', '复用实例无响应')
-          await this.stopInstance(target, id)
-          continue
-        }
-
-        this.step(id, 'version', '核验实例版本')
-        const version = await this.deps.instanceVersion(accessUrl)
-        let mismatch: string
-        if (version.ok) {
-          // dsh 相等或新于本机目标都接受：远端被用户单独升级后不降级也不误杀，
-          // 漂移 local-behind 交面板提示本机升级。插件仍要求与本机一致——磁盘
-          // 上是部署段刚对齐的版本，不一致说明旧进程还没加载到新代码。
-          const relation = version.dsh === null ? null : compareDshVersion(version.dsh, targetVersion)
-          const dshOk = relation !== null && relation >= 0
-          const pluginOk =
-            this.deps.localPluginVersion === null || version.plugin === this.deps.localPluginVersion
-          if (dshOk && pluginOk) {
-            accepted = {
-              accessUrl,
-              port: launched.launch.remotePort,
-              pid: launched.pid,
-              // 版本判定问到的那份自报身份直接种进 running：面板行先有东西可显，
-              // 之后由心跳按 beat 实时刷新；漂移同拍种下（远端较新 = local-behind）
-              instance: { dsh: version.dsh, plugin: version.plugin },
-              drift: relation > 0 ? 'local-behind' : null,
-              localDsh: targetVersion,
-            }
-            break
-          }
-          mismatch = `实例 dsh ${version.dsh ?? '?'} / 插件 ${version.plugin ?? '?'}，本机 dsh ${targetVersion} / 插件 ${this.deps.localPluginVersion ?? '?'}`
-        } else if (version.http === 404) {
-          mismatch = '实例运行着未带版本接口的旧插件'
-        } else {
-          // 认证 / 服务端错误重启解决不了：显式失败带原因，不盲目回环
-          throw new SshFailure(
-            'unknown',
-            `无法确认远端实例版本：${version.error ?? `版本接口 HTTP ${String(version.http)}`}`,
-          )
-        }
-        if (restarted) throw new SshFailure('unknown', `远端实例重启后版本仍不匹配（${mismatch}）`)
-        restarted = true
-        this.step(id, 'restart', '版本不匹配，重启远端实例')
-        await this.stopInstance(target, id)
-      }
-
-      runtime.running = {
-        accessUrl: accepted.accessUrl,
-        bindAddress: servicePaths.host,
-        accessHost: servicePaths.trustedHost,
-        port: accepted.port,
-        pid: accepted.pid,
-        since: this.deps.now(),
-        machine,
-        instance: accepted.instance,
-        drift: accepted.drift,
-        localDsh: accepted.localDsh,
-        // 新连接（含自动收敛后的新连接）从「未探测」开始，第一次心跳在 10s 后
-        health: null,
-      }
-      runtime.health.checkedAt = this.nowMs()
-      runtime.health.failures = 0
-      runtime.health.pausedUntil = 0
+      await this.ensureRunning(connection)
       this.settle(id, 'running')
     } catch (error) {
       this.fail(id, error)
     }
+  }
+
+  /** 装配 + 启动 + 版本判定的完整连接流程，不触碰操作状态机（settle / fail
+   *  归调用方解释）：部署段幂等 → systemd 启动段 → 健康检查 → 实例版本判定 →
+   *  运行态写入 running。连接（runConnect 包装收尾）与插件同步的自身段（同步
+   *  op 进行中复用，settle 统一收在同步结尾）共用。 */
+  private async ensureRunning(connection: StoredConnection): Promise<void> {
+    const id = connection.id
+    const target = this.sshTargetOf(connection)
+    const runtime = this.runtimeOf(id)
+    runtime.running = null
+
+    // 本机现读目标版本（部署对齐 + 实例判定的同一基准）；读不到直接中止——
+    // 禁止回退安装 npm latest 的论证见 ensureDeployed。
+    const targetVersion = await this.deps.currentDshVersion()
+    if (targetVersion === null) {
+      throw new SshFailure(
+        'unknown',
+        '本机 dsh 运行时版本探测失败（@deepseek-ai/dsh-app-boot 不可达）：远端不回退安装 latest，已中止装配',
+      )
+    }
+
+    // 部署段先行（幂等，已装齐时直接跳过）；装配完成进入启动段（阶段驱动面板 pill）
+    const { paths: servicePaths, machine } = await this.ensureDeployed(id, targetVersion)
+    // 远端 $HOME 定格（payload 的绝对 spec 拼装用）；运行态清空时随之失效
+    runtime.remoteHome = servicePaths.home
+    runtime.phase = 'starting'
+
+    // 复用实例先验明正身再接受：版本快照由实例自报（进程内 apply 时定格，
+    // 部署段事后升级磁盘换不动活进程），与本机不一致（本机已升级 / 远端是
+    // 未带版本接口的旧插件）或复用实例无响应时杀旧重启收敛一次；重启后再
+    // 不匹配按原样报错，不无限回环。
+    let restarted = false
+    let accepted:
+      | {
+          accessUrl: string
+          port: number
+          pid: number
+          instance: { dsh: string | null; plugin: string | null }
+          drift: VersionDrift | null
+          localDsh: string
+        }
+      | undefined
+    for (;;) {
+      const launched = await this.launchInstance(target, id, servicePaths)
+
+      // 访问地址 = 绑定地址（或访问主机名）+ 实例真实监听口（就绪行为准）+
+      // 启动 token：浏览器「打开」、心跳版本查询与插件同步网关全部走它。
+      const accessHostOrIp = servicePaths.trustedHost ?? accessHostDisplay(servicePaths.host)
+      const accessUrl = buildAccessUrl(accessHostOrIp, launched.launch.remotePort, launched.launch.token)
+      this.step(id, 'access', `http://${accessHostOrIp}:${launched.launch.remotePort}/`)
+
+      // 健康检查：直连访问地址取任意 HTTP 响应（远端对无凭据 GET / 应答 401，
+      // 401 也算活）。失败先分网络与实例：TCP 不通属防火墙 / 安全组 / 路由
+      // 问题，重启实例无益，显式报错；TCP 通而 HTTP 不应答才是实例侧问题，
+      // 走复用实例的收敛路径。
+      let healthy = false
+      for (let attempt = 0; attempt < HEALTH_RETRY && !healthy; attempt += 1) {
+        await this.deps.delay(HEALTH_INTERVAL_MS)
+        healthy = await this.deps.healthCheck(accessUrl)
+      }
+      if (!healthy) {
+        const reachable = await this.deps.instanceReachable(servicePaths.host, launched.launch.remotePort)
+        if (!reachable) {
+          throw new SshFailure(
+            'instance-unreachable',
+            `实例端口从本机不可达（TCP 连不上 ${servicePaths.host}:${launched.launch.remotePort}）：SSH 可用而端口不通几乎总是远端防火墙 / 云安全组未放行该端口的入站，请放行后重连；本机经 VPN 等才能到达该地址时同理`,
+          )
+        }
+        // 复用实例健康检查不过 = 实例病了（旧就绪行还在、HTTP 不应答）——重启
+        // 自愈一次；新启动的实例失败属于环境问题，重启无益。
+        if (restarted || !launched.reused)
+          throw new SshFailure(
+            'unreachable',
+            '实例健康检查失败：端口可达但没有取到任何 HTTP 响应（实例未正常监听）',
+          )
+        restarted = true
+        this.step(id, 'restart', '复用实例无响应')
+        await this.stopInstance(target, id)
+        continue
+      }
+
+      this.step(id, 'version', '核验实例版本')
+      const version = await this.deps.instanceVersion(accessUrl)
+      let mismatch: string
+      if (version.ok) {
+        // dsh 相等或新于本机目标都接受：远端被用户单独升级后不降级也不误杀，
+        // 漂移 local-behind 交面板提示本机升级。插件仍要求与本机一致——磁盘
+        // 上是部署段刚对齐的版本，不一致说明旧进程还没加载到新代码。
+        const relation = version.dsh === null ? null : compareDshVersion(version.dsh, targetVersion)
+        const dshOk = relation !== null && relation >= 0
+        const pluginOk =
+          this.deps.localPluginVersion === null || version.plugin === this.deps.localPluginVersion
+        if (dshOk && pluginOk) {
+          accepted = {
+            accessUrl,
+            port: launched.launch.remotePort,
+            pid: launched.pid,
+            // 版本判定问到的那份自报身份直接种进 running：面板行先有东西可显，
+            // 之后由心跳按 beat 实时刷新；漂移同拍种下（远端较新 = local-behind）
+            instance: { dsh: version.dsh, plugin: version.plugin },
+            drift: relation > 0 ? 'local-behind' : null,
+            localDsh: targetVersion,
+          }
+          break
+        }
+        mismatch = `实例 dsh ${version.dsh ?? '?'} / 插件 ${version.plugin ?? '?'}，本机 dsh ${targetVersion} / 插件 ${this.deps.localPluginVersion ?? '?'}`
+      } else if (version.http === 404) {
+        mismatch = '实例运行着未带版本接口的旧插件'
+      } else {
+        // 认证 / 服务端错误重启解决不了：显式失败带原因，不盲目回环
+        throw new SshFailure(
+          'unknown',
+          `无法确认远端实例版本：${version.error ?? `版本接口 HTTP ${String(version.http)}`}`,
+        )
+      }
+      if (restarted) throw new SshFailure('unknown', `远端实例重启后版本仍不匹配（${mismatch}）`)
+      restarted = true
+      this.step(id, 'restart', '版本不匹配，重启远端实例')
+      await this.stopInstance(target, id)
+    }
+
+    runtime.running = {
+      accessUrl: accepted.accessUrl,
+      bindAddress: servicePaths.host,
+      accessHost: servicePaths.trustedHost,
+      port: accepted.port,
+      pid: accepted.pid,
+      since: this.deps.now(),
+      machine,
+      instance: accepted.instance,
+      drift: accepted.drift,
+      localDsh: accepted.localDsh,
+      // 新连接（含自动收敛后的新连接）从「未探测」开始，第一次心跳在 10s 后
+      health: null,
+    }
+    runtime.health.checkedAt = this.nowMs()
+    runtime.health.failures = 0
+    runtime.health.pausedUntil = 0
   }
 
   /** 启动段：systemd 用户单元幂等落盘（内容不变不重写、变了经 restart 生效）
@@ -1492,17 +1513,8 @@ export class RemoteEngine {
       try {
         if (kind === 'skills') await this.doSkillsSync(id, selected)
         else if (kind === 'mcp') await this.doMcpSync(id, selected)
-        else if (kind === 'plugins') {
-          // 自身被同步：装完显式重启实例加载新代码——远端路由触发重启 + 完整
-          // runConnect（幂等、自带 settle / fail），同步操作以它收尾，不再二次 settle
-          if (await this.doPluginSync(id, selected, registryInstall, approveBuilds)) {
-            this.step(id, 'restart-instance', REMOTE_PLUGIN_NAME)
-            const running = this.runtimeOf(id).running
-            if (running !== null) await this.triggerRestart(running.accessUrl)
-            await this.runConnect(this.connectionOf(id))
-            return
-          }
-        } else await this.doPromptSync(id, selected)
+        else if (kind === 'plugins') await this.doPluginSync(id, selected, registryInstall, approveBuilds)
+        else await this.doPromptSync(id, selected)
         this.settle(id, this.restPhase(runtime))
       } catch (error) {
         this.fail(id, error)
@@ -1534,7 +1546,8 @@ export class RemoteEngine {
   }
 
   /** 经远端 half 触发实例重启（远端本地 systemctl restart，先应答后执行）——
-   *  自身同步装毕与手动重启的重启触发不走 ssh；应答未及送达即断开属预期。 */
+   *  手动重启动作的触发不走 ssh；应答未及送达即断开属预期。插件同步的自身段
+   *  在 ssh 域（installSelfViaSsh + stopInstance），不经此路由。 */
   private async triggerRestart(accessUrl: string): Promise<void> {
     try {
       await this.deps.instanceRoute(accessUrl, RESTART_INSTANCE_PATH, {})
@@ -1651,10 +1664,14 @@ export class RemoteEngine {
     }
   }
 
-  /** 插件同步：提交即安装（弹窗判定是事实源，勾选已一致项即强制重推）——
-   *  安装走远端实例的官方网关 pluginManager.installBundle（GUI 插件页同一后
-   *  端：build 审批闭环、bundle 校验、失败回滚、HMR 下装毕即生效都在官方实
-   *  现里）。同版本换内容由 payload 文件名的内容盐区分 specifier，hoisted
+  /** 插件同步：提交即安装（弹窗判定是事实源，勾选已一致项即强制重推）。
+   *  自身在勾选里时最先同步且只走 ssh 部署通道（installSelfViaSsh + stopInstance
+   *  + ensureRunning）：新自身的安装不依赖远端正在运行的旧自身——远端是旧版
+   *  时同步路由可能不存在，先卸后装动摇的恰是承载网关链路的插件自己；装毕
+   *  重启加载新代码后，其余插件改经重启后版本对齐的新实例安装。其余插件走
+   *  远端实例的官方网关 pluginManager.installBundle（GUI 插件页同一后端：
+   *  build 审批闭环、bundle 校验、失败回滚、HMR 下装毕即生效都在官方实现
+   *  里）。同版本换内容由 payload 文件名的内容盐区分 specifier，hoisted
    *  linker 会真正重新解包。未勾选不动（不删除）。registry 插件按调用选项
    *  分流推送 / 远端 npm 下载；本地路径安装恒本地打包传输（未发布的开发版
    *  本也只有这条路径能到达远端）。远端实例必须处于运行态（网关挂在实例进
@@ -1664,7 +1681,7 @@ export class RemoteEngine {
     selectedIn: ReadonlySet<string>,
     registryInstall: RegistryPluginInstall,
     approveBuilds: readonly string[],
-  ): Promise<boolean> {
+  ): Promise<void> {
     const runtime = this.runtimeOf(id)
     const connection = this.connectionOf(id)
     if (runtime.running === null || runtime.remoteHome === null) {
@@ -1673,15 +1690,34 @@ export class RemoteEngine {
         '远端实例未运行：插件同步经远端实例的官方安装通道（挂在该实例进程上），请先连接远端再同步插件',
       )
     }
-    const accessUrl = runtime.running.accessUrl
     const { pluginRows } = await composeLocalRows(await this.deps.readLocalLayers())
     const byName = new Map(pluginRows.map((row) => [row.name, row]))
     // 旧无 scope 名是 npm 第三方包，registry 路径绝不可安装——清单虽已排除，
     // 勾选随请求直传不信任面板，这里再守一道
-    const selected = [...selectedIn].filter((name) => !isLegacySelfName(name) && byName.has(name))
+    // 自身置首（其余保持勾选相对顺序）：ssh 先行装毕重启，其余经新实例网关安装
+    const picked = [...selectedIn].filter((name) => !isLegacySelfName(name) && byName.has(name))
+    const selected = picked.includes(REMOTE_PLUGIN_NAME)
+      ? [REMOTE_PLUGIN_NAME, ...picked.filter((name) => name !== REMOTE_PLUGIN_NAME)]
+      : picked
 
     const installed: string[] = []
+    // 自身段会重启实例：accessUrl 随重启换新（token 绑定本次启动），其余插件
+    // 的安装一律现取 runtime.running 的地址
+    let accessUrl = runtime.running.accessUrl
     for (const name of selected) {
+      if (name === REMOTE_PLUGIN_NAME) {
+        await this.installSelfViaSsh(id, this.sshTargetOf(connection))
+        this.step(id, 'restart-instance', name)
+        await this.stopInstance(this.sshTargetOf(connection), id)
+        await this.ensureRunning(connection)
+        const fresh = this.runtimeOf(id).running
+        if (fresh === null) {
+          throw new SshFailure('unknown', '远端实例重启后未进入运行态：请查看错误详情或重新连接收敛')
+        }
+        accessUrl = fresh.accessUrl
+        installed.push(name)
+        continue
+      }
       const row = byName.get(name)
       if (row === undefined) continue
       const viaPush = row.install === 'local' || registryInstall === 'push'
@@ -1722,9 +1758,6 @@ export class RemoteEngine {
     this.store.manifest[id] = { ...this.manifestOf(id), plugins: selected }
     await this.persist()
     runtime.lastSync.plugins = { at: this.deps.now(), installed }
-    // 自身在勾选里：同步只换磁盘（payload 内容盐换 specifier 必重装），活进程要
-    // 重启才加载新代码——重启交 startSync 收尾（stop + 完整 runConnect，不做旁路）
-    return selected.includes(REMOTE_PLUGIN_NAME)
   }
 
   /**
