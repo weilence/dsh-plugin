@@ -3,8 +3,13 @@
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import { afterEach, describe, expect, it } from 'vitest'
-import { callRemoteGateway, exchangeInstanceCookie } from '../../src/gateway'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  callInstanceRoute,
+  callRemoteGateway,
+  exchangeInstanceCookie,
+  openRemoteStreamFirst,
+} from '../../src/gateway'
 
 const servers: ReturnType<typeof createServer>[] = []
 
@@ -17,7 +22,7 @@ async function remote(handler: (req: IncomingMessage, res: ServerResponse) => vo
   if (address === null || typeof address === 'string') throw new Error('测试服务没有监听 TCP 端口')
   const port = address.port
   const authority = `127.0.0.1:${port}`
-  return { port, authority, url: `http://${authority}/?token=launch-secret` }
+  return { port, authority, url: `http://${authority}/?token=launch-secret`, httpServer: server }
 }
 
 function cookie(authority: string, value = 'session') {
@@ -160,5 +165,222 @@ describe('callRemoteGateway', () => {
         callRemoteGateway(new URL(target.url), 'pluginManager/installBundle', {}, AbortSignal.timeout(5_000)),
       ).rejects.toThrow(expected)
     }
+  })
+})
+
+/** 可编程的假 WebSocket（stub 到 globalThis.WebSocket）：记录发出的帧，
+ *  open 监听挂上即派发 open，open 帧发出后回调静态 onOpen 供测试回帧。 */
+class FakeSocket {
+  static onOpen: ((socket: FakeSocket) => void) | null = null
+  static instances: FakeSocket[] = []
+  readonly readyState = 1
+  readonly sent: string[] = []
+  private readonly listeners = new Map<string, ((event: { data?: unknown }) => void)[]>()
+
+  constructor() {
+    FakeSocket.instances.push(this)
+  }
+
+  addEventListener(
+    type: 'open' | 'message' | 'error' | 'close',
+    listener: (event: { data?: unknown }) => void,
+  ) {
+    const queue = this.listeners.get(type) ?? []
+    queue.push(listener)
+    this.listeners.set(type, queue)
+    if (type === 'open') queueMicrotask(() => this.dispatch('open', {}))
+  }
+
+  send(text: string) {
+    this.sent.push(text)
+    // open 帧发出后按测试脚本回帧（模拟服务端 mux）
+    if (JSON.parse(text).type === 'open') queueMicrotask(() => FakeSocket.onOpen?.(this))
+  }
+
+  close() {
+    this.dispatch('close', {})
+  }
+
+  emit(type: 'message' | 'error', event: { data?: unknown }) {
+    this.dispatch(type, event)
+  }
+
+  private dispatch(type: string, event: { data?: unknown }) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+}
+
+describe('openRemoteStreamFirst（/api/remote.mux 流通道）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('真 ws 服务端：握手带 authority Cookie 与 origin，open 帧形状正确，首帧后 cancel 收尾', async () => {
+    const { WebSocketServer } = await import('ws')
+    const target = await remote((req, res) => {
+      if (req.method === 'GET') return authenticate(req, res)
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ noServer: true })
+    const received: unknown[] = []
+    let cancelled = false
+    target.httpServer.on('upgrade', (request, socket, head) => {
+      expect(request.url).toBe('/api/remote.mux')
+      expect(request.headers.cookie).toBe(cookie(target.authority))
+      expect(request.headers.origin).toBe(`http://${target.authority}`)
+      wss.handleUpgrade(request, socket, head, (socket) => {
+        wss.emit('connection', socket, request)
+      })
+    })
+    wss.on('connection', (socket) => {
+      socket.on('message', (data) => {
+        const message = JSON.parse(String(data)) as {
+          type: string
+          streamId?: string
+          endpoint?: string
+          payload?: unknown
+        }
+        received.push(message)
+        if (message.type === 'open') {
+          expect(message.endpoint).toBe('connectors/watchServers')
+          expect(message.payload).toEqual({ args: {} })
+          socket.send(
+            JSON.stringify({
+              type: 'item',
+              streamId: message.streamId,
+              value: { available: true, revision: 'r1', servers: [] },
+            }),
+          )
+        } else if (message.type === 'cancel') {
+          cancelled = true
+        }
+      })
+    })
+    await expect(
+      openRemoteStreamFirst(new URL(target.url), 'connectors/watchServers', {}, AbortSignal.timeout(5_000)),
+    ).resolves.toEqual({ ok: true, value: { available: true, revision: 'r1', servers: [] } })
+    // 首帧后显式 cancel 再断开（官方客户端语义）
+    await vi.waitFor(() => expect(cancelled).toBe(true))
+    expect(received.map((message) => (message as { type: string }).type)).toEqual(['open', 'cancel'])
+    wss.close()
+  })
+
+  it('假 socket：error 帧按 code / message 透传为 ok: false', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    FakeSocket.instances = []
+    FakeSocket.onOpen = (socket) => {
+      socket.emit('message', {
+        data: JSON.stringify({
+          type: 'error',
+          streamId: JSON.parse(socket.sent[0]!).streamId,
+          error: { code: 'connectors/refused', message: 'cannot keep custom servers', details: {} },
+        }),
+      })
+    }
+    const target = await remote((req, res) => authenticate(req, res))
+    await expect(
+      openRemoteStreamFirst(new URL(target.url), 'connectors/watchServers', {}, AbortSignal.timeout(5_000)),
+    ).resolves.toEqual({ ok: false, code: 'connectors/refused', message: 'cannot keep custom servers' })
+    expect(FakeSocket.instances[0]?.sent).toHaveLength(2) // open + cancel
+  })
+
+  it('假 socket：流在首帧前结束 → gateway-stream 失败', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    FakeSocket.onOpen = (socket) => {
+      socket.emit('message', {
+        data: JSON.stringify({ type: 'end', streamId: JSON.parse(socket.sent[0]!).streamId }),
+      })
+    }
+    const target = await remote((req, res) => authenticate(req, res))
+    await expect(
+      openRemoteStreamFirst(new URL(target.url), 'connectors/watchServers', {}, AbortSignal.timeout(5_000)),
+    ).resolves.toMatchObject({ ok: false, code: 'gateway-stream' })
+  })
+
+  it('首帧超时按显式失败收口（不挂死操作）', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    FakeSocket.onOpen = () => {} // 永不回帧
+    const target = await remote((req, res) => authenticate(req, res))
+    await expect(
+      openRemoteStreamFirst(
+        new URL(target.url),
+        'connectors/watchServers',
+        {},
+        AbortSignal.timeout(5_000),
+        50,
+      ),
+    ).resolves.toMatchObject({ ok: false, code: 'gateway-timeout' })
+  })
+})
+
+describe('callInstanceRoute（本插件远端路由通道）', () => {
+  it('token 换 Cookie 后 POST JSON 路由：裸载荷、authority Cookie 与来源头', async () => {
+    const target = await remote((req, res) => {
+      if (req.method === 'GET') return authenticate(req, res)
+      expect(req.url).toBe('/dsh-remote/sync-prompt')
+      expect(req.headers.cookie).toBe(cookie(target.authority))
+      expect(req.headers.origin).toBe(`http://${target.authority}`)
+      expect(req.headers['sec-fetch-site']).toBe('same-origin')
+      expect(req.headers['content-type']).toBe('application/json')
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        // 裸 JSON 载荷（不走 /api 的 RPC 信封——插件路由自己解析）
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ content: '# 全局指令\n' })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ written: true }))
+      })
+    })
+    await expect(
+      callInstanceRoute(
+        new URL(target.url),
+        '/dsh-remote/sync-prompt',
+        { json: { content: '# 全局指令\n' } },
+        AbortSignal.timeout(5_000),
+      ),
+    ).resolves.toEqual({ status: 200, json: { written: true }, text: '{"written":true}' })
+  })
+
+  it('二进制载荷走 octet-stream 原文上传；非 JSON 应答只回原文', async () => {
+    const target = await remote((req, res) => {
+      if (req.method === 'GET') return authenticate(req, res)
+      expect(req.headers['content-type']).toBe('application/octet-stream')
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        expect(Buffer.concat(chunks).toString('utf8')).toBe('tgz bytes')
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end('ok')
+      })
+    })
+    await expect(
+      callInstanceRoute(
+        new URL(target.url),
+        '/dsh-remote/payload?name=x.tgz',
+        { bytes: Buffer.from('tgz bytes') },
+        AbortSignal.timeout(5_000),
+      ),
+    ).resolves.toEqual({ status: 200, json: null, text: 'ok' })
+  })
+
+  it('HTTP 状态与原文透传（404 = 远端插件旧版的判定源）；接口跳转拒绝', async () => {
+    const first = await remote((req, res) => {
+      if (req.method === 'GET') return authenticate(req, res)
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('not found')
+    })
+    await expect(
+      callInstanceRoute(new URL(first.url), '/dsh-remote/sync-facts', {}, AbortSignal.timeout(5_000)),
+    ).resolves.toEqual({ status: 404, json: null, text: 'not found' })
+
+    const second = await remote((req, res) => {
+      if (req.method === 'GET') return authenticate(req, res)
+      res.writeHead(302, { location: 'http://evil.test/' })
+      res.end()
+    })
+    await expect(
+      callInstanceRoute(new URL(second.url), '/dsh-remote/sync-facts', {}, AbortSignal.timeout(5_000)),
+    ).rejects.toThrow('不允许跟随')
   })
 })

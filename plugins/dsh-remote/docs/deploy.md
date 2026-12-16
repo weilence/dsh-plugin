@@ -4,7 +4,7 @@
 
 ## 结构
 
-- `src/index.ts`：部署相关路由 `GET /dsh-remote/version`（实例运行身份自报）、`POST /dsh-remote/upgrade`（与 connect 同构的契约：未知 id 404 / 缺 id 400 / 缺口令 409 / op 在途 409）与 `POST /dsh-remote/restart`（手动重启实例，同一收尾形态）；部署的本机侧准备动作在此接线（`localDshVersion` / `currentDshVersion` / `localPluginVersion` 探测、`packPlugin` / `packPackage` 经 `pnpm pack` 打包、`pushFile` 把 tgz 二进制经 ssh stdin 落盘）。
+- `src/index.ts`：部署相关路由 `GET /dsh-remote/version`（实例运行身份自报）、`POST /dsh-remote/upgrade`（与 connect 同构的契约：未知 id 404 / 缺 id 400 / 缺口令 409 / op 在途 409）与 `POST /dsh-remote/restart`（手动重启实例，同一收尾形态）；部署的本机侧准备动作在此接线（`localDshVersion` / `currentDshVersion` / `localPluginVersion` 探测、`packPlugin` / `packPackage` 经 `pnpm pack` 打包、`pushFile` 把**部署段**的 tgz 二进制经 ssh stdin 落盘——部署段是同步域之外保留 ssh 的传输通道，插件同步的 payload 上传已切实例路由）。
 - `src/engine.ts`：`runConnect` 的部署段（探查 → dsh 对齐 → 自装 → systemd → 就绪等待）与实例版本判定；`startUpgradeRemote`（op kind `upgrade`）。
 - `src/service.ts`：systemd 托管装配层——单元内容与启动 / 停止 / 轮询 / 端口探测 / 端口读取 / 网卡地址探查 / 存活核实七条远端命令的确定性构建（单测直接断言文本）；失败经标记行（`__NOSYSTEMD__` / `__LINGERFAIL__` / `__NOBUS__` / `__STARTFAIL__` / `__STOPFAIL__`）分类报错。
 - `src/launch.ts`：远端启动行 `dsh web: <url>` 的宽松解析（端口 + token）与访问 URL 组装（`buildAccessUrl`，IPv6 加方括号）。
@@ -12,7 +12,7 @@
 
 ## 前置条件
 
-- 本机：`ssh`（Windows 10+ 自带 OpenSSH 客户端）、`tar`（bsdtar）、`pnpm`（须在宿主进程可见的 PATH 上；ssh / tar 缺失时面板顶部告警并禁用相应操作，pnpm 缺失时打包动作显式报错）。
+- 本机：`ssh`（Windows 10+ 自带 OpenSSH 客户端）与 `pnpm`（须在宿主进程可见的 PATH 上；ssh 缺失时面板顶部告警并禁用相应操作，pnpm 缺失时打包动作显式报错）。`tar` 已不再是依赖——skills 同步切实例路由后没有 tar 通道（2026-12）。
 - 远端：Linux + systemd ≥ 240（`systemctl --user` / `loginctl` 可用，且能为本用户启用 linger，否则连接显式报错；macOS 与无 systemd 的环境不受支持）+ Node ≥ 24.22.3（部署时检查并给出指引，不代为安装 Node）。
 
 ## 部署段（runConnect 前半）

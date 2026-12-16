@@ -211,9 +211,6 @@ export function RemotePanelPage(props: RemotePanelPageProps) {
             {t('env.noSsh')}
           </div>
         ) : null}
-        {env !== undefined && env.ssh && !env.tar ? (
-          <div className={styles.notice}>{t('env.noTar')}</div>
-        ) : null}
         {state.error !== null ? (
           <div className={styles.error} role="alert">
             {messageText(state.error, t)}
@@ -699,8 +696,8 @@ function connectionCard(
             {t('approval.action')}
           </Button>
         ) : null}
-        {/* skills / MCP / 提示词同步仅需 ssh 可达，全阶段常驻；插件安装依赖连接部署出的
-            远端 dsh，未连接时引导先连接 */}
+        {/* 同步域的事实与写入都挂在运行中的远端实例上（本插件远端路由 + 官方网关），
+            全阶段常驻；未连接时引导先连接 */}
         <MenuButton
           label={t('card.syncMenu')}
           disabled={busy || opBusy}
@@ -712,7 +709,7 @@ function connectionCard(
           ]}
           onSelect={(id) => {
             if (id === 'skills' || id === 'mcp' || id === 'plugins' || id === 'prompts') {
-              if (id === 'plugins' && row.state.running === null) store.askConnect(row)
+              if (row.state.running === null) store.askConnect(row)
               else store.askSync({ id: row.id, kind: id })
             }
           }}

@@ -27,8 +27,6 @@ export const zh = {
 
   'env.noSsh':
     '本机未找到 ssh 可执行文件：请安装 OpenSSH 客户端（Windows 的「可选功能 → OpenSSH 客户端」）；在此之前所有远端操作不可用。',
-  'env.noTar': '本机未找到 tar：Skills 同步不可用（Windows 10+ 自带 bsdtar，请确认其在 PATH 上）。',
-
   'phase.idle': '空闲',
   'phase.probing': '探测中',
   'phase.deploying': '部署中',
@@ -93,7 +91,7 @@ export const zh = {
   'lastSync.at': '（{at}）',
 
   'connect.title': '连接远端',
-  'connect.description': '同步插件需要远端已连接。现在连接「{label}」（{target}）？',
+  'connect.description': '同步需要远端已连接（同步经远端实例接口执行）。现在连接「{label}」（{target}）？',
 
   'delete.title': '删除连接',
   'delete.body':
@@ -211,10 +209,13 @@ export const zh = {
   'kind.prompts': '全局指令（AGENTS.md）',
 
   'sync.title': '同步到「{label}」：{kind}',
-  'sync.desc.skills': '勾选项推送到远端；未勾选不动，不删除远端内容。',
-  'sync.desc.mcp': '勾选项写入远端 patch；未勾选不动，不删除远端内容。',
+  'sync.desc.skills':
+    '勾选技能经远端实例里 dsh-remote 的同步接口按技能清目录后整体重写（远端独有技能不动）；未勾选不动，不删除远端内容。',
+  'sync.desc.mcp':
+    '勾选项经远端实例官方 Connectors 写为 mcp-server-* 行并即时挂载（校验 / 凭据 / 并发都在官方侧）；带凭据引用、OAuth 或表单外字段的条目不可同步；未勾选不动，不删除远端内容。',
   'sync.desc.plugins': '勾选项安装 / 升级到远端；未勾选不动，不删除远端内容。',
-  'sync.desc.prompts': '勾选即推送到远端 ~/.dsh/AGENTS.md；未勾选不动，不删除远端文件。',
+  'sync.desc.prompts':
+    '勾选即经远端实例里 dsh-remote 的同步接口写入远端 ~/.dsh/AGENTS.md；未勾选不动，不删除远端文件。',
   'sync.busy': '同步中…',
   'sync.selfRestart.title': '同步 dsh-remote 自身',
   'sync.selfRestart.body':
@@ -228,7 +229,7 @@ export const zh = {
   'sync.registryInstall.remote': '远端 npm 下载',
   'sync.registryInstall.push': '本地打包传输',
   'sync.empty.skills': '本机两个用户级根（~/.dsh/skills、~/.agents/skills）没有可发现的技能。',
-  'sync.empty.mcp': '本机没有可同步的 MCP 声明。',
+  'sync.empty.mcp': '本机没有可同步的 MCP 行（两层 patch 里没有官方行插件的 mcp-server-* 行）。',
   'sync.empty.plugins': '本机没有可同步的插件（两层 patch 行与 bundles 激活清单均为空）。',
   'sync.empty.prompts': '本机没有全局指令文件（~/.dsh/AGENTS.md），无可同步——在「AGENTS.md」面板创建后再来。',
   'sync.summaryCount': '{count} 项{label}',
@@ -239,6 +240,17 @@ export const zh = {
   'sync.selectAll': '全选',
   'sync.allHidden': '全部条目均已一致且被隐藏——关闭「隐藏已一致」可查看，勾选后提交即强制重推。',
   'sync.remoteMcp': '远端：{summary}',
+  'sync.mcp.unsupported.oauth':
+    '条目使用 OAuth 授权：授权凭据在本机凭据服务里，无法跨机携带——请改在远端 Connectors 页配置',
+  'sync.mcp.unsupported.credential-ref':
+    '条目的值引用了凭据服务（${credential:…} 形态）：远端没有同名凭据，同步过去必然失效',
+  'sync.mcp.unsupported.foreign-fields':
+    '条目带官方表单之外的字段：官方写入会静默丢弃它们——为不丢字段禁止同步',
+  'sync.mcp.unsupported.invalid':
+    '条目配置不符合官方行 schema（serverName / transport / 结构或 __jsExpr 表达式），无法映射为官方保存草稿',
+  'sync.mcp.inherited': '远端继承行：不在远端 profile patch 里，写入会被官方拒绝——请在远端实例管理',
+  'sync.mcp.stateOff': '远端行已停用',
+  'sync.mcp.stateFailed': '远端行启动失败：{error}',
 
   'status.same': '已一致',
   'status.skills.diff': '内容不同',
@@ -277,9 +289,6 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'env.noSsh':
     'No local ssh executable found: install the OpenSSH client (Windows: "Optional features → OpenSSH Client"); until then every remote operation is unavailable.',
-  'env.noTar':
-    'No local tar found: Skills sync is unavailable (Windows 10+ ships bsdtar; make sure it is on PATH).',
-
   'phase.idle': 'Idle',
   'phase.probing': 'Probing',
   'phase.deploying': 'Deploying',
@@ -343,7 +352,8 @@ export const en: { [Key in RemoteKey]: string } = {
   'lastSync.at': ' ({at})',
 
   'connect.title': 'Connect to remote',
-  'connect.description': 'Plugin sync needs a connected remote. Connect to "{label}" ({target}) now?',
+  'connect.description':
+    'Sync needs a connected remote (it runs through the remote instance). Connect to "{label}" ({target}) now?',
 
   'delete.title': 'Delete connection',
   'delete.body':
@@ -467,13 +477,13 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'sync.title': 'Sync to "{label}": {kind}',
   'sync.desc.skills':
-    'Picked items are pushed to the remote; unpicked ones are untouched and nothing is deleted.',
+    "Picked skills are rewritten whole (their own directory cleared first) through the remote instance's dsh-remote route; remote-only skills are untouched; unpicked ones are untouched and nothing is deleted.",
   'sync.desc.mcp':
-    'Picked items are written to the remote patch; unpicked ones are untouched and nothing is deleted.',
+    "Picked items are saved through the remote instance's official Connectors as mcp-server-* rows and mounted at once (validation, credentials and concurrency stay official); rows with credential references, OAuth, or form-external fields cannot be synced; unpicked ones are untouched and nothing is deleted.",
   'sync.desc.plugins':
     'Picked items are installed / upgraded on the remote; unpicked ones are untouched and nothing is deleted.',
   'sync.desc.prompts':
-    'Picking pushes the remote ~/.dsh/AGENTS.md; unpicked means untouched and the file is never deleted.',
+    "Picking writes the remote ~/.dsh/AGENTS.md through the remote instance's dsh-remote route; unpicked means untouched and the file is never deleted.",
   'sync.busy': 'Syncing…',
   'sync.selfRestart.title': 'Sync dsh-remote itself',
   'sync.selfRestart.body':
@@ -489,7 +499,8 @@ export const en: { [Key in RemoteKey]: string } = {
   'sync.registryInstall.push': 'Local pack & push',
   'sync.empty.skills':
     'No discoverable skills in the two user-level local roots (~/.dsh/skills, ~/.agents/skills).',
-  'sync.empty.mcp': 'No local MCP declarations to sync.',
+  'sync.empty.mcp':
+    'No local MCP rows to sync (no mcp-server-* rows of the official row plugin in the two patch layers).',
   'sync.empty.plugins':
     'No local plugins to sync (both patch layers and the bundles activation list are empty).',
   'sync.empty.prompts':
@@ -503,6 +514,18 @@ export const en: { [Key in RemoteKey]: string } = {
   'sync.allHidden':
     'Everything is already identical and hidden — turn off "Hide identical items" to view; picked items force re-push on submit.',
   'sync.remoteMcp': 'remote: {summary}',
+  'sync.mcp.unsupported.oauth':
+    "The row uses OAuth: the grant lives in this machine's credential service and cannot travel — configure it on the remote Connectors tab instead",
+  'sync.mcp.unsupported.credential-ref':
+    'Row values reference the credential service (${credential:…}): the remote has no such credential, so syncing would break the row',
+  'sync.mcp.unsupported.foreign-fields':
+    'The row carries fields outside the official form: an official save silently drops them — syncing is blocked to keep them',
+  'sync.mcp.unsupported.invalid':
+    'The row config does not match the official row schema (serverName / transport / structure or __jsExpr expressions) and cannot map to an official save draft',
+  'sync.mcp.inherited':
+    'Inherited remote row: not added by the remote profile patch, an official save would refuse it — manage it on the remote instance',
+  'sync.mcp.stateOff': 'remote row is switched off',
+  'sync.mcp.stateFailed': 'remote row failed to start: {error}',
 
   'status.same': 'identical',
   'status.skills.diff': 'content differs',

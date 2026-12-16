@@ -1,4 +1,4 @@
-// 本机清单只读扫描；本地写管理归 dsh-skills / dsh-mcp。
+// 本机清单只读扫描；本地写管理归官方 Connectors 页与 dsh-skills。
 import { createHash } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
@@ -8,15 +8,28 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import {
+  MCP_FORM_FIELDS,
   MCP_PLUGIN_NAME,
-  isLegacySelfName,
+  MCP_SERVER_ROW_NAME,
+  editableMcpConfig,
+  mcpRowSummary,
   mcpSignature,
+  isLegacySelfName,
   type LocalMcpRow,
   type LocalPluginRow,
   type LocalPromptRow,
   type LocalSkillRow,
+  type McpServerDraft,
+  type McpUnsupported,
 } from './shared'
-import { emptyPatchDoc, parsePatchDoc, scanInserts, type Document, type InsertRow } from './patchDoc'
+import {
+  emptyPatchDoc,
+  parsePatchDoc,
+  scanInserts,
+  scanPatchRows,
+  type Document,
+  type InsertRow,
+} from './patchDoc'
 
 /** 用户级 skills 根（与官方 skill-filesystem 的用户根同一逻辑）。 */
 export interface SkillsRoot {
@@ -93,31 +106,62 @@ async function fileHash(file: string): Promise<string> {
     .digest('hex')
 }
 
-/** 一个技能的文件摘要行：目录包递归 + `<name>.md` 单文件（两者并存取并集，
- *  镜像远端整根 find 的视角）；隐藏段跳过（对齐官方发现层对 '.' 的跳过）。 */
-async function skillFileHashes(root: SkillsRoot, name: string): Promise<{ path: string; hash: string }[]> {
-  const files: { path: string; hash: string }[] = []
+/** 一个技能的文件清单（相对路径 + 绝对路径）：目录包递归 + `<name>.md` 单文件
+ *  （两者并存取并集，镜像官方发现层的视角）；隐藏段跳过（对齐官方对 '.' 的
+ *  跳过）。指纹与同步负载共用同一收集。 */
+async function skillFileEntries(root: SkillsRoot, name: string): Promise<{ path: string; abs: string }[]> {
+  const entries: { path: string; abs: string }[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries: Dirent[]
+    let dirents: Dirent[]
     try {
-      entries = await readdir(dir, { withFileTypes: true })
+      dirents = await readdir(dir, { withFileTypes: true })
     } catch {
       return // 目录不存在（单文件技能）或扫描窗口内消失：无目录文件可计
     }
-    for (const entry of entries) {
+    for (const entry of dirents) {
       if (entry.name.startsWith('.')) continue
       const rel = `${prefix}${entry.name}`
       if (entry.isDirectory()) await walk(join(dir, entry.name), `${rel}/`)
-      else if (entry.isFile()) files.push({ path: rel, hash: await fileHash(join(dir, entry.name)) })
+      else if (entry.isFile()) entries.push({ path: rel, abs: join(dir, entry.name) })
     }
   }
   await walk(join(root.path, name), `${name}/`)
+  const single = `${join(root.path, name)}.md`
   try {
-    files.push({ path: `${name}.md`, hash: await fileHash(`${join(root.path, name)}.md`) })
+    await stat(single)
+    entries.push({ path: `${name}.md`, abs: single })
   } catch {
     // 无单文件形态（目录包技能的常态）
   }
-  return files
+  return entries
+}
+
+/** 一个技能的文件摘要行（指纹输入）。 */
+async function skillFileHashes(root: SkillsRoot, name: string): Promise<{ path: string; hash: string }[]> {
+  const entries = await skillFileEntries(root, name)
+  return Promise.all(entries.map(async (entry) => ({ path: entry.path, hash: await fileHash(entry.abs) })))
+}
+
+/** 收集勾选技能的全部文件（镜像指纹的收集口径；同步负载用——远端按技能清
+ *  自己的目录后整体重写）。 */
+export async function collectSkillFiles(
+  root: SkillsRoot,
+  names: readonly string[],
+): Promise<{ name: string; files: { path: string; contentBase64: string }[] }[]> {
+  const entries: { name: string; files: { path: string; contentBase64: string }[] }[] = []
+  for (const name of names) {
+    const files = await skillFileEntries(root, name)
+    entries.push({
+      name,
+      files: await Promise.all(
+        files.map(async (file) => ({
+          path: file.path,
+          contentBase64: (await readFile(file.abs)).toString('base64'),
+        })),
+      ),
+    })
+  }
+  return entries
 }
 
 /** frontmatter 的 description 首行值（宽容提取；无 frontmatter / 失败为 null）。 */
@@ -226,94 +270,110 @@ export async function readLocalLayers(
   return layers
 }
 
-/** 全局 MCP 档（~/.dsh/mcp.json，dsh-mcp 插件管理的同一文件）；工作区档
- *  （<cwd>/.mcp.json）是目录特定，不参与跨机同步。 */
-export function mcpFile(home: string): string {
-  return join(home, 'mcp.json')
+/** 官方 Connectors 的保存草稿（固定形状）：值内嵌 `${credential:REF}` 的行、
+ *  OAuth 行与带表单外字段的行映射不进来——它们在扫描侧即判为不可同步。 */
+export function mcpConfigToDraft(config: Record<string, unknown>): McpServerDraft {
+  const editable = editableMcpConfig(config)
+  if (editable === null) throw new Error('MCP 行配置不合法，无法映射为官方保存草稿')
+  const rowsOf = (values: unknown): { key: string; value: string }[] => {
+    const record =
+      typeof values === 'object' && values !== null && !Array.isArray(values)
+        ? (values as Record<string, unknown>)
+        : {}
+    return Object.entries(record)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      .map(([key, value]) => ({ key: key.trim(), value }))
+  }
+  const args = Array.isArray(editable.args)
+    ? editable.args.filter((item): item is string => typeof item === 'string')
+    : []
+  return {
+    name: editable.serverName,
+    transport: editable.transport,
+    url: typeof editable.url === 'string' ? editable.url.trim() : '',
+    headers: rowsOf(editable.headers),
+    command: typeof editable.command === 'string' ? editable.command.trim() : '',
+    // 官方写入路径对 args 先 trim 再滤空——这里先归一，写盘后的 raw 才与
+    // 本机行配置对得上（下次比对不再误报 diff）
+    args: args.map((arg) => arg.trim()).filter((arg) => arg !== ''),
+    env: rowsOf(editable.env),
+    cwd: typeof editable.cwd === 'string' ? editable.cwd.trim() : '',
+    auth: 'none',
+    token: '',
+    clientId: '',
+    scope: '',
+  }
 }
 
-/** 解析 .mcp.json 文本（null = 文件不存在 → 空状态）。顶层结构问题抛错；
- *  与 dsh-mcp 的文件方言一致：mcpServers 包装为主，缺包装时接受
- *  「名称 → 配置」直接映射。 */
-export function parseMcpServers(text: string | null): {
-  rootExtras: Record<string, unknown>
-  entries: Map<string, Record<string, unknown>>
-} {
-  const empty = {
-    rootExtras: {} as Record<string, unknown>,
-    entries: new Map<string, Record<string, unknown>>(),
+/** 值内嵌凭据引用（`${credential:REF}`——官方把它存进远端凭据服务，行配置里
+ *  只留引用）：本机凭据不随同步走，引用过去必然失效。 */
+function holdsCredentialRef(value: unknown): boolean {
+  if (typeof value === 'string') return /\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/.test(value)
+  if (Array.isArray(value)) return value.some(holdsCredentialRef)
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value as Record<string, unknown>).some(holdsCredentialRef)
   }
-  if (text === null || text.trim().length === 0) return empty
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    throw new Error('不是合法的 JSON')
+  return false
+}
+
+/** 值内嵌 `!!js` 表达式键（`__jsExpr`）：Loader 会在行启动时执行它，跨机同步
+ *  等于把可执行表达式发去远端——不可同步。 */
+function holdsJsExpression(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsJsExpression)
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>
+    return (
+      typeof record.__jsExpr === 'string' ||
+      Object.values(record).some(
+        (item) => typeof item === 'object' && item !== null && holdsJsExpression(item),
+      )
+    )
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('顶层必须是 JSON 对象')
-  }
-  const root = parsed as Record<string, unknown>
-  const wrapped =
-    typeof root.mcpServers === 'object' && root.mcpServers !== null && !Array.isArray(root.mcpServers)
-      ? (root.mcpServers as Record<string, unknown>)
-      : undefined
-  const entries = new Map<string, Record<string, unknown>>()
-  const source = wrapped ?? root
-  for (const [name, value] of Object.entries(source)) {
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      entries.set(name, value as Record<string, unknown>)
+  return false
+}
+
+/** 一行生效配置的不可同步归类（editable 已保证 serverName / transport 合法）。 */
+function mcpUnsupportedOf(config: Record<string, unknown>): McpUnsupported | undefined {
+  if (config.oauth !== undefined) return 'oauth'
+  if (holdsCredentialRef(config)) return 'credential-ref'
+  const foreign = Object.keys(config).filter((key) => !MCP_FORM_FIELDS.has(key))
+  if (foreign.length > 0) return 'foreign-fields'
+  return undefined
+}
+
+/** 扫描两层本机 patch 的 MCP 行（装载官方行插件的 insert 行）：生效值按行 id
+ *  fold 同 id 覆盖行（config 整体替换，同 insert 后行覆盖前行）——与官方
+ *  composition 组装同构。不可同步的行保留在清单里（弹窗禁选并标注原因）。 */
+export function scanMcpRows(layers: readonly LocalPatchLayer[]): LocalMcpRow[] {
+  const effective = new Map<string, { source: LocalPatchLayer['source']; config: unknown }>()
+  for (const layer of layers) {
+    const { inserts, overrides } = scanPatchRows(layer.doc)
+    for (const insert of inserts) {
+      if (insert.name !== MCP_SERVER_ROW_NAME) continue
+      effective.set(insert.id, { source: layer.source, config: insert.config })
+    }
+    for (const override of overrides) {
+      const current = effective.get(override.id)
+      if (current !== undefined && override.config !== undefined) current.config = override.config
     }
   }
-  const rootExtras: Record<string, unknown> = {}
-  if (wrapped !== undefined) {
-    for (const [key, value] of Object.entries(root)) {
-      if (key !== 'mcpServers') rootExtras[key] = value
-    }
+  const rows: LocalMcpRow[] = []
+  for (const [id, row] of effective) {
+    const editable = editableMcpConfig(row.config)
+    const invalid = editable === null || holdsJsExpression(row.config)
+    const unsupported = invalid ? ('invalid' as const) : mcpUnsupportedOf(editable)
+    rows.push({
+      id,
+      name: editable === null ? id : editable.serverName,
+      source: row.source,
+      summary: editable === null ? '' : mcpRowSummary(editable),
+      signature: mcpSignature(row.config),
+      ...(unsupported === undefined ? {} : { unsupported }),
+      config: editable ?? {},
+    })
   }
-  return { rootExtras, entries }
-}
-
-/** 条目的传输形态摘要（stdio 命令行或 http 端点；推断不出给占位）。 */
-export function mcpSummary(entry: Record<string, unknown>): string {
-  const args = Array.isArray(entry.args) ? entry.args.filter((item) => typeof item === 'string') : []
-  if (typeof entry.command === 'string') {
-    return [entry.command, args.join(' ')].filter((part) => part.length > 0).join(' ') || 'stdio'
-  }
-  if (typeof entry.url === 'string' && entry.url.length > 0) return entry.url
-  return '未声明传输'
-}
-
-/** 一份本机全局 MCP 档的读取结果。 */
-export interface LocalMcpFile {
-  /** 文件绝对路径。 */
-  file: string
-  /** 顶层除 mcpServers 外的键（合并写远端时身份保留）。 */
-  rootExtras: Record<string, unknown>
-  /** 条目名 → 原始条目对象（写远端时身份保留）。 */
-  entries: Map<string, Record<string, unknown>>
-  /** wire 行（弹窗展示与判等）。 */
-  rows: LocalMcpRow[]
-}
-
-/** 读本机全局 MCP 档（原始条目全量保留供合并写远端；解析失败原样抛——
- *  弹窗与同步都要面对同一份坏文件，静默降级会把它当空清单覆盖远端）。 */
-export async function readLocalMcp(home: string): Promise<LocalMcpFile> {
-  const file = mcpFile(home)
-  let text: string | null = null
-  try {
-    text = await readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  const { rootExtras, entries } = parseMcpServers(text)
-  const rows: LocalMcpRow[] = [...entries.keys()].map((name) => ({
-    name,
-    summary: mcpSummary(entries.get(name)!),
-    signature: mcpSignature(entries.get(name)!),
-  }))
   rows.sort((left, right) => left.name.localeCompare(right.name))
-  return { file, rootExtras, entries, rows }
+  return rows
 }
 
 /** 本地路径安装的 spec 前缀（pnpm 的 link: / file: 协议）。 */
@@ -352,7 +412,7 @@ async function pluginRowMeta(
   return { install: 'registry', root: version === null ? null : root, version }
 }
 
-/** 组装 wire 上的本机插件行清单（MCP 条目走 readLocalMcp，不来自 patch）。 */
+/** 组装 wire 上的本机插件行清单（MCP 行走 scanMcpRows，同样来自 patch 层扫描）。 */
 export async function composeLocalRows(layers: readonly LocalPatchLayer[]): Promise<{
   pluginRows: LocalPluginRow[]
 }> {
@@ -360,8 +420,10 @@ export async function composeLocalRows(layers: readonly LocalPatchLayer[]): Prom
   const seen = new Set<string>()
   for (const layer of layers) {
     for (const insert of scanInserts(layer.doc)) {
-      // 旧版 MCP patch 行（mcp-client insert）不再属于插件同步清单
+      // 旧版 MCP patch 行（mcp-client insert）是 MCP 服务器的旧声明形态，不属于插件同步清单
       if (insert.name === MCP_PLUGIN_NAME) continue
+      // 官方行插件的 mcp-server-* 行是 MCP 行（scanMcpRows 的清单），不是插件行
+      if (insert.name === MCP_SERVER_ROW_NAME) continue
       // 旧无 scope 包名已被 npm 第三方占用（registry 安装会装到别人的包），不进清单；
       // scoped 自身允许进清单——勾选即强制重推，装毕重启实例生效
       if (isLegacySelfName(insert.name)) continue

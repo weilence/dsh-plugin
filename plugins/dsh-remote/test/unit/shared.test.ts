@@ -28,12 +28,14 @@ describe('canonicalJson', () => {
 })
 
 describe('mcpSignature', () => {
-  it('条目内容相同即相等（键序无关）；disabled 与未知键参与判定', () => {
-    expect(mcpSignature({ command: 'npx', args: ['a'] })).toBe(mcpSignature({ args: ['a'], command: 'npx' }))
-    expect(mcpSignature({ command: 'npx', disabled: true })).not.toBe(mcpSignature({ command: 'npx' }))
-    expect(mcpSignature({ command: 'npx', reconnect: { enabled: false } })).not.toBe(
-      mcpSignature({ command: 'npx' }),
-    )
+  it('行配置内容相同即相等（键序无关）；字段值变化参与判定；配置不合法为 null', () => {
+    const row = { serverName: 'demo', transport: 'stdio', command: 'npx', args: ['a'] }
+    expect(mcpSignature(row)).toBe(mcpSignature({ ...row, args: ['a'], command: 'npx' }))
+    expect(mcpSignature({ ...row, command: 'bunx' })).not.toBe(mcpSignature(row))
+    // editable 只把 serverName / transport 当入口校验；其余字段原样进签名
+    expect(mcpSignature({ ...row, url: 1 })).not.toBe(mcpSignature(row))
+    expect(mcpSignature({ command: 'npx' })).toBeNull()
+    expect(mcpSignature('oops')).toBeNull()
   })
 })
 
@@ -48,11 +50,20 @@ describe('skillStatus', () => {
 })
 
 describe('mcpStatus', () => {
-  it('三态：absent / same / diff（签名恒可计算，无 unknown）', () => {
-    const fact: RemoteMcpFact = { name: 's', signature: 'sig', summary: 'x' }
+  it('四态：absent / same / diff / unknown（任侧签名缺失）', () => {
+    const fact: RemoteMcpFact = {
+      id: 'mcp-server-s',
+      name: 's',
+      signature: 'sig',
+      summary: 'x',
+      state: 'on',
+      inherited: false,
+    }
     expect(mcpStatus('sig', fact)).toBe('same')
     expect(mcpStatus('other', fact)).toBe('diff')
     expect(mcpStatus('sig', undefined)).toBe('absent')
+    expect(mcpStatus(null, fact)).toBe('unknown')
+    expect(mcpStatus('sig', { ...fact, signature: null })).toBe('unknown')
   })
 })
 

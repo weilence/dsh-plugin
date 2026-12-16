@@ -37,6 +37,24 @@ export const SYNC_PATH = '/dsh-remote/sync'
 export const UPGRADE_PATH = '/dsh-remote/upgrade'
 /** 手动重启远端实例（运行中卡片常驻动作）：让已同步的插件内容立即生效。 */
 export const RESTART_PATH = '/dsh-remote/restart'
+/** 同步事实路由（远端 half：skills 两根摘要 + 全局指令摘要，远端机器视角）。 */
+export const SYNC_FACTS_PATH = '/dsh-remote/sync-facts'
+/** skills 写入路由（远端 half：按勾选技能清自己的目录后整体重写）。 */
+export const SYNC_SKILLS_PATH = '/dsh-remote/sync-skills'
+/** 全局指令写入路由（远端 half：原子写远端 ~/.dsh/AGENTS.md）。 */
+export const SYNC_PROMPT_PATH = '/dsh-remote/sync-prompt'
+/** 插件 payload 上传路由（远端 half：tgz 落盘 payload 目录并清同包其他版本）。 */
+export const PAYLOAD_PATH = '/dsh-remote/payload'
+/** 实例重启触发路由（远端 half：先应答，随后远端本地 systemctl restart）。 */
+export const RESTART_INSTANCE_PATH = '/dsh-remote/restart-instance'
+
+/** 一次实例路由调用的应答：HTTP 状态 + 解析出的 JSON（非 JSON 为 null）+ 原文
+ *  （超长截断）。状态语义由引擎解释（200 成功、404 远端插件旧版等）。 */
+export interface InstanceRouteAnswer {
+  status: number
+  json: unknown
+  text: string
+}
 /** 本机 ~/.ssh/config 的主机别名清单（新建 / 编辑表单的选择器）。 */
 export const SSH_HOSTS_PATH = '/dsh-remote/ssh-hosts'
 /** 为「记住密码」关闭的连接现场补口令：只进宿主内存，永不落盘。 */
@@ -327,10 +345,66 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null'
 }
 
-/** MCP 条目的配置签名（整个条目对象的规范化 JSON——disabled 与未知键天然
- *  入签，身份保留语义下未知键变化就是差异；弹窗徽标与引擎共用）。 */
-export function mcpSignature(entry: Record<string, unknown>): string {
-  return canonicalJson(entry)
+/** 官方 Connectors 行插件的模块名——两层 patch 里装载它的 `mcp-server-*`
+ *  insert 行就是 Connectors 页的自定义 MCP 服务器。 */
+export const MCP_SERVER_ROW_NAME = '@deepseek-ai/dsh-mcp-manager/server'
+
+/** 官方 ServerDraft 的名称校验口径（server-form.ts 的 SERVER_NAME）。 */
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/
+
+/** 官方保存路径会重写的行配置字段（server-form.ts 的 FORM_FIELDS 去掉
+ *  `enabled`——行配置不接受它、保存即丢弃，出现即视为表单外字段）。`oauth`
+ *  单独归类，不在本集合。 */
+export const MCP_FORM_FIELDS = new Set([
+  'serverName',
+  'transport',
+  'url',
+  'headers',
+  'command',
+  'args',
+  'env',
+  'cwd',
+])
+
+/** 一行 MCP 不可同步的原因（官方 ServerDraft 无透传通道，写入会丢语义——
+ *  一律禁选并显式标注，不静默降级）。 */
+export type McpUnsupported = 'oauth' | 'credential-ref' | 'foreign-fields' | 'invalid'
+
+/** 镜像官方 Connectors 的 editable 判定：serverName 为字符串、transport 合法
+ *  时行配置可进表单（远端事实的 raw 即同一对象）；其余返回 null。 */
+export function editableMcpConfig(
+  config: unknown,
+): (Record<string, unknown> & { serverName: string; transport: 'stdio' | 'streamable-http' }) | null {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return null
+  const record = config as Record<string, unknown> & { serverName?: unknown; transport?: unknown }
+  if (typeof record.serverName !== 'string' || !MCP_SERVER_NAME.test(record.serverName)) return null
+  if (record.transport !== 'stdio' && record.transport !== 'streamable-http') return null
+  return record as Record<string, unknown> & { serverName: string; transport: 'stdio' | 'streamable-http' }
+}
+
+/** MCP 行配置的签名：可编辑配置的规范化 JSON（键序无关；远端事实的 raw 与
+ *  本机行配置同构，双端同函数成立）。配置不合法为 null（无法比对）。 */
+export function mcpSignature(config: unknown): string | null {
+  const editable = editableMcpConfig(config)
+  return editable === null ? null : canonicalJson(editable)
+}
+
+/** 官方凭据前缀归一（credentialRef(name, '')）：大小写、`-`、`_` 差异映射到
+ *  同一凭据命名空间——官方 saveServer 按它判 name-taken，远端已有行的匹配
+ *  也按它对齐（同名编辑、前缀等价同样算已存在）。 */
+export function mcpRefKey(name: string): string {
+  return `MCP_${name}_`.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+}
+
+/** 行配置的传输形态摘要（stdio 命令行或 http 端点；推断不出给占位）——本机
+ *  清单与远端事实共用同一构建。 */
+export function mcpRowSummary(config: Record<string, unknown>): string {
+  const args = Array.isArray(config.args) ? config.args.filter((item) => typeof item === 'string') : []
+  if (typeof config.command === 'string' && config.command.length > 0) {
+    return [config.command, args.join(' ')].filter((part) => part.length > 0).join(' ') || 'stdio'
+  }
+  if (typeof config.url === 'string' && config.url.length > 0) return config.url
+  return '未声明传输'
 }
 
 /** 远端一个技能的事实（digest = 内容摘要；null = 远端摘要管道失败）。 */
@@ -339,12 +413,22 @@ export interface RemoteSkillFact {
   digest: string | null
 }
 
-/** 远端一个 MCP 条目的事实（按条目名对齐；名即 serverName）。 */
+/** 远端一个 Connectors 行的事实（name 即 serverName；raw 签名与本机行配置
+ *  同函数同口径）。 */
 export interface RemoteMcpFact {
+  /** 行 id（官方行的 `mcp-server-<名称>`；编辑远端行时传给 saveServer）。 */
+  id: string
   name: string
-  signature: string
+  /** 行配置签名（官方 raw 读不出为 null → 无法比对）。 */
+  signature: string | null
   /** 传输形态摘要（弹窗「远端：…」对比行用）。 */
   summary: string
+  /** 行状态：开启 / 停用 / 启动失败。 */
+  state: 'on' | 'off' | 'failed'
+  /** failed 时的启动错误原文。 */
+  error?: string
+  /** 非远端 profile patch 插入的继承行——saveServer 新建会 name-taken，禁选。 */
+  inherited: boolean
 }
 
 /** 远端一个插件的事实（列表恒为 bundles 激活清单；version null = 读不到）。 */
@@ -373,8 +457,9 @@ export function promptStatus(local: string, remote: RemotePromptFact | null): It
   return local === remote.digest ? 'same' : 'diff'
 }
 
-export function mcpStatus(localSignature: string, remote: RemoteMcpFact | undefined): ItemStatus {
+export function mcpStatus(localSignature: string | null, remote: RemoteMcpFact | undefined): ItemStatus {
   if (remote === undefined) return 'absent'
+  if (localSignature === null || remote.signature === null) return 'unknown'
   return remote.signature === localSignature ? 'same' : 'diff'
 }
 
@@ -390,13 +475,26 @@ export function pluginStatus(local: string | null, remote: string | null | undef
 /** 面板一行：持久化声明 + 运行态快照。 */
 export type ConnRow = RemoteConnection & { state: ConnState }
 
-/** 本机工具探针结果（ssh / tar 缺失时面板置顶告警并禁用操作）。 */
+/** 本机工具探针结果（ssh 缺失时面板置顶告警并禁用操作）。 */
 export interface LocalEnv {
   profileName: string | null
   /** $DSH_HOME 绝对路径（同步源与存储定位用）。 */
   home: string
   ssh: boolean
-  tar: boolean
+}
+
+/** 同步事实路由的响应（远端机器视角的四类中 skills / prompts 两类事实；
+ *  MCP 走官方 connectors、插件走官方 pluginManager，不经此路由）。 */
+export interface RemoteFactsResponse {
+  skills: Record<'user-dsh' | 'user-agents', { name: string; digest: string | null }[]>
+  prompts: { exists: boolean; digest: string | null }
+}
+
+/** skills 写入路由的负载：勾选技能逐个分组（path 为 POSIX 相对路径；远端按
+ *  技能清自己的目录后整体重写——远端独有技能不受影响）。 */
+export interface SkillSyncPayload {
+  root: 'user-dsh' | 'user-agents'
+  entries: { name: string; files: { path: string; contentBase64: string }[] }[]
 }
 
 /** 本机技能行（两个用户级根扫描，供勾选同步）。 */
@@ -410,14 +508,41 @@ export interface LocalSkillRow {
   digest: string | null
 }
 
-/** 本机 MCP 条目（全局 mcp.json 的只读清单，供勾选下发；工作区档不参与同步）。 */
+/** 本机 MCP 行（两层 patch 里装载官方行插件的 `mcp-server-*` insert 行，生效
+ *  值按行 id fold 覆盖行；即本机 Connectors 页管理的同一批行，供勾选下发）。 */
 export interface LocalMcpRow {
-  /** 条目名（mcpServers 的键，即 serverName）。 */
+  /** patch 行 id（`mcp-server-<名称>`；手写行的 id 不保证此形态）。 */
+  id: string
+  /** 服务器名（config.serverName，即官方 ServerDraft 的 name）。 */
   name: string
+  /** 声明所在层。 */
+  source: 'profile' | 'home'
   /** 传输形态摘要（stdio 命令或 http 端点）。 */
   summary: string
-  /** 条目对象的规范化 JSON 签名。 */
-  signature: string
+  /** 行配置签名（canonicalJson；配置不合法为 null → 无法比对）。 */
+  signature: string | null
+  /** 不可同步原因；undefined = 可勾选同步。 */
+  unsupported?: McpUnsupported
+  /** 生效行配置（引擎转官方保存草稿用；不参与判等）。 */
+  config: Record<string, unknown>
+}
+
+/** 官方 Connectors ServerDraft 的镜像（固定形状、无透传通道；映射语义见
+ *  docs/sync.md「MCP 同步」）。凭据引用与 OAuth 的行进不了这个形状——它们
+ *  正是禁选的原因。 */
+export interface McpServerDraft {
+  name: string
+  transport: 'streamable-http' | 'stdio'
+  url: string
+  headers: { key: string; value: string }[]
+  command: string
+  args: string[]
+  env: { key: string; value: string }[]
+  cwd: string
+  auth: 'none'
+  token: ''
+  clientId: ''
+  scope: ''
 }
 
 /** 本机插件行（两层用户 patch 的 insert 清单，供勾选同步到远端）。 */
@@ -460,7 +585,8 @@ export interface LocalRowsResponse {
 export interface RemoteInventoryResponse {
   /** 远端两个 skills 根的技能摘要（按根区分：本机同名技能在不同根是不同条目）。 */
   skills: Record<'user-dsh' | 'user-agents', RemoteSkillFact[] | null>
-  /** 远端全局 mcp.json 的 mcpServers 条目（按条目名对齐）。 */
+  /** 远端实例 Connectors 行的事实（按 serverName 对齐）；实例未运行或通道
+   *  失败为 null——弹窗按「无法比对」渲染。 */
   mcp: RemoteMcpFact[] | null
   /** 远端 bundles 激活清单及各自已装版本。 */
   plugins: RemotePluginFact[] | null

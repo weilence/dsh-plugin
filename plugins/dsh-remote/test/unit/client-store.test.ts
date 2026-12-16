@@ -71,7 +71,7 @@ function connRow(
 }
 
 function stateResponse(connections: ConnRow[]): StateResponse {
-  return { env: { profileName: 'default', home: '/home', ssh: true, tar: true }, connections }
+  return { env: { profileName: 'default', home: '/home', ssh: true }, connections }
 }
 
 describe('RemoteStore 阶段迁移检测', () => {

@@ -89,6 +89,8 @@
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
+    "ws": "^8.18.0",
+    "@types/ws": "^8.18.1",
     "yaml": "^2.9.0"
   }
 }

@@ -3,21 +3,26 @@
 // 操作触发的 404/409/400 语义。
 
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyWithEngine } from '../../src/index'
 import { RemoteEngine } from '../../src/engine'
+import { foldSkillDigest } from '../../src/localenv'
 import { mcpSignature } from '../../src/shared'
 
-function postReq(body: unknown, headers: Record<string, string | string[] | undefined>): IncomingMessage {
+function postReq(
+  body: unknown,
+  headers: Record<string, string | string[] | undefined>,
+  url = '/',
+): IncomingMessage {
   const payload = Buffer.from(JSON.stringify(body))
   return {
     headers,
     method: 'POST',
-    url: '/',
+    url,
     async *[Symbol.asyncIterator]() {
       yield payload
     },
@@ -57,6 +62,7 @@ interface Harness {
     body?: unknown,
     headers?: Record<string, string>,
   ): Promise<CapturedResponse>
+  requestRaw(path: string, bytes: Buffer): Promise<CapturedResponse>
 }
 
 async function makeHarness(): Promise<Harness> {
@@ -79,10 +85,20 @@ async function makeHarness(): Promise<Harness> {
     ].join('\n'),
     'utf8',
   )
-  // 全局 MCP 档：dsh-mcp 插件管理的同一文件（条目名 = serverName）
+  // MCP 行：官方行插件的 mcp-server-* insert 行（home 层；条目名 = serverName）
   await writeFile(
-    join(homeDir, 'mcp.json'),
-    JSON.stringify({ mcpServers: { demo: { command: 'npx', args: ['-y', 'pkg'] } } }),
+    join(homeDir, 'cordis.patch.yml'),
+    [
+      '- insert:',
+      '    - id: mcp-server-demo',
+      "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+      '      config:',
+      '        serverName: demo',
+      '        transport: stdio',
+      '        command: npx',
+      '        args: [-y, pkg]',
+      '',
+    ].join('\n'),
     'utf8',
   )
   // 层 package.json：link spec（本地）与 semver spec（registry）各一；registry 实体
@@ -159,9 +175,11 @@ async function makeHarness(): Promise<Harness> {
     healthCheck: async () => true,
     instanceVersion: async () => ({ ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }),
     callGateway: async () => ({ ok: true as const, value: { application: 'applied' } }),
-    pushTar: async () => {},
+    gatewayStreamFirst: async () => ({ ok: false as const, code: 'gateway-stream', message: '测试未提供' }),
+    instanceRoute: async () => ({ status: 404, json: null, text: 'not found' }),
+    collectSkillFiles: async () => [],
+    readFileBytes: async () => new Uint8Array(),
     pushFile: async () => {},
-    readLocalMcp: async () => ({ file: '', rootExtras: {}, entries: new Map(), rows: [] }),
     readLocalLayers: async () => [],
     scanSkills: async () => [],
     currentDshVersion: async () => '0.1.7-rc.2',
@@ -187,7 +205,23 @@ async function makeHarness(): Promise<Harness> {
     const req =
       method === 'GET'
         ? ({ headers, method, url: path } as unknown as IncomingMessage)
-        : postReq(body, headers)
+        : postReq(body, headers, path)
+    await handler(req, res)
+    return done
+  }
+  const requestRaw = async (path: string, bytes: Buffer): Promise<CapturedResponse> => {
+    const handler = registrations.get(path.split('?')[0]!)
+    if (handler === undefined) throw new Error(`no handler for ${path}`)
+    const headers = { host: '127.0.0.1:19387' }
+    const { res, done } = fakeRes()
+    const req = {
+      headers,
+      method: 'POST',
+      url: path,
+      async *[Symbol.asyncIterator]() {
+        yield bytes
+      },
+    } as unknown as IncomingMessage
     await handler(req, res)
     return done
   }
@@ -197,26 +231,38 @@ async function makeHarness(): Promise<Harness> {
     homeDir,
     engine,
     request,
+    requestRaw,
   }
 }
 
 describe('dsh-remote 路由', () => {
   let harness: Harness
+  let savedHomeEnv: string | undefined
+  let savedAgentsEnv: string | undefined
 
   beforeEach(async () => {
     harness = await makeHarness()
+    // 远端 half 的同步路由按 dshHomePath() 定位写入目标——测试重定向到临时根
+    savedHomeEnv = process.env.DSH_HOME
+    savedAgentsEnv = process.env.DSH_AGENTS_HOME
+    process.env.DSH_HOME = harness.home
+    process.env.DSH_AGENTS_HOME = join(harness.home, 'agents')
   })
 
   afterEach(async () => {
     // Windows 上句柄延迟释放会让目录删除报 ENOTEMPTY——以重试补偿
     await rm(harness.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    if (savedHomeEnv === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHomeEnv
+    if (savedAgentsEnv === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = savedAgentsEnv
     vi.restoreAllMocks()
   })
 
   it('GET /dsh-remote/state：空连接库 + 本机环境', async () => {
     const response = await harness.request('GET', '/dsh-remote/state')
     expect(response.status).toBe(200)
-    expect(response.body.env).toMatchObject({ profileName: 'web', ssh: true, tar: true })
+    expect(response.body.env).toMatchObject({ profileName: 'web', ssh: true })
     expect(response.body.connections).toEqual([])
   })
 
@@ -235,9 +281,11 @@ describe('dsh-remote 路由', () => {
         version: string | null
       }[]
     }
-    // 签名 = 条目对象的规范化 JSON（键序无关），弹窗与引擎的同一判等输入
+    // 签名 = 行配置的规范化 JSON（键序无关），弹窗与引擎的同一判等输入
     expect(rows.mcpRows[0]).toMatchObject({ name: 'demo', summary: 'npx -y pkg' })
-    expect(rows.mcpRows[0]?.signature).toBe(mcpSignature({ command: 'npx', args: ['-y', 'pkg'] }))
+    expect(rows.mcpRows[0]?.signature).toBe(
+      mcpSignature({ serverName: 'demo', transport: 'stdio', command: 'npx', args: ['-y', 'pkg'] }),
+    )
     expect(rows.pluginRows.map((row) => row.name)).toEqual([
       '@weilence/dsh-mcp',
       '@weilence/dsh-remote',
@@ -342,11 +390,11 @@ describe('dsh-remote 路由', () => {
     expect((await harness.request('POST', '/dsh-remote/restart', { id: 'dev-box' })).status).toBe(200)
     const inventory = await harness.request('POST', '/dsh-remote/remote-inventory', { id: 'dev-box' })
     expect(inventory.status).toBe(200)
-    // 假 exec 恒回空输出：skills 两根空清单、patch 空 → mcp 空、profile package.json
-    // 读不到 → plugins null、提示词摘要管线空输出 → prompts null（无法比对降级，不阻断同步）
+    // 同步域事实全挂在运行中的实例上：实例未运行 → 四类全部 null（无法比对
+    // 降级，不阻断同步），且不经 ssh（假 exec 未被触及）
     expect(inventory.body).toEqual({
-      skills: { 'user-dsh': [], 'user-agents': [] },
-      mcp: [],
+      skills: { 'user-dsh': null, 'user-agents': null },
+      mcp: null,
       plugins: null,
       prompts: null,
     })
@@ -385,5 +433,102 @@ describe('dsh-remote 路由', () => {
       (await harness.request('GET', '/dsh-remote/state', undefined, { host: 'evil.example:1' })).status,
     ).toBe(403)
     expect((await harness.request('POST', '/dsh-remote/state', {})).status).toBe(403)
+  })
+
+  // ===== 远端 half 的同步路由（引擎经实例栅栏调用；写入目标重定向到临时 DSH_HOME） =====
+
+  it('远端 half 路由：sync-facts 返回 skills 两根摘要与全局指令摘要', async () => {
+    const skills = join(harness.home, 'skills')
+    await mkdir(join(skills, 'demo-dir'), { recursive: true })
+    await writeFile(join(skills, 'demo-dir', 'SKILL.md'), '# demo', 'utf8')
+    const agents = join(harness.home, 'agents', 'skills')
+    await mkdir(agents, { recursive: true })
+    await writeFile(join(agents, 'single.md'), '# single', 'utf8')
+    await writeFile(join(harness.homeDir, 'AGENTS.md'), '# 全局指令\n', 'utf8')
+
+    const response = await harness.request('POST', '/dsh-remote/sync-facts', {})
+    expect(response.status).toBe(200)
+    const demoHash = createHash('sha256').update('# demo').digest('hex')
+    const singleHash = createHash('sha256').update('# single').digest('hex')
+    expect(response.body).toEqual({
+      skills: {
+        'user-dsh': [
+          { name: 'demo-dir', digest: foldSkillDigest([{ path: 'demo-dir/SKILL.md', hash: demoHash }]) },
+        ],
+        'user-agents': [
+          { name: 'single', digest: foldSkillDigest([{ path: 'single.md', hash: singleHash }]) },
+        ],
+      },
+      prompts: { exists: true, digest: createHash('sha256').update('# 全局指令\n').digest('hex') },
+    })
+  })
+
+  it('远端 half 路由：sync-skills 按技能清目录后整体重写（同名单文件一并清）', async () => {
+    const skills = join(harness.home, 'skills')
+    await mkdir(join(skills, 'demo', 'sub'), { recursive: true })
+    await writeFile(join(skills, 'demo', 'OLD.md'), 'old', 'utf8')
+    await writeFile(join(skills, 'demo', 'sub', 'junk.txt'), 'junk', 'utf8')
+    await writeFile(`${join(skills, 'demo.md')}`, 'old single', 'utf8')
+
+    const response = await harness.request('POST', '/dsh-remote/sync-skills', {
+      root: 'user-dsh',
+      entries: [
+        {
+          name: 'demo',
+          files: [{ path: 'demo/SKILL.md', contentBase64: Buffer.from('new body').toString('base64') }],
+        },
+      ],
+    })
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ written: 1 })
+    expect(await readFile(join(skills, 'demo', 'SKILL.md'), 'utf8')).toBe('new body')
+    // 覆盖 = 该技能整体替换：旧文件、子目录与同名单文件都清掉
+    await expect(readFile(join(skills, 'demo', 'OLD.md'), 'utf8')).rejects.toThrow()
+    await expect(readFile(join(skills, 'demo', 'sub', 'junk.txt'), 'utf8')).rejects.toThrow()
+    await expect(readFile(`${join(skills, 'demo.md')}`, 'utf8')).rejects.toThrow()
+  })
+
+  it('远端 half 路由：sync-skills 拒绝越根路径与坏技能名', async () => {
+    const traversal = await harness.request('POST', '/dsh-remote/sync-skills', {
+      root: 'user-dsh',
+      entries: [{ name: 'demo', files: [{ path: '../escape.md', contentBase64: '' }] }],
+    })
+    expect(traversal.status).toBe(400)
+    const badName = await harness.request('POST', '/dsh-remote/sync-skills', {
+      root: 'user-dsh',
+      entries: [{ name: '../escape', files: [{ path: 'demo/SKILL.md', contentBase64: '' }] }],
+    })
+    expect(badName.status).toBe(400)
+  })
+
+  it('远端 half 路由：sync-prompt 原子写远端 AGENTS.md', async () => {
+    const response = await harness.request('POST', '/dsh-remote/sync-prompt', { content: '# 新全局指令\n' })
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ written: true })
+    expect(await readFile(join(harness.homeDir, 'AGENTS.md'), 'utf8')).toBe('# 新全局指令\n')
+  })
+
+  it('远端 half 路由：payload 上传落盘并清同包其他版本（相似名包不误删）', async () => {
+    const payloadDir = join(harness.home, 'dsh-remote', 'payload')
+    await mkdir(payloadDir, { recursive: true })
+    await writeFile(join(payloadDir, 'weilence-x-0.9.0.tgz'), 'old', 'utf8')
+    // 前缀相似但版本段不是数字：不误删（镜像旧 ssh find 的 `-name '<pkg>-[0-9]*.tgz'` 口径）
+    await writeFile(join(payloadDir, 'weilence-x-extra-2.0.0.tgz'), 'similar', 'utf8')
+
+    const response = await harness.requestRaw(
+      '/dsh-remote/payload?name=weilence-x-1.0.0.tgz&pkg=weilence-x',
+      Buffer.from('new tgz bytes'),
+    )
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ written: true, removed: 1 })
+    expect(await readFile(join(payloadDir, 'weilence-x-1.0.0.tgz'), 'utf8')).toBe('new tgz bytes')
+    await expect(readFile(join(payloadDir, 'weilence-x-0.9.0.tgz'), 'utf8')).rejects.toThrow()
+    expect(await readFile(join(payloadDir, 'weilence-x-extra-2.0.0.tgz'), 'utf8')).toBe('similar')
+  })
+
+  it('远端 half 路由：restart-instance 先应答（重启由远端本地触发，不经 ssh）', async () => {
+    const response = await harness.request('POST', '/dsh-remote/restart-instance', {})
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ restarting: true })
   })
 })

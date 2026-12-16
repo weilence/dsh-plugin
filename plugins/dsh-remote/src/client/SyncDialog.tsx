@@ -10,7 +10,9 @@ import {
   skillStatus,
   type ConnRow,
   type ItemStatus,
+  type LocalMcpRow,
   type LocalRowsResponse,
+  type McpUnsupported,
   type RegistryPluginInstall,
   type RemoteInventoryResponse,
   type SyncKind,
@@ -92,11 +94,21 @@ function initialDraft(): DraftState {
 export interface SyncRow {
   key: string
   status: ItemStatus
+  /** 禁选（不可同步 / 远端继承行）：勾选框禁用并红字标注原因。 */
+  disabled?: boolean
   view(t: RemoteT): PickItem
 }
 
 function statusLabel(kind: SyncKind, status: ItemStatus, t: RemoteT): string {
   return status === 'same' ? t('status.same') : t(STATUS_KEYS[kind][status])
+}
+
+/** 不可同步原因 → 词典键（官方 ServerDraft 无透传通道，写入会丢语义）。 */
+const MCP_UNSUPPORTED_KEYS: Record<McpUnsupported, RemoteKey> = {
+  oauth: 'sync.mcp.unsupported.oauth',
+  'credential-ref': 'sync.mcp.unsupported.credential-ref',
+  'foreign-fields': 'sync.mcp.unsupported.foreign-fields',
+  invalid: 'sync.mcp.unsupported.invalid',
 }
 
 /** 勾选含自身时提交前需要确认：同步自身装毕会重启远端实例加载新代码
@@ -158,20 +170,39 @@ export function rowsOf(
     })
   }
   if (kind === 'mcp') {
-    return localRows.mcpRows.map((entry) => {
+    return localRows.mcpRows.map((entry: LocalMcpRow) => {
       const facts = inventory?.mcp
       const fact = facts?.find((item) => item.name === entry.name)
       const status: ItemStatus =
         facts === undefined || facts === null ? 'unknown' : mcpStatus(entry.signature, fact)
+      // 禁选原因在渲染期取词（rowsOf 无词典上下文）；undefined = 可勾选
+      const problem: McpUnsupported | 'inherited' | undefined =
+        entry.unsupported !== undefined
+          ? entry.unsupported
+          : fact?.inherited === true
+            ? 'inherited'
+            : undefined
       return {
         key: entry.name,
         status,
+        ...(problem !== undefined ? { disabled: true } : {}),
         view: (t) => ({
           key: entry.name,
           title: entry.name,
+          ...(problem === undefined
+            ? {}
+            : {
+                problem: problem === 'inherited' ? t('sync.mcp.inherited') : t(MCP_UNSUPPORTED_KEYS[problem]),
+              }),
           ...(status === 'same' ? { tag: t('status.same') } : {}),
           lines: [
+            t(entry.source === 'profile' ? 'plugin.source.profile' : 'plugin.source.home'),
             entry.summary,
+            ...(fact !== undefined && fact.state === 'off' ? [t('sync.mcp.stateOff')] : []),
+            ...(fact !== undefined && fact.state === 'failed'
+              ? [t('sync.mcp.stateFailed', { error: fact.error ?? t('sync.unknownReason') })]
+              : []),
+            ...(fact !== undefined && fact.inherited ? [t('sync.mcp.inherited')] : []),
             ...(status === 'diff' && fact !== undefined
               ? [t('sync.remoteMcp', { summary: fact.summary })]
               : []),
@@ -332,11 +363,13 @@ export function SyncDialog(props: {
 
   const visibleRows = hideSame ? rows.filter((entry) => entry.status !== 'same') : rows
   // 全选只作用于当前可见行：强制重推已一致项是有意动作，须先取消隐藏再把
-  // 它们纳入勾选，随手的全选不隐式触发重推
-  const allVisiblePicked = visibleRows.length > 0 && visibleRows.every((entry) => pickedOfKind.has(entry.key))
+  // 它们纳入勾选，随手的全选不隐式触发重推；禁选行（不可同步）不参与全选
+  const selectableRows = visibleRows.filter((entry) => entry.disabled !== true)
+  const allVisiblePicked =
+    selectableRows.length > 0 && selectableRows.every((entry) => pickedOfKind.has(entry.key))
   const toggleAll = (): void => {
     const next = new Set(pickedOfKind)
-    for (const entry of visibleRows) {
+    for (const entry of selectableRows) {
       if (allVisiblePicked) next.delete(entry.key)
       else next.add(entry.key)
     }

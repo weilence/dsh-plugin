@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, realpath, rename } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -14,11 +14,12 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import { HttpError, isExpectedHost, isTrustedFetch, readJsonBody, writeJson } from '@dsh-plugins/shared/http'
 import { errMsg } from '@dsh-plugins/shared'
 import {
+  collectSkillFiles,
   composeLocalRows,
   profileContextOf,
   readLocalLayers,
-  readLocalMcp,
   scanSkillRows,
+  scanMcpRows,
   scanPrompt,
   skillsRoots,
   promptFile,
@@ -32,7 +33,13 @@ import {
   type EngineDeps,
 } from './engine'
 import { ValidationError } from './connections'
-import { callRemoteGateway, exchangeInstanceCookie } from './gateway'
+import {
+  callRemoteGateway,
+  callInstanceRoute,
+  exchangeInstanceCookie,
+  openRemoteStreamFirst,
+} from './gateway'
+import { UNIT_NAME } from './service'
 import { readSshConfig } from './sshconfig'
 import { createSshTransport, SshFailure, mergedOutput, summarizeOutput, type SshTarget } from './ssh'
 import { decodeLocalOutput, resolveWindowsPnpm, windowsConsoleCodepage } from './localproc'
@@ -40,9 +47,14 @@ import {
   CONNECT_PATH,
   DELETE_PATH,
   LOCAL_ROWS_PATH,
+  PAYLOAD_PATH,
   REMOTE_INVENTORY_PATH,
+  RESTART_INSTANCE_PATH,
   SAVE_PATH,
   SECRET_PATH,
+  SYNC_FACTS_PATH,
+  SYNC_PROMPT_PATH,
+  SYNC_SKILLS_PATH,
   SSH_HOSTS_PATH,
   STATE_PATH,
   SYNC_PATH,
@@ -53,6 +65,8 @@ import {
   type LocalRowsResponse,
   type LocalSkillRow,
   type OpRequest,
+  type RemoteFactsResponse,
+  type SkillSyncPayload,
   type SaveRequest,
   type SecretRequest,
   type SshHostsResponse,
@@ -286,14 +300,22 @@ function makeEngine(ctx: Context): RemoteEngine {
         return { ok: false as const, error: errMsg(error) }
       }
     },
-    pushTar: transport.pushTar,
     // 经访问地址调用远端实例官方网关（插件同步的安装通道）；超时与 CLI 时代同值
     callGateway: (accessUrl, method, args) =>
       callRemoteGateway(new URL(accessUrl), method, args, AbortSignal.timeout(OP_TIMEOUT_MS)),
+    // 经访问地址打开远端实例官方流式网关取首帧（MCP 同步的 Connectors 通道）
+    gatewayStreamFirst: (accessUrl, endpoint, args) =>
+      openRemoteStreamFirst(new URL(accessUrl), endpoint, args, AbortSignal.timeout(OP_TIMEOUT_MS)),
+    // 经访问地址调用远端实例里本插件自己注册的路由（同步域的事实与写入）；
+    // 超时与网关调用同值
+    instanceRoute: (accessUrl, path, payload) =>
+      callInstanceRoute(new URL(accessUrl), path, payload, AbortSignal.timeout(OP_TIMEOUT_MS)),
+    // 技能文件收集（镜像指纹口径；skills 同步负载）
+    collectSkillFiles: (root, names) => collectSkillFiles(root, names),
+    readFileBytes: (path) => readFile(path),
     pushFile: (target, localPath, remoteDir, fileName) =>
       pushFile(transport, target, localPath, remoteDir, fileName),
     readLocalLayers: () => readLocalLayers(profileContextOf(ctx)),
-    readLocalMcp: () => readLocalMcp(profileContextOf(ctx)?.home ?? dshHomePath()),
     // 技能行带内容摘要：同步弹窗的「一致」判定源
     scanSkills: async () => {
       const roots = []
@@ -334,6 +356,19 @@ function statusOf(error: unknown): number {
   return 500
 }
 
+/** 读取原始请求体（上限保护）——payload 上传路由用（tgz 二进制）。 */
+async function readRawBody(req: IncomingMessage, limitBytes = 512 * 1024 * 1024): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const piece = chunk as Buffer
+    size += piece.byteLength
+    if (size > limitBytes) throw new HttpError(413, 'payload 超过大小上限')
+    chunks.push(piece)
+  }
+  return Buffer.concat(chunks)
+}
+
 export async function apply(ctx: Context): Promise<void> {
   const engine = makeEngine(ctx)
   await engine.load()
@@ -342,15 +377,10 @@ export async function apply(ctx: Context): Promise<void> {
 
 /** 路由挂载（engine 注入口：host.test.ts 用假引擎依赖驱动集成往返）。 */
 export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
-  let toolsProbe: Promise<{ ssh: boolean; tar: boolean }> | undefined
+  let toolsProbe: Promise<{ ssh: boolean }> | undefined
 
-  const probeTools = (): Promise<{ ssh: boolean; tar: boolean }> => {
-    toolsProbe ??= Promise.all([probeTool('ssh', ['-V']), probeTool('tar', ['--version'])]).then(
-      ([ssh, tar]) => ({
-        ssh,
-        tar,
-      }),
-    )
+  const probeTools = (): Promise<{ ssh: boolean }> => {
+    toolsProbe ??= probeTool('ssh', ['-V']).then((ssh) => ({ ssh }))
     return toolsProbe
   }
 
@@ -394,7 +424,6 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
                 profileName: profile?.name ?? null,
                 home: dshHomePath(),
                 ssh: tools.ssh,
-                tar: tools.tar,
               },
               connections: engine.rows(),
             }
@@ -427,8 +456,10 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
               writeJson(res, 200, response as unknown as Record<string, unknown>)
               return
             }
-            const { pluginRows } = await composeLocalRows(await readLocalLayers(profile))
-            const mcpRows = (await readLocalMcp(profile.home)).rows
+            const layers = await readLocalLayers(profile)
+            const { pluginRows } = await composeLocalRows(layers)
+            // MCP 行来自同一份两层 patch（装载官方行插件的 insert 行）
+            const mcpRows = scanMcpRows(layers)
             // skills 根与全局指令文件是 DSH 用户级全局（非 profile 内），清单与 profile 无关
             const skillRows: LocalSkillRow[] = []
             for (const root of skillsRoots()) skillRows.push(...(await scanSkillRows(root)))
@@ -652,6 +683,194 @@ export function applyWithEngine(ctx: Context, engine: RemoteEngine): void {
         },
       }),
     'dsh-remote: version bridge',
+  )
+
+  // ===== 同步域的远端 half 路由 =====
+  // 这些路由服务于「远端实例里已部署的本插件」：引擎经实例的 browser-auth 栅栏
+  // （启动 token 换 Cookie）调用它们完成同步域的事实读取与写入——本机侧与远端
+  // 侧是同一份插件代码（版本随部署段对齐），同步域因此不经 ssh。
+
+  // 同步事实：skills 两根摘要 + 全局指令摘要（远端机器视角；远端实例有自己的
+  // profileContext，home 即远端 $DSH_HOME）
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: SYNC_FACTS_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            if (!guard(req, res, 'POST')) return
+            const skillRows: Record<'user-dsh' | 'user-agents', { name: string; digest: string | null }[]> = {
+              'user-dsh': [],
+              'user-agents': [],
+            }
+            for (const root of skillsRoots()) {
+              skillRows[root.key] = (await scanSkillRows(root)).map((row) => ({
+                name: row.name,
+                digest: row.digest,
+              }))
+            }
+            const prompt = await scanPrompt(profileContextOf(ctx)?.home ?? dshHomePath())
+            const response: RemoteFactsResponse = {
+              skills: skillRows,
+              prompts: { exists: prompt.digest !== null, digest: prompt.digest },
+            }
+            writeJson(res, 200, response as unknown as Record<string, unknown>)
+          } catch (error) {
+            writeJson(res, 500, { error: errMsg(error) })
+          }
+        },
+      }),
+    'dsh-remote: sync-facts route',
+  )
+
+  // skills 写入：按勾选技能清自己的目录后整体重写（其余技能与远端独有技能不动）
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: SYNC_SKILLS_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            if (!guard(req, res, 'POST')) return
+            const payload = (await readJsonBody(req)) as unknown as SkillSyncPayload
+            if (payload.root !== 'user-dsh' && payload.root !== 'user-agents') {
+              throw new HttpError(400, 'root 必须是 user-dsh / user-agents')
+            }
+            if (!Array.isArray(payload.entries)) throw new HttpError(400, 'entries 必须是数组')
+            const rootDir = skillsRoots().find((root) => root.key === payload.root)?.path
+            if (rootDir === undefined) throw new HttpError(400, '未知技能根')
+            for (const entry of payload.entries) {
+              if (
+                typeof entry?.name !== 'string' ||
+                entry.name.length === 0 ||
+                entry.name.startsWith('.') ||
+                entry.name.includes('/') ||
+                entry.name.includes('\\')
+              ) {
+                throw new HttpError(400, '技能名不合法')
+              }
+              if (!Array.isArray(entry.files)) throw new HttpError(400, 'files 必须是数组')
+              for (const file of entry.files) {
+                const segments = typeof file?.path === 'string' ? file.path.split('/') : ['\0']
+                if (
+                  typeof file?.path !== 'string' ||
+                  file.path.length === 0 ||
+                  file.path.startsWith('/') ||
+                  segments.some((segment) => segment === '..' || segment === '')
+                ) {
+                  throw new HttpError(400, '技能文件路径不合法（须为技能根内的 POSIX 相对路径）')
+                }
+                if (typeof file.contentBase64 !== 'string') throw new HttpError(400, '文件内容不合法')
+              }
+            }
+            await mkdir(rootDir, { recursive: true })
+            let written = 0
+            for (const entry of payload.entries) {
+              // 覆盖 = 该技能整体替换：目录与同名单文件都清掉再重写
+              await rm(join(rootDir, entry.name), { recursive: true, force: true })
+              await rm(`${join(rootDir, entry.name)}.md`, { force: true })
+              for (const file of entry.files) {
+                const dest = join(rootDir, ...file.path.split('/'))
+                await mkdir(dirname(dest), { recursive: true })
+                await writeFile(dest, Buffer.from(file.contentBase64, 'base64'))
+                written += 1
+              }
+            }
+            writeJson(res, 200, { written })
+          } catch (error) {
+            writeJson(res, statusOf(error), { error: errMsg(error) })
+          }
+        },
+      }),
+    'dsh-remote: sync-skills route',
+  )
+
+  // 全局指令写入：原子替换远端 ~/.dsh/AGENTS.md（dsh-agent-instructions 原生加载）
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: SYNC_PROMPT_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            if (!guard(req, res, 'POST')) return
+            const body = (await readJsonBody(req)) as unknown as { content?: unknown }
+            if (typeof body.content !== 'string') throw new HttpError(400, 'content 必须是字符串')
+            const home = profileContextOf(ctx)?.home ?? dshHomePath()
+            await mkdir(home, { recursive: true })
+            const target = promptFile(home)
+            const tmp = `${target}.tmp-dsh-remote`
+            await writeFile(tmp, body.content, 'utf8')
+            await rename(tmp, target)
+            writeJson(res, 200, { written: true })
+          } catch (error) {
+            writeJson(res, statusOf(error), { error: errMsg(error) })
+          }
+        },
+      }),
+    'dsh-remote: sync-prompt route',
+  )
+
+  // 插件 payload 上传：tgz 二进制落盘 payload 目录并清同包其他版本（当前文件
+  // 保留——package.json 的 file: spec 持续引用它）。清理语义与旧 ssh find 等价：
+  // 前缀 `<pkg>-` + 版本段锚定数字。
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: PAYLOAD_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          try {
+            if (!guard(req, res, 'POST')) return
+            const requestUrl = new URL(req.url ?? '/', 'http://localhost')
+            const name = requestUrl.searchParams.get('name') ?? ''
+            const pkg = requestUrl.searchParams.get('pkg') ?? ''
+            if (!/^[A-Za-z0-9._-]+\.tgz$/.test(name)) throw new HttpError(400, 'payload 文件名不合法')
+            if (!/^[A-Za-z0-9._-]+$/.test(pkg)) throw new HttpError(400, 'payload 包名前缀不合法')
+            const bytes = await readRawBody(req)
+            const dir = join(dshHomePath(), 'dsh-remote', 'payload')
+            await mkdir(dir, { recursive: true })
+            await writeFile(join(dir, name), bytes)
+            const prefix = `${pkg}-`
+            let removed = 0
+            for (const file of await readdir(dir)) {
+              if (file === name) continue
+              if (file.startsWith(prefix) && /[0-9]/.test(file.charAt(prefix.length) ?? '')) {
+                await rm(join(dir, file), { force: true })
+                removed += 1
+              }
+            }
+            writeJson(res, 200, { written: true, removed })
+          } catch (error) {
+            writeJson(res, statusOf(error), { error: errMsg(error) })
+          }
+        },
+      }),
+    'dsh-remote: payload route',
+  )
+
+  // 实例重启触发：先应答再远端本地 systemctl restart（不经 ssh）——引擎侧
+  // triggerRestart 容忍连接重置，runConnect 收尾重新装配并等待就绪。
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: RESTART_INSTANCE_PATH,
+        handler: async (req: IncomingMessage, res: ServerResponse) => {
+          if (!guard(req, res, 'POST')) return
+          writeJson(res, 200, { restarting: true })
+          const restart = setTimeout(() => {
+            const child = spawn('systemctl', ['--user', 'restart', UNIT_NAME], {
+              stdio: 'ignore',
+              windowsHide: true,
+            })
+            child.on('error', () => {})
+          }, 50)
+          restart.unref()
+        },
+      }),
+    'dsh-remote: restart-instance route',
   )
 
   ctx.effect(

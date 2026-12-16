@@ -193,9 +193,9 @@ function connRow(
   }
 }
 
-function stateResponse(env: { ssh?: boolean; tar?: boolean }, connections: ConnRow[]): StateResponse {
+function stateResponse(env: { ssh?: boolean }, connections: ConnRow[]): StateResponse {
   return {
-    env: { profileName: 'default', home: '/home', ssh: env.ssh ?? true, tar: env.tar ?? true },
+    env: { profileName: 'default', home: '/home', ssh: env.ssh ?? true },
     connections,
   }
 }
@@ -486,24 +486,13 @@ describe('远程开发面板渲染', () => {
     store.stopPolling()
   })
 
-  it('本机缺 ssh 时置顶阻断告警（tar 提示不叠加）', async () => {
+  it('本机缺 ssh 时置顶阻断告警', async () => {
     api.state.mockReturnValue(stateResponse({ ssh: false }, [connRow()]))
     api.localRows.mockReturnValue(localRowsFixture())
     const store = await loadedStore()
     const html = renderPanel(store)
 
     expect(html).toContain('本机未找到 ssh 可执行文件')
-    expect(html).not.toContain('本机未找到 tar')
-    store.stopPolling()
-  })
-
-  it('本机缺 tar 时提示 Skills 同步不可用', async () => {
-    api.state.mockReturnValue(stateResponse({ tar: false }, [connRow()]))
-    api.localRows.mockReturnValue(localRowsFixture())
-    const store = await loadedStore()
-    const html = renderPanel(store)
-
-    expect(html).toContain('本机未找到 tar：Skills 同步不可用')
     store.stopPolling()
   })
 
@@ -530,7 +519,7 @@ describe('远程开发面板渲染', () => {
     const html = renderPanel(store)
 
     expect(html).toContain('连接远端')
-    expect(html).toContain('同步插件需要远端已连接。现在连接「开发机 A」（dev-box）？')
+    expect(html).toContain('同步需要远端已连接（同步经远端实例接口执行）。现在连接「开发机 A」（dev-box）？')
     store.stopPolling()
   })
 

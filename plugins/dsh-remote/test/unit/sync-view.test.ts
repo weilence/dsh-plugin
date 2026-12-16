@@ -20,8 +20,8 @@ const localRows: LocalRowsResponse = {
     { name: 'review', root: 'user-agents', description: null, digest: 'd2' },
   ],
   mcpRows: [
-    { name: 'foo', summary: 'npx foo', signature: 's1' },
-    { name: 'bar', summary: 'npx bar', signature: 's2' },
+    { id: 'mcp-server-foo', name: 'foo', source: 'profile', summary: 'npx foo', signature: 's1', config: {} },
+    { id: 'mcp-server-bar', name: 'bar', source: 'home', summary: 'npx bar', signature: 's2', config: {} },
   ],
   pluginRows: [
     {
@@ -47,7 +47,16 @@ const localRows: LocalRowsResponse = {
 const inventory: RemoteInventoryResponse = {
   // user-agents 根的远端管道失败 → 无法比对（保守按不同处理）
   skills: { 'user-dsh': [{ name: 'deploy', digest: 'd0' }], 'user-agents': null },
-  mcp: [{ name: 'foo', signature: 's0', summary: 'npx foo@remote' }],
+  mcp: [
+    {
+      id: 'mcp-server-foo',
+      name: 'foo',
+      signature: 's0',
+      summary: 'npx foo@remote',
+      state: 'on',
+      inherited: false,
+    },
+  ],
   plugins: [
     { name: '@weilence/dsh-skills', version: '0.9.0' },
     { name: 'lodash', version: '4.17.21' },
@@ -74,8 +83,75 @@ describe('同步弹窗投影（渲染期取词）', () => {
     const rows = rowsOf('mcp', localRows, inventory)
     expect(rows.map((row) => row.status)).toEqual(['diff', 'absent'])
 
-    expect(rows[0]!.view(makeT()).lines).toEqual(['npx foo', '远端：npx foo@remote'])
-    expect(rows[1]!.view(makeT()).lines).toEqual(['npx bar'])
+    expect(rows[0]!.view(makeT()).lines).toEqual(['profile 层', 'npx foo', '远端：npx foo@remote'])
+    expect(rows[1]!.view(makeT()).lines).toEqual(['home 层', 'npx bar'])
+  })
+
+  it('MCP 行的不可同步与远端继承行禁选并红字标注；远端停用 / 启动失败进说明行', () => {
+    const unsupported: LocalRowsResponse = {
+      ...localRows,
+      mcpRows: [
+        {
+          id: 'mcp-server-oauth',
+          name: 'oauth',
+          source: 'profile',
+          summary: 'npx',
+          signature: null,
+          config: {},
+          unsupported: 'oauth',
+        },
+        {
+          id: 'mcp-server-ref',
+          name: 'ref',
+          source: 'profile',
+          summary: 'npx',
+          signature: 's',
+          config: {},
+          unsupported: 'credential-ref',
+        },
+      ],
+    }
+    const facts: RemoteInventoryResponse = {
+      ...inventory,
+      mcp: [
+        {
+          id: 'mcp-server-oauth',
+          name: 'oauth',
+          signature: null,
+          summary: '',
+          state: 'on',
+          inherited: false,
+        },
+        {
+          id: 'mcp-server-ref',
+          name: 'ref',
+          signature: 's',
+          summary: '',
+          state: 'failed',
+          error: 'spawn ENOENT',
+          inherited: true,
+        },
+      ],
+    }
+    const rows = rowsOf('mcp', unsupported, facts)
+    expect(rows.map((row) => row.disabled)).toEqual([true, true])
+    const oauth = rows[0]!.view(makeT())
+    expect(oauth.problem).toContain('OAuth')
+    expect(oauth.tag).toBeUndefined() // 签名缺失按 unknown，无徽标
+
+    const ref = rows[1]!.view(makeT())
+    // 禁选原因优先展示不可同步（凭据引用）；继承与启动失败进说明行
+    expect(ref.problem).toContain('凭据服务')
+    expect(ref.lines).toContain('远端继承行：不在远端 profile patch 里，写入会被官方拒绝——请在远端实例管理')
+    expect(ref.lines).toContain('远端行启动失败：spawn ENOENT')
+
+    const off = rowsOf('mcp', localRows, {
+      ...inventory,
+      mcp: [
+        { id: 'mcp-server-foo', name: 'foo', signature: 's0', summary: '', state: 'off', inherited: false },
+      ],
+    })[0]!.view(makeT())
+    expect(off.lines).toContain('远端行已停用')
   })
 
   it('插件行比版本号并组装层级 / 形态 / 版本元信息', () => {

@@ -18,7 +18,7 @@
 - 插件打包只走 `pnpm pack`，禁止自拼 tar——catalog:/workspace: 依赖 spec 靠它落成具体 range。
 - 实例端口由本插件选定并写进 systemd 单元，不用 `--port 0`；复用连接禁止重新探测端口。
 - 版本双口径不可混用：`/version` 自报与实例判定只用模块加载定格的快照（`localDshVersion` / `localPluginVersion`），部署对齐目标与漂移基准只用现读（`currentDshVersion`）。
-- 同步只往远端新增/覆盖，永不删除远端内容。
+- 同步只往远端新增/覆盖，永不删除远端内容（skills 的覆盖收敛为勾选技能清自己的目录后整体重写，替换边界只作用于勾选条目自身）；同步域的事实与写入全部经远端实例接口（官方网关 + 本插件远端路由），不经 ssh——ssh 只保留连接与部署域。
 - systemd 条件不满足（systemctl / loginctl 缺失、用户总线不可达、linger 开不了）显式报错，禁止 nohup 回退。
 
 ## 文档索引

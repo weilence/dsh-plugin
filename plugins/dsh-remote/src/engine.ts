@@ -28,13 +28,12 @@ import {
   type StoreFile,
 } from './connections'
 import {
+  collectSkillFiles,
   composeLocalRows,
-  foldSkillDigest,
-  mcpSummary,
-  parseMcpServers,
-  readLocalMcp,
+  mcpConfigToDraft,
+  scanMcpRows,
   type LocalPatchLayer,
-  type LocalMcpFile,
+  type SkillsRoot,
 } from './localenv'
 import {
   REMOTE_PLUGIN_NAME,
@@ -42,19 +41,30 @@ import {
   compareDshVersion,
   dshDrift,
   isLegacySelfName,
+  mcpRefKey,
+  mcpRowSummary,
   mcpSignature,
   accessHostDisplay,
   targetRequiresSecret,
+  PAYLOAD_PATH,
+  RESTART_INSTANCE_PATH,
+  SYNC_FACTS_PATH,
+  SYNC_PROMPT_PATH,
+  SYNC_SKILLS_PATH,
   type ConnOp,
   type ConnRow,
   type ConnState,
   type GatewayAnswer,
+  type McpServerDraft,
+  type InstanceRouteAnswer,
   type RegistryPluginInstall,
+  type RemoteFactsResponse,
   type RemoteInventoryResponse,
   type RemoteMcpFact,
   type RemotePluginFact,
   type RemotePromptFact,
   type RemoteSkillFact,
+  type SkillSyncPayload,
   type RunningHealth,
   type SaveRequest,
   type SshErrorKind,
@@ -63,17 +73,6 @@ import {
   type TestResponse,
   type VersionDrift,
 } from './shared'
-
-/** 远端读插件事实的内嵌脚本（remotePluginFacts 经 ssh 执行）：输出行
- *  `<name>\t<version>`（空串 = 读不到）。 */
-export const REMOTE_PLUGIN_FACTS_SCRIPT = [
-  'const fs = require("fs")',
-  'for (const n of process.argv.slice(1)) {',
-  '  let v = ""',
-  '  try { v = String(JSON.parse(fs.readFileSync(n + "/package.json", "utf8")).version ?? "") } catch {}',
-  '  console.log(n + "\\t" + v)',
-  '}',
-].join('\n')
 
 /** 标记行协议：远端探查命令以 `__KEY__<值>` 单行输出多个事实（值内换行由
  *  发送侧 tr 压平），一次建连拿全——Windows 无连接复用，必经探查从六次
@@ -105,6 +104,66 @@ interface GatewayChangeResult {
   pendingBuilds?: string[]
   bundle?: string
   version?: string
+}
+
+/** 远端 Connectors watchServers 首帧（官方 CustomServersList）里本插件消费的形状。 */
+export interface RemoteServersFrame {
+  /** 官方乐观并发 revision：saveServer 必须携带它，行被别人先改即 conflict。 */
+  revision: string
+  servers: RemoteMcpFact[]
+}
+
+/** 解析 watchServers 首帧；不可用（实例缺 configuration editor / plugin
+ *  manager / credentials / MCP manager）或形状不合回 null——按「无法比对」
+ *  降级，弹窗不阻断同步。raw 读不出的行签名记 null（该行无法比对）。 */
+export function parseRemoteServersFrame(value: unknown): RemoteServersFrame | null {
+  if (typeof value !== 'object' || value === null) return null
+  const list = value as { available?: unknown; revision?: unknown; servers?: unknown }
+  if (list.available !== true || typeof list.revision !== 'string' || !Array.isArray(list.servers))
+    return null
+  const servers: RemoteMcpFact[] = []
+  for (const item of list.servers) {
+    if (typeof item !== 'object' || item === null) return null
+    const view = item as Record<string, unknown>
+    if (typeof view.name !== 'string' || typeof view.id !== 'string') return null
+    const raw =
+      typeof view.raw === 'object' && view.raw !== null && !Array.isArray(view.raw)
+        ? (view.raw as Record<string, unknown>)
+        : null
+    const state = view.state === 'on' || view.state === 'off' || view.state === 'failed' ? view.state : 'off'
+    servers.push({
+      id: view.id,
+      name: view.name,
+      signature: raw === null ? null : mcpSignature(raw),
+      summary: raw === null ? '' : mcpRowSummary(raw),
+      state,
+      ...(state === 'failed' && typeof view.error === 'string' && view.error.length > 0
+        ? { error: view.error }
+        : {}),
+      inherited: view.inherited === true,
+    })
+  }
+  return { revision: list.revision, servers }
+}
+
+/** sync-facts 响应的宽容形状校验（远端同版本插件产出；畸形按不可比对降级）。 */
+function isRemoteFacts(value: unknown): value is RemoteFactsResponse {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as { skills?: unknown; prompts?: unknown }
+  const skills = record.skills
+  if (typeof skills !== 'object' || skills === null) return false
+  const rowsOf = skills as Record<string, unknown>
+  for (const key of ['user-dsh', 'user-agents'] as const) {
+    const rows = rowsOf[key]
+    if (!Array.isArray(rows)) return false
+    for (const row of rows) {
+      if (typeof row !== 'object' || row === null) return false
+      if (typeof (row as { name?: unknown }).name !== 'string') return false
+    }
+  }
+  const prompts = record.prompts
+  if (typeof prompts !== 'object' || prompts === null) return false
+  return typeof (prompts as { exists?: unknown }).exists === 'boolean'
 }
 
 /** `主.次.patch` 版本三元组。 */
@@ -240,12 +299,33 @@ export interface EngineDeps {
    *  换 Cookie 认证）。网络层失败直接 throw；RPC 信封级拒绝按 ok: false 返回，
    *  业务失败（安装失败 / build-blocked）在结果值内部表达。 */
   callGateway(accessUrl: string, method: string, args: Record<string, unknown>): Promise<GatewayAnswer>
-  pushTar(target: SshTarget, localRoot: string, remoteRoot: string, names?: readonly string[]): Promise<void>
-  /** 单文件二进制推送（tgz 落盘远端 payload 目录）。 */
+  /** 经访问地址打开远端实例官方流式网关的 WebSocket mux，取该逻辑流的首个
+   *  数据帧（MCP 同步的 Connectors 通道：watchServers 的清单 + revision）。
+   *  应答语义与 callGateway 同（ok: false = 协议级失败）。 */
+  gatewayStreamFirst(
+    accessUrl: string,
+    endpoint: string,
+    args: Record<string, unknown>,
+  ): Promise<GatewayAnswer>
+  /** 经访问地址调用远端实例里本插件自己注册的路由（与 /version 同一道实例
+   *  browser-auth 栅栏；MCP 之外的同步事实与写入走这里）。网络层失败直接
+   *  throw；HTTP 状态与应答原文交引擎解释。 */
+  instanceRoute(
+    accessUrl: string,
+    path: string,
+    payload: { json?: unknown; bytes?: Uint8Array },
+  ): Promise<InstanceRouteAnswer>
+  /** 收集勾选技能的全部文件（镜像指纹口径；skills 同步负载）。 */
+  collectSkillFiles(
+    root: SkillsRoot,
+    names: readonly string[],
+  ): Promise<{ name: string; files: { path: string; contentBase64: string }[] }[]>
+  /** 读本机文件字节（payload tgz 上传实例路由用）。 */
+  readFileBytes(path: string): Promise<Uint8Array>
+  /** 单文件二进制推送（tgz 落盘远端 payload 目录）——仅部署段自装用（同步域
+   *  的 payload 上传已切实例路由）。 */
   pushFile(target: SshTarget, localPath: string, remoteDir: string, fileName: string): Promise<void>
   readLocalLayers(): Promise<LocalPatchLayer[]>
-  /** 本机全局 MCP 档（~/.dsh/mcp.json）：原始条目 + 弹窗行。 */
-  readLocalMcp(): Promise<LocalMcpFile>
   scanSkills(): Promise<
     { key: 'user-dsh' | 'user-agents'; path: string; rows: { name: string; digest: string | null }[] }[]
   >
@@ -859,14 +939,16 @@ export class RemoteEngine {
 
   /** 手动重启远端实例（running 卡片常驻动作，POST /restart）：让已同步的插件
    *  内容立即生效，也覆盖健康检查未判死的排障场景。模块代码不经 HMR，重启是
-   *  内容即时生效的唯一途径——版本锚判定不会因内容漂移自动收敛，所以显式
-   *  stop 后走完整 runConnect（幂等、自带 settle / fail），与升级同一收尾形态。 */
+   *  内容即时生效的唯一途径——版本锚判定不会因内容漂移自动收敛，所以经远端
+   *  half 的重启路由触发后走完整 runConnect（幂等、自带 settle / fail），与
+   *  升级同一收尾形态。 */
   startRestartRemote(id: string): void {
     const connection = this.beginOp(id, { kind: 'restart' }, 'deploying')
     this.step(id, 'restart-instance', '重启远端实例')
     void (async () => {
       try {
-        await this.stopInstance(this.sshTargetOf(connection), id)
+        const running = this.runtimeOf(id).running
+        if (running !== null) await this.triggerRestart(running.accessUrl)
         await this.runConnect(connection)
       } catch (error) {
         this.fail(id, error)
@@ -1307,126 +1389,80 @@ export class RemoteEngine {
     runtime.running = { ...runtime.running, health }
   }
 
-  /** 远端一个 skills 根的技能内容指纹：find|sha256 管线一次取整根文件摘要，
-   *  host 侧按顶层段折成 name → digest（与 localenv.foldSkillDigest 同一折叠）。
-   *  hasher 缺失 / 命令失败回 null——该根全部按「无法比对」保守推送。
-   *  刻意不比 mtime / mode：声明语义只关心内容字节。 */
-  private async remoteSkillFacts(
-    target: SshTarget,
-    key: 'user-dsh' | 'user-agents',
-  ): Promise<RemoteSkillFact[] | null> {
-    const root = key === 'user-dsh' ? '~/.dsh/skills' : '~/.agents/skills'
-    const list = await this.deps.exec(
-      target,
-      `if cd ${root} 2>/dev/null; then if command -v sha256sum >/dev/null 2>&1; then find . -type f ! -path '*/.*' -print0 | xargs -0 sha256sum; elif command -v shasum >/dev/null 2>&1; then find . -type f ! -path '*/.*' -print0 | xargs -0 shasum -a 256; else echo __DSH_NO_HASHER__; fi; fi`,
-    )
-    if (list.code !== 0 || list.stdout.includes('__DSH_NO_HASHER__')) return null
-    const byName = new Map<string, { path: string; hash: string }[]>()
-    for (const line of list.stdout.split(/\r?\n/)) {
-      // sha256sum / shasum 输出形态：`<hash>  ./path`（二进制模式为 ` *./path`）
-      const match = /^([0-9a-f]{64})[ *]+(.+)$/.exec(line)
-      if (match === null) continue
-      const path = match[2].replace(/^\.\//, '')
-      const slash = path.indexOf('/')
-      const top = slash === -1 ? path : path.slice(0, slash)
-      const name = top.endsWith('.md') ? top.slice(0, -'.md'.length) : top
-      if (name.length === 0) continue
-      const files = byName.get(name) ?? []
-      files.push({ path, hash: match[1] })
-      byName.set(name, files)
-    }
-    return [...byName].map(([name, files]) => ({ name, digest: foldSkillDigest(files) }))
-  }
-
-  /** 远端插件事实：bundles 激活清单 + 激活插件的已装版本（一条 node 批量读，
-   *  部署前置保证远端有 node；脚本见 REMOTE_PLUGIN_FACTS_SCRIPT）。任一环节
-   *  失败回 null——按「无法比对」处理，同步侧保守安装。 */
-  private async remotePluginFacts(
-    target: SshTarget,
-    names: readonly string[],
-  ): Promise<RemotePluginFact[] | null> {
-    const pkg = `~/.dsh/profiles/${REMOTE_PROFILE}/package.json`
-    const current = await this.deps.exec(target, `cat ${pkg} 2>/dev/null || true`)
-    let bundles: string[]
+  /** 远端 half 的同步事实（skills 两根摘要 + 全局指令摘要）：远端实例里同版本
+   *  插件的 sync-facts 路由用远端视角扫描，指纹与本机折叠同函数同版本。路由
+   *  失败（含远端插件旧版的 404）按整体 null 降级——弹窗「无法比对」，写入
+   *  侧遇旧版会显式报错指引重连升级。 */
+  private async remoteAgentEnvFacts(accessUrl: string): Promise<RemoteFactsResponse | null> {
     try {
-      const parsed = JSON.parse(current.stdout) as { dsh?: { profile?: { bundles?: unknown } } }
-      const raw = parsed.dsh?.profile?.bundles
-      bundles = Array.isArray(raw) ? raw.filter((name): name is string => typeof name === 'string') : []
+      const answer = await this.deps.instanceRoute(accessUrl, SYNC_FACTS_PATH, {})
+      if (answer.status !== 200 || !isRemoteFacts(answer.json)) return null
+      return answer.json
     } catch {
       return null
     }
-    const facts = new Map<string, string | null>()
-    const probe = bundles.filter((name) => names.includes(name))
-    if (probe.length > 0) {
-      const read = await this.deps.exec(
-        target,
-        `cd ~/.dsh/profiles/${REMOTE_PROFILE}/node_modules && node -e ${shQuote(
-          REMOTE_PLUGIN_FACTS_SCRIPT,
-        )} ${probe.map((name) => shQuote(name)).join(' ')}`,
-        { timeoutMs: 60_000 },
-      )
-      if (read.code !== 0) return null
-      for (const line of read.stdout.split(/\r?\n/)) {
-        // 输出行形态：`<name>\t<version>`（version 空串 = 读不到）
-        const first = line.indexOf('\t')
-        if (first <= 0) continue
-        const version = line.slice(first + 1).trim()
-        facts.set(line.slice(0, first), version.length > 0 ? version : null)
-      }
-    }
-    return bundles.map((name) => ({ name, version: facts.get(name) ?? null }))
   }
 
-  /** 远端全局指令文件事实：单文件 sha256（sha256sum / shasum 择一，文件缺失打
-   *  __ABSENT__ 哨兵、hasher 缺失打 __NO_HASHER__）。命令失败回 null——按
-   *  「无法比对」处理，同步侧保守推送。仅需 ssh 可达（同 skills / MCP）。 */
-  private async remotePromptFact(target: SshTarget): Promise<RemotePromptFact | null> {
-    const file = '~/.dsh/AGENTS.md'
-    const out = await this.deps.exec(
-      target,
-      `f=${file}; if [ ! -f "$f" ]; then echo __ABSENT__; elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$f"; else echo __NO_HASHER__; fi`,
-    )
-    if (out.code !== 0) return null
-    const text = out.stdout.trim()
-    if (text === '__NO_HASHER__') return null
-    if (text === '__ABSENT__') return { exists: false, digest: null }
-    const hash = /^([0-9a-f]{64})\b/.exec(text)
-    return hash === null ? null : { exists: true, digest: hash[1] }
+  /** 远端插件事实：官方 pluginManager.listBundles 一次取激活选择 + 已装版本
+   *  （口径优于 ssh 时代的 bundles 清单 + node 读版本）。只列激活中的 bundle
+   *  （enabled）——未激活按 absent（与旧 bundles 口径一致）。通道失败按 null
+   *  降级——弹窗「无法比对」，同步侧保守安装。 */
+  private async remotePluginFacts(accessUrl: string): Promise<RemotePluginFact[] | null> {
+    const answer = await this.deps.callGateway(accessUrl, 'pluginManager/listBundles', {})
+    if (!answer.ok || !Array.isArray(answer.value)) return null
+    const facts: RemotePluginFact[] = []
+    for (const bundle of answer.value) {
+      if (typeof bundle !== 'object' || bundle === null) continue
+      const info = bundle as { enabled?: unknown; name?: unknown; version?: unknown }
+      if (info.enabled !== true || typeof info.name !== 'string') continue
+      facts.push({ name: info.name, version: typeof info.version === 'string' ? info.version : null })
+    }
+    return facts
+  }
+
+  /** 远端 Connectors 行事实：实例运行时经流式网关取 watchServers 首帧（MCP
+   *  徽标的判定源）；实例未运行、通道失败或清单不可用都回 null——按「无法
+   *  比对」降级（同步只新增/覆盖，无删除风险）。 */
+  private async remoteMcpFacts(id: string): Promise<RemoteMcpFact[] | null> {
+    const running = this.runtimeOf(id).running
+    if (running === null) return null
+    const answer = await this.deps.gatewayStreamFirst(running.accessUrl, 'connectors/watchServers', {})
+    if (!answer.ok) return null
+    const frame = parseRemoteServersFrame(answer.value)
+    return frame === null ? null : frame.servers
   }
 
   /** POST /remote-inventory：同步弹窗的徽标判定源（远端四类条目的事实）。
    *  读侧任一环节失败按该类 null 降级——弹窗按「无法比对」渲染但不阻断同步
-   *  （只有新增/覆盖，无删除风险）；ssh 连接级失败仍抛（路由转 5xx，弹窗提示）。 */
+   *  （只有新增/覆盖，无删除风险）。skills / prompts 经远端 half 的同步事实路由，
+   *  MCP 经官方 connectors 流、插件经官方 pluginManager——全部挂在运行中的远端
+   *  实例上，实例未运行时四类事实为 null；同步域不走 ssh。 */
   async remoteInventory(id: string): Promise<RemoteInventoryResponse> {
     await this.load()
-    const connection = this.connectionOf(id)
-    this.ensureSecret(connection)
-    const target = this.sshTargetOf(connection)
-    const skills = {
-      'user-dsh': await this.remoteSkillFacts(target, 'user-dsh'),
-      'user-agents': await this.remoteSkillFacts(target, 'user-agents'),
+    const running = this.runtimeOf(id).running
+    let skills: Record<'user-dsh' | 'user-agents', RemoteSkillFact[] | null> = {
+      'user-dsh': null,
+      'user-agents': null,
     }
-    const mcpFileText = await this.deps.exec(target, 'cat ~/.dsh/mcp.json 2>/dev/null || true')
-    let mcp: RemoteMcpFact[] | null = []
-    if (mcpFileText.stdout.trim().length > 0) {
-      try {
-        const { entries } = parseMcpServers(mcpFileText.stdout)
-        mcp = [...entries].map(([name, entry]) => ({
-          name,
-          signature: mcpSignature(entry),
-          summary: mcpSummary(entry),
-        }))
-      } catch {
-        // 远端文件结构坏：无法比对（写入侧 doMcpSync 会显式失败并报原因）
-        mcp = null
+    let prompts: RemotePromptFact | null = null
+    let mcp: RemoteMcpFact[] | null = null
+    let plugins: RemotePluginFact[] | null = null
+    if (running !== null) {
+      const accessUrl = running.accessUrl
+      const [facts, pluginFacts] = await Promise.all([
+        this.remoteAgentEnvFacts(accessUrl),
+        this.remotePluginFacts(accessUrl),
+      ])
+      if (facts !== null) {
+        skills = {
+          'user-dsh': facts.skills['user-dsh'].map((row) => ({ name: row.name, digest: row.digest })),
+          'user-agents': facts.skills['user-agents'].map((row) => ({ name: row.name, digest: row.digest })),
+        }
+        prompts = { exists: facts.prompts.exists, digest: facts.prompts.digest }
       }
+      plugins = pluginFacts
+      mcp = await this.remoteMcpFacts(id)
     }
-    const { pluginRows } = await composeLocalRows(await this.deps.readLocalLayers())
-    const plugins = await this.remotePluginFacts(
-      target,
-      pluginRows.map((row) => row.name),
-    )
-    const prompts = await this.remotePromptFact(target)
     return { skills, mcp, plugins, prompts }
   }
 
@@ -1457,13 +1493,13 @@ export class RemoteEngine {
         if (kind === 'skills') await this.doSkillsSync(id, selected)
         else if (kind === 'mcp') await this.doMcpSync(id, selected)
         else if (kind === 'plugins') {
-          // 自身被同步：装完显式重启实例加载新代码——stop + 完整 runConnect
-          // （幂等、自带 settle / fail），同步操作以它收尾，不再二次 settle
+          // 自身被同步：装完显式重启实例加载新代码——远端路由触发重启 + 完整
+          // runConnect（幂等、自带 settle / fail），同步操作以它收尾，不再二次 settle
           if (await this.doPluginSync(id, selected, registryInstall, approveBuilds)) {
             this.step(id, 'restart-instance', REMOTE_PLUGIN_NAME)
-            const connection = this.connectionOf(id)
-            await this.stopInstance(this.sshTargetOf(connection), id)
-            await this.runConnect(connection)
+            const running = this.runtimeOf(id).running
+            if (running !== null) await this.triggerRestart(running.accessUrl)
+            await this.runConnect(this.connectionOf(id))
             return
           }
         } else await this.doPromptSync(id, selected)
@@ -1474,21 +1510,62 @@ export class RemoteEngine {
     })()
   }
 
-  /** Skills 同步：提交即执行——勾选项按根打包推送（弹窗判定是事实源，勾选
-   *  已一致项即强制重推）；未勾选不动——同步只往远端新增/覆盖，不删除远端
-   *  内容。 */
+  /** 调远端 half 的同步路由：200 → JSON 应答；404 = 远端实例里的插件是旧版
+   *  （没有该路由）→ 显式报错指引重连升级；其余状态按显式失败（原文进
+   *  detail）。同步域的事实 / 写入全走这里，不经 ssh。 */
+  private async instanceJson(
+    id: string,
+    accessUrl: string,
+    path: string,
+    payload: { json?: unknown; bytes?: Uint8Array },
+  ): Promise<unknown> {
+    const answer = await this.deps.instanceRoute(accessUrl, path, payload)
+    if (answer.status === 200) return answer.json
+    if (answer.status === 404) {
+      throw new SshFailure(
+        'gateway-failed',
+        `远端实例里的 dsh-remote 插件是旧版本，没有 ${path} 接口：请重连一次（部署段会把远端插件升级到本机版本）后重试`,
+      )
+    }
+    throw new SshFailure(
+      'remote-cmd-failed',
+      `远端接口 ${path} 失败（HTTP ${answer.status}）：${answer.text}`,
+    )
+  }
+
+  /** 经远端 half 触发实例重启（远端本地 systemctl restart，先应答后执行）——
+   *  自身同步装毕与手动重启的重启触发不走 ssh；应答未及送达即断开属预期。 */
+  private async triggerRestart(accessUrl: string): Promise<void> {
+    try {
+      await this.deps.instanceRoute(accessUrl, RESTART_INSTANCE_PATH, {})
+    } catch {
+      // 连接随重启重置属预期：runConnect 收尾会重新装配并等待就绪
+    }
+  }
+
+  /** Skills 同步：提交即执行——勾选技能经远端 half 的同步路由按技能清自己的
+   *  目录后整体重写（弹窗判定是事实源，勾选已一致项即强制重推）；未勾选与
+   *  远端独有技能不动——同步只往远端新增/覆盖。远端实例必须运行态（路由挂在
+   *  实例进程上）。 */
   private async doSkillsSync(id: string, selected: ReadonlySet<string>): Promise<void> {
     const runtime = this.runtimeOf(id)
-    const connection = this.connectionOf(id)
+    if (runtime.running === null) {
+      throw new SshFailure(
+        'gateway-failed',
+        '远端实例未运行：Skills 同步经远端实例里 dsh-remote 的同步接口（挂在该实例进程上），请先连接远端再同步',
+      )
+    }
+    const accessUrl = runtime.running.accessUrl
     const next: Record<string, string[]> = {}
     let pushed = 0
     for (const root of await this.deps.scanSkills()) {
-      const remoteRoot = root.key === 'user-dsh' ? '~/.dsh/skills' : '~/.agents/skills'
       const chosen = root.rows.filter((row) => selected.has(row.name)).map((row) => row.name)
       next[root.key] = chosen
       if (chosen.length > 0) {
         this.step(id, 'push', `${root.key} ${chosen.length} 项`)
-        await this.deps.pushTar(this.sshTargetOf(connection), root.path, remoteRoot, chosen)
+        const entries = await this.deps.collectSkillFiles(root, chosen)
+        const payload: SkillSyncPayload = { root: root.key, entries }
+        await this.instanceJson(id, accessUrl, SYNC_SKILLS_PATH, { json: payload })
         pushed += chosen.length
       }
     }
@@ -1497,57 +1574,81 @@ export class RemoteEngine {
     runtime.lastSync.skills = { at: this.deps.now(), pushed }
   }
 
-  /** MCP 同步：提交即执行——本机全局 mcp.json 的选中条目合并进远端同一文件
-   *  （Map 原位覆盖保键序，远端独有条目与顶层其他键不动——只新增/覆盖，
-   *  永不删除；勾选已一致条目即强制重写，写入幂等）。工作区档是目录特定，
-   *  不参与跨机同步。远端文件解析不了（结构坏）时显式中止：盲覆盖会毁掉
-   *  用户手写的其余条目。 */
-  private async doMcpSync(id: string, selected: ReadonlySet<string>): Promise<void> {
+  /** MCP 同步：提交即执行——勾选行逐台经远端实例官方 Connectors 写为
+   *  `mcp-server-<名称>` 行（saveServer：行 schema 校验、凭据处理、revision
+   *  乐观并发、写入即挂载都是官方语义），远端已有同凭据前缀名的行走编辑、
+   *  否则新建；不调 removeServer——只新增/覆盖，永不删除。逐台串行、一台
+   *  失败不影响其余台（失败汇总进错误摘要，成功台照常记 lastSync）。不可
+   *  同步行（凭据引用 / OAuth / 表单外字段 / 配置不合法）引擎侧再守一道——
+   *  勾选随请求直传不信任面板。远端实例必须运行态（通道挂在实例进程上）。 */
+  private async doMcpSync(id: string, selectedIn: ReadonlySet<string>): Promise<void> {
     const runtime = this.runtimeOf(id)
-    const connection = this.connectionOf(id)
-    const local = await this.deps.readLocalMcp()
-    const chosen = [...local.entries].filter(([name]) => selected.has(name))
-    const installed = chosen.map(([name]) => name)
-
-    if (chosen.length > 0) {
-      const remoteFile = '~/.dsh/mcp.json'
-      this.step(id, 'read-remote', remoteFile)
-      const current = await this.deps.exec(
-        this.sshTargetOf(connection),
-        `cat ${remoteFile} 2>/dev/null || true`,
+    if (runtime.running === null) {
+      throw new SshFailure(
+        'gateway-failed',
+        '远端实例未运行：MCP 同步经远端实例的官方 Connectors 通道（挂在该实例进程上），请先连接远端再同步 MCP',
       )
-      let remote: { rootExtras: Record<string, unknown>; entries: Map<string, Record<string, unknown>> }
+    }
+    const accessUrl = runtime.running.accessUrl
+    const rows = scanMcpRows(await this.deps.readLocalLayers())
+    const byName = new Map(rows.filter((row) => row.unsupported === undefined).map((row) => [row.name, row]))
+    const selected = [...selectedIn].filter((name) => byName.has(name))
+
+    const installed: string[] = []
+    const failures: string[] = []
+    for (const name of selected) {
+      const row = byName.get(name)
+      if (row === undefined) continue
+      this.step(id, 'write-remote', name)
       try {
-        remote = parseMcpServers(current.stdout.trim().length === 0 ? null : current.stdout)
+        await this.gatewaySaveServer(accessUrl, mcpConfigToDraft(row.config))
+        installed.push(name)
       } catch (error) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端 ${remoteFile} 解析失败，中止覆盖：${error instanceof Error ? error.message : String(error)}`,
-          mergedOutput('', current.stdout),
-        )
+        failures.push(`${name}：${error instanceof Error ? error.message : String(error)}`)
       }
-
-      this.step(id, 'merge', `${chosen.length} 条`)
-      for (const [name, entry] of chosen) remote.entries.set(name, entry)
-      const next = { ...remote.rootExtras, mcpServers: Object.fromEntries(remote.entries) }
-
-      this.step(id, 'write-remote')
-      const write = await this.deps.exec(
-        this.sshTargetOf(connection),
-        `cat > ${remoteFile}.tmp-dsh-remote && mv ${remoteFile}.tmp-dsh-remote ${remoteFile}`,
-        { stdin: `${JSON.stringify(next, null, 2)}\n` },
-      )
-      if (write.code !== 0)
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端 mcp.json 写入失败：${write.stderr.trim()}`,
-          mergedOutput('', write.stderr),
-        )
     }
 
     this.store.manifest[id] = { ...this.manifestOf(id), mcp: installed }
     await this.persist()
     runtime.lastSync.mcp = { at: this.deps.now(), installed }
+    if (failures.length > 0) {
+      throw new SshFailure(
+        'gateway-failed',
+        `远端写入 ${failures.length} 个 MCP 条目失败：${failures.join('；')}`,
+      )
+    }
+  }
+
+  /**
+   * 经官方 Connectors 网关写一个服务器行（saveServer）。每台写入前现取
+   * watchServers 首帧拿 revision（多台串行时逐台现取，不用过期 revision——
+   * 官方导入器同款序列）；远端已有同凭据前缀名（大小写 / - / _ 等价）的行按
+   * 其 id 编辑、否则新建。首帧之后行被别人先改即 conflict：重取一帧重试一次，
+   * 再冲突原样上抛；refused（schema / 校验拒绝）不重试。
+   */
+  private async gatewaySaveServer(accessUrl: string, draft: McpServerDraft): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      const frame = await this.deps.gatewayStreamFirst(accessUrl, 'connectors/watchServers', {})
+      if (!frame.ok) {
+        throw new SshFailure('gateway-failed', `远端 Connectors 清单读取失败：${frame.code} ${frame.message}`)
+      }
+      const servers = parseRemoteServersFrame(frame.value)
+      if (servers === null) {
+        throw new SshFailure(
+          'gateway-failed',
+          '远端 Connectors 清单不可用（实例缺 configuration editor / plugin manager / credentials / MCP manager）',
+        )
+      }
+      const existing = servers.servers.find((fact) => mcpRefKey(fact.name) === mcpRefKey(draft.name))
+      const args: Record<string, unknown> =
+        existing === undefined
+          ? { draft, revision: servers.revision }
+          : { draft, revision: servers.revision, id: existing.id }
+      const saved = await this.deps.callGateway(accessUrl, 'connectors/saveServer', args)
+      if (saved.ok) return
+      if (saved.code === 'connectors/conflict' && attempt === 0) continue
+      throw new SshFailure('gateway-failed', `远端写入 MCP 条目被拒绝（${saved.code}）：${saved.message}`)
+    }
   }
 
   /** 插件同步：提交即安装（弹窗判定是事实源，勾选已一致项即强制重推）——
@@ -1594,11 +1695,16 @@ export class RemoteEngine {
         }
         this.step(id, 'push', row.name)
         const packed = await this.deps.packPackage(row.root)
-        await this.deps.pushFile(
-          this.sshTargetOf(connection),
-          packed.path,
-          '~/.dsh/dsh-remote/payload',
-          packed.fileName,
+        // payload 上传走远端 half 的路由（附同包其他版本清理——当前文件保留，
+        // package.json 的 file: spec 持续引用它；版本段锚定数字：
+        // @weilence/dsh-mcp 不误删 @weilence/dsh-mcp-x 的文件）
+        const flat = row.name.replace(/^@/, '').replace(/\//g, '-')
+        const bytes = await this.deps.readFileBytes(packed.path)
+        await this.instanceJson(
+          id,
+          accessUrl,
+          `${PAYLOAD_PATH}?name=${encodeURIComponent(packed.fileName)}&pkg=${encodeURIComponent(flat)}`,
+          { bytes },
         )
         // 网关 spec 必须是远端视角的绝对路径（不经 shell，`~` 不展开）
         spec = `${runtime.remoteHome}/.dsh/dsh-remote/payload/${packed.fileName}`
@@ -1609,16 +1715,6 @@ export class RemoteEngine {
       const install = await this.gatewayInstall(id, accessUrl, spec, row.name, approveBuilds)
       if (!install) {
         throw new SshFailure('remote-cmd-failed', `远端安装 ${row.name} 失败：远端网关未确认安装结果`)
-      }
-      if (viaPush) {
-        // 当前文件必须保留：package.json 的 file: spec 持续指向它，pnpm 后续任何
-        // add/install 都会重读全部 file: 依赖——只清同包其他版本（装完即无人引用）。
-        // 版本段锚定数字：@weilence/dsh-mcp 不误删 @weilence/dsh-mcp-x 的文件。
-        const flat = row.name.replace(/^@/, '').replace(/\//g, '-')
-        await this.deps.exec(
-          this.sshTargetOf(connection),
-          `find ~/.dsh/dsh-remote/payload -maxdepth 1 -name '${flat}-[0-9]*.tgz' ! -name '${spec.split('/').pop()}' -delete || true`,
-        )
       }
       installed.push(row.name)
     }
@@ -1699,32 +1795,26 @@ export class RemoteEngine {
     )
   }
 
-  /** 全局指令同步：提交即推送（tmp+mv 原子落盘远端 ~/.dsh/AGENTS.md）；未勾选不动。
-   *  远端实例由 dsh-agent-instructions 原生加载（无需装任何插件），下一次尚未
-   *  开始的模型步骤组装时读取新内容。 */
+  /** 全局指令同步：提交即推送（经远端 half 的同步路由原子落盘远端
+   *  ~/.dsh/AGENTS.md）；未勾选不动。远端实例由 dsh-agent-instructions 原生
+   *  加载（无需装任何插件），下一次尚未开始的模型步骤组装时读取新内容。远端
+   *  实例必须运行态（路由挂在实例进程上）。 */
   private async doPromptSync(id: string, selected: ReadonlySet<string>): Promise<void> {
     const runtime = this.runtimeOf(id)
-    const connection = this.connectionOf(id)
+    if (runtime.running === null) {
+      throw new SshFailure(
+        'gateway-failed',
+        '远端实例未运行：全局指令同步经远端实例里 dsh-remote 的同步接口（挂在该实例进程上），请先连接远端再同步',
+      )
+    }
     const content = await this.deps.readPrompt()
     if (content === null) {
       throw new SshFailure('unknown', '本机没有全局指令文件（~/.dsh/AGENTS.md），无可同步')
     }
     let pushed = false
     if (selected.size > 0) {
-      const target = '~/.dsh/AGENTS.md'
       this.step(id, 'push', 'AGENTS.md')
-      const write = await this.deps.exec(
-        this.sshTargetOf(connection),
-        `mkdir -p ~/.dsh && cat > ${target}.tmp-dsh-remote && mv ${target}.tmp-dsh-remote ${target}`,
-        { stdin: content },
-      )
-      if (write.code !== 0) {
-        throw new SshFailure(
-          'remote-cmd-failed',
-          `远端提示词写入失败：${write.stderr.trim()}`,
-          mergedOutput('', write.stderr),
-        )
-      }
+      await this.instanceJson(id, runtime.running.accessUrl, SYNC_PROMPT_PATH, { json: { content } })
       pushed = true
     }
     this.store.manifest[id] = { ...this.manifestOf(id), prompts: pushed }

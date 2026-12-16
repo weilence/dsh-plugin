@@ -13,7 +13,6 @@ import {
   BusyError,
   parseToolProbe,
   RemoteEngine,
-  REMOTE_PLUGIN_FACTS_SCRIPT,
   SecretRequiredError,
   type EngineDeps,
   type InstanceVersion,
@@ -21,12 +20,14 @@ import {
 import type { SshResult, SshTarget } from '../../src/ssh'
 import { emptyPatchDoc, parsePatchDoc } from '../../src/patchDoc'
 import { readStore, writeStore } from '../../src/connections'
-import { foldSkillDigest, mcpSummary, type LocalPatchLayer, type LocalMcpFile } from '../../src/localenv'
+import { foldSkillDigest, type LocalPatchLayer } from '../../src/localenv'
 import {
   mcpSignature,
   type GatewayAnswer,
   type RegistryPluginInstall,
   type SaveRequest,
+  type SkillSyncPayload,
+  type SyncKind,
 } from '../../src/shared'
 
 interface Recorded {
@@ -90,8 +91,6 @@ interface FakeOptions {
   respond?: (command: string) => SshResult | Promise<SshResult> | undefined
   profilePatch?: string
   homePatch?: string
-  /** 本机全局 mcp.json 的 mcpServers 条目（MCP 同步源）。 */
-  localMcp?: Record<string, Record<string, unknown>>
   /** profile 层所在目录（registry 包实体定位在层内 node_modules 下）。 */
   layerDir?: string
   /** 层 package.json 的 dependencies（install 形态判定依据）。 */
@@ -116,6 +115,18 @@ interface FakeOptions {
   healthCheck?: (attempt: number) => boolean
   /** 远端官方网关应答（插件同步的安装通道）；缺省一律 applied（安装成功）。 */
   gateway?: (method: string, args: Record<string, unknown>) => GatewayAnswer
+  /** 远端流式网关（connectors/watchServers 首帧）应答；函数形式按调用次序变化
+   *  （conflict 重试用例），缺省一律不可用帧（MCP 用例自行提供）。 */
+  stream?: (attempt: number) => GatewayAnswer
+  /** 远端 half 同步路由应答；缺省 200（成功，与旧 pushFile 缺省一致）。 */
+  instance?: (
+    path: string,
+    payload: { json?: unknown; bytes?: Uint8Array },
+  ) => {
+    status: number
+    json: unknown
+    text: string
+  }
   /** 实例端口的 TCP 可达性（健康检查失败后的网络/实例分流）；缺省恒可达。 */
   instanceReachable?: (host: string, port: number) => boolean
   /** 引擎时钟（心跳节流与退避的判定依据）；缺省恒定——心跳用例传可推进的假时钟。 */
@@ -124,11 +135,11 @@ interface FakeOptions {
 
 function makeDeps(options: FakeOptions = {}) {
   const calls: Recorded[] = []
-  const tarPushes: { target: SshTarget; localRoot: string; remoteRoot: string; names?: readonly string[] }[] =
-    []
   const filePushes: { target: SshTarget; localPath: string; remoteDir: string; fileName: string }[] = []
   const packedRoots: string[] = []
   const gatewayCalls: { method: string; args: Record<string, unknown> }[] = []
+  const streamCalls: { endpoint: string; args: Record<string, unknown> }[] = []
+  const instanceCalls: { path: string; payload: { json?: unknown; bytes?: Uint8Array } }[] = []
   const reachableCalls: { host: string; port: number }[] = []
   let packCount = 0
   let versionAttempt = 0
@@ -162,8 +173,10 @@ function makeDeps(options: FakeOptions = {}) {
       healthAttempt += 1
       return options.healthCheck === undefined ? true : options.healthCheck(healthAttempt)
     },
-    async pushTar(target, localRoot, remoteRoot, names) {
-      tarPushes.push({ target, localRoot, remoteRoot, names })
+    async instanceRoute(_accessUrl, path, payload) {
+      instanceCalls.push({ path, payload })
+      if (options.instance !== undefined) return options.instance(path, payload)
+      return { status: 200, json: {}, text: '' }
     },
     async callGateway(_accessUrl, method, args) {
       gatewayCalls.push({ method, args })
@@ -173,21 +186,13 @@ function makeDeps(options: FakeOptions = {}) {
         value: { application: 'applied', changed: true, stage: 'enable', target: '' },
       }
     },
+    async gatewayStreamFirst(_accessUrl, endpoint, args) {
+      streamCalls.push({ endpoint, args })
+      if (options.stream !== undefined) return options.stream(streamCalls.length)
+      return { ok: false as const, code: 'gateway-stream', message: '测试未提供流应答' }
+    },
     async pushFile(target, localPath, remoteDir, fileName) {
       filePushes.push({ target, localPath, remoteDir, fileName })
-    },
-    readLocalMcp: async (): Promise<LocalMcpFile> => {
-      const entries = new Map(Object.entries(options.localMcp ?? {}))
-      return {
-        file: '/home/mcp.json',
-        rootExtras: {},
-        entries,
-        rows: [...entries].map(([name, entry]) => ({
-          name,
-          summary: mcpSummary(entry),
-          signature: mcpSignature(entry),
-        })),
-      }
     },
     readLocalLayers: async () => {
       const docOf = (text: string | undefined) => (text === undefined ? emptyPatchDoc() : parsePatchDoc(text))
@@ -208,6 +213,12 @@ function makeDeps(options: FakeOptions = {}) {
       return layers
     },
     scanSkills: async () => options.skills ?? [],
+    collectSkillFiles: async (_root, names) =>
+      names.map((name) => ({
+        name,
+        files: [{ path: `${name}/SKILL.md`, contentBase64: Buffer.from(`${name}:body`).toString('base64') }],
+      })),
+    readFileBytes: async () => new Uint8Array([1, 2, 3]),
     readPrompt: async () => options.prompt ?? null,
     currentDshVersion: async () => currentDsh,
     localPluginVersion: options.localPluginVersion === undefined ? '0.1.0' : options.localPluginVersion,
@@ -226,8 +237,9 @@ function makeDeps(options: FakeOptions = {}) {
   return {
     deps,
     calls,
-    tarPushes,
     gatewayCalls,
+    streamCalls,
+    instanceCalls,
     filePushes,
     reachableCalls,
     packedRoots: () => packedRoots,
@@ -649,17 +661,108 @@ describe('RemoteEngine', () => {
     expect(fake.calls.some((call) => call.command.includes('npm install -g'))).toBe(false)
   })
 
-  const REMOTE_MCP_JSON = `${JSON.stringify(
+  /** 本机 MCP 行的两层 patch 夹具：demo / samesrv / hand 三行可同步行。 */
+  const MCP_PATCH = [
+    '- insert:',
+    '    - id: mcp-server-demo',
+    "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+    '      config:',
+    '        serverName: demo',
+    '        transport: stdio',
+    '        command: node',
+    '        args: [server.js]',
+    '- insert:',
+    '    - id: mcp-server-samesrv',
+    "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+    '      config:',
+    '        serverName: samesrv',
+    '        transport: stdio',
+    '        command: npx',
+    '- insert:',
+    '    - id: mcp-server-hand',
+    "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+    '      config:',
+    '        serverName: hand',
+    '        transport: stdio',
+    '        command: new-cmd',
+  ].join('\n')
+
+  /** 远端 watchServers 首帧的行清单：demo 配置不同、samesrv 已一致、remote-only 远端独有。 */
+  const remoteServers = (): unknown[] => [
     {
-      $schema: 'https://dsh.dev/mcp.schema.json',
-      mcpServers: {
-        demo: { command: 'npx' },
-        'remote-only': { command: 'keep-cmd' },
-      },
+      id: 'mcp-server-demo',
+      name: 'demo',
+      raw: { serverName: 'demo', transport: 'stdio', command: 'npx' },
+      state: 'on',
+      inherited: false,
     },
-    null,
-    2,
-  )}\n`
+    {
+      id: 'mcp-server-samesrv',
+      name: 'samesrv',
+      raw: { serverName: 'samesrv', transport: 'stdio', command: 'npx' },
+      state: 'on',
+      inherited: false,
+    },
+    {
+      id: 'mcp-server-remote-only',
+      name: 'remote-only',
+      raw: { serverName: 'remote-only', transport: 'stdio', command: 'keep-cmd' },
+      state: 'on',
+      inherited: false,
+    },
+  ]
+
+  const frameOf = (servers: unknown[], revision = 'rev-1'): unknown => ({
+    available: true,
+    revision,
+    servers,
+  })
+
+  const streamOf =
+    (servers: unknown[]): FakeOptions['stream'] =>
+    () => ({
+      ok: true as const,
+      value: frameOf(servers),
+    })
+
+  /** 同步用例的公共前置：连接到 running（同步域的事实与写入都挂在远端实例
+   *  进程上，GUI 的同步入口本就引导先连接），触发同步并等待收尾；连接阶段的
+   *  命令与网关记录在进同步前清空，用例只面对同步段。 */
+  async function syncConnected(
+    kind: SyncKind,
+    names: readonly string[],
+    options: FakeOptions = {},
+    registryInstall?: RegistryPluginInstall,
+    approveBuilds?: readonly string[],
+  ): Promise<void> {
+    makeEngine({
+      ...options,
+      respond: (command) => {
+        const scripted = options.respond?.(command)
+        if (scripted !== undefined) return scripted
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    fake.calls.length = 0
+    fake.gatewayCalls.length = 0
+    fake.streamCalls.length = 0
+    fake.instanceCalls.length = 0
+    engine.startSync('dev-box', kind, [...names], registryInstall, approveBuilds)
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+  }
+
+  /** MCP 同步用例的公共前置（连接后触发 MCP 同步并等待收尾）。 */
+  async function syncMcp(names: readonly string[], options: FakeOptions = {}): Promise<void> {
+    return syncConnected('mcp', names, options)
+  }
 
   it('connect：部署段直通 → start → poll token → access → health → running（连接路径零同步）', async () => {
     makeEngine({
@@ -698,7 +801,7 @@ describe('RemoteEngine', () => {
       health: null,
     })
     // 连接路径零同步动作：skills 只在手动「同步 skills」时推送
-    expect(fake.tarPushes).toEqual([])
+    expect(fake.instanceCalls).toEqual([])
     expect(state.lastSync.skills).toBeNull()
   })
 
@@ -1580,77 +1683,146 @@ describe('RemoteEngine', () => {
     expect(engine.stateOf('dev-box').phase).toBe('running')
   })
 
-  it('sync mcp：选中条目合并进远端 mcp.json（同名覆盖、远端独有条目与顶层键保留、键序稳定）', async () => {
-    makeEngine({
-      localMcp: {
-        demo: { command: 'node', args: ['server.js'] },
-        samesrv: { command: 'npx' },
-        hand: { command: 'new-cmd' },
-      },
-      respond: (command) => {
-        // 远端：demo 配置不同（npx vs 本机 node）、samesrv 完全一致、remote-only 远端独有
-        if (command.includes('cat ~/.dsh/mcp.json')) return { code: 0, stdout: REMOTE_MCP_JSON, stderr: '' }
-        return undefined
+  it('sync mcp：逐台经官方 Connectors 写行——远端已有前缀等价名行走编辑、否则新建；远端独有条目零接触', async () => {
+    await syncMcp(['demo', 'samesrv', 'hand'], {
+      profilePatch: MCP_PATCH,
+      stream: streamOf(remoteServers()),
+    })
+    // 每台写入前现取 watchServers 首帧（多台串行不用过期 revision，官方导入器同款）
+    expect(fake.streamCalls.map((call) => call.endpoint)).toEqual([
+      'connectors/watchServers',
+      'connectors/watchServers',
+      'connectors/watchServers',
+    ])
+    const saves = fake.gatewayCalls.filter((call) => call.method === 'connectors/saveServer')
+    expect(saves).toHaveLength(3)
+    // 远端已有 demo（配置不同）与 samesrv（已一致也照写）：带其行 id 编辑
+    expect(saves[0]?.args).toMatchObject({
+      revision: 'rev-1',
+      id: 'mcp-server-demo',
+      draft: { name: 'demo', transport: 'stdio', command: 'node', args: ['server.js'], auth: 'none' },
+    })
+    expect(saves[1]?.args).toMatchObject({
+      id: 'mcp-server-samesrv',
+      draft: { name: 'samesrv', command: 'npx' },
+    })
+    // hand 远端没有：新建（不带 id）
+    expect(saves[2]?.args).toEqual({
+      revision: 'rev-1',
+      draft: {
+        name: 'hand',
+        transport: 'stdio',
+        url: '',
+        headers: [],
+        command: 'new-cmd',
+        args: [],
+        env: [],
+        cwd: '',
+        auth: 'none',
+        token: '',
+        clientId: '',
+        scope: '',
       },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'mcp', ['demo', 'samesrv', 'hand'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    const write = fake.calls.find((call) => call.command.includes('cat > ~/.dsh/mcp.json'))
-    expect(write).toBeDefined()
-    const merged = JSON.parse(String(write?.stdin)) as {
-      $schema: string
-      mcpServers: Record<string, { command: string }>
-    }
-    // 选中条目全量写入：demo 换成本机配置；samesrv 内容一致也强制重写；hand 新增
-    expect(merged.mcpServers.demo).toEqual({ command: 'node', args: ['server.js'] })
-    expect(merged.mcpServers.samesrv).toEqual({ command: 'npx' })
-    expect(merged.mcpServers.hand).toEqual({ command: 'new-cmd' })
-    // 远端独有条目与顶层其他键不动（只新增/覆盖，永不删除）
-    expect(merged.mcpServers['remote-only']).toEqual({ command: 'keep-cmd' })
-    expect(merged.$schema).toBe('https://dsh.dev/mcp.schema.json')
-    // 键序稳定：已有条目原位覆盖、新条目追加在末尾
-    expect(Object.keys(merged.mcpServers)).toEqual(['demo', 'remote-only', 'samesrv', 'hand'])
     expect(engine.stateOf('dev-box').lastSync.mcp).toMatchObject({ installed: ['demo', 'samesrv', 'hand'] })
     expect((await readStore(home)).manifest['dev-box'].mcp).toEqual(['demo', 'samesrv', 'hand'])
+    // MCP 同步不再触碰 ssh 侧任何文件（旧 mcp.json 通道已删）
+    expect(fake.calls.some((call) => call.command.includes('mcp.json'))).toBe(false)
   })
 
-  it('sync mcp：已一致勾选提交 → 强制重写写盘；取消全部勾选 → 远端零动作；远端文件坏 → 显式中止', async () => {
-    const identical = `${JSON.stringify({ mcpServers: { demo: { command: 'npx' } } }, null, 2)}\n`
-    makeEngine({
-      localMcp: { demo: { command: 'npx' } },
-      respond: (command) => {
-        if (command.includes('cat ~/.dsh/mcp.json')) return { code: 0, stdout: identical, stderr: '' }
-        return undefined
+  it('sync mcp：conflict（首帧后行被别人改）→ 重取一帧重试一次并成功', async () => {
+    const frames = [frameOf(remoteServers(), 'rev-1'), frameOf(remoteServers(), 'rev-2')]
+    let saveCalls = 0
+    await syncMcp(['demo'], {
+      profilePatch: MCP_PATCH,
+      stream: (attempt) => ({ ok: true as const, value: frames[attempt - 1] ?? frames[0] }),
+      gateway: (method, args) => {
+        if (method !== 'connectors/saveServer')
+          return { ok: true as const, value: { application: 'applied' } }
+        saveCalls += 1
+        if (saveCalls === 1)
+          return { ok: false as const, code: 'connectors/conflict', message: 'rows changed' }
+        expect((args as { revision: string }).revision).toBe('rev-2')
+        return { ok: true as const, value: null }
       },
     })
-    await engine.save(saveRequest())
-    engine.startSync('dev-box', 'mcp', ['demo'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    // 勾选已一致条目 = 强制重写：写盘执行（写入幂等）
-    expect(fake.calls.some((call) => call.command.includes('cat > ~/.dsh/mcp.json'))).toBe(true)
+    expect(saveCalls).toBe(2)
+    expect(engine.stateOf('dev-box').phase).toBe('running')
     expect(engine.stateOf('dev-box').lastSync.mcp).toMatchObject({ installed: ['demo'] })
+  })
 
-    // 未勾选 = 不动：远端零接触（同步永不删远端内容）
-    fake.calls.length = 0
-    engine.startSync('dev-box', 'mcp', [])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    expect(fake.calls.some((call) => call.command.includes('cat > ~/.dsh/mcp.json'))).toBe(false)
-    expect(engine.stateOf('dev-box').lastSync.mcp).toMatchObject({ installed: [] })
-
-    // 远端文件解析不了：显式中止，不盲覆盖
-    makeEngine({
-      localMcp: { demo: { command: 'npx' } },
-      respond: (command) => {
-        if (command.includes('cat ~/.dsh/mcp.json')) return { code: 0, stdout: '{ broken', stderr: '' }
-        return undefined
+  it('sync mcp：再 conflict 不无限重试 → op 失败并透传官方拒绝', async () => {
+    let saveCalls = 0
+    await syncMcp(['demo'], {
+      profilePatch: MCP_PATCH,
+      stream: streamOf(remoteServers()),
+      gateway: (method) => {
+        if (method !== 'connectors/saveServer') return { ok: true as const, value: null }
+        saveCalls += 1
+        return { ok: false as const, code: 'connectors/conflict', message: 'rows changed' }
       },
     })
+    expect(saveCalls).toBe(2)
+    // 同步失败不等于连接中断：运行态保留，错误进摘要行
+    expect(engine.stateOf('dev-box').phase).toBe('running')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('connectors/conflict')
+  })
+
+  it('sync mcp：refused 不重试；一台失败不影响其余台（失败汇总、成功台记 lastSync、运行态保留）', async () => {
+    await syncMcp(['demo', 'hand'], {
+      profilePatch: MCP_PATCH,
+      stream: streamOf(remoteServers()),
+      gateway: (method, args) => {
+        if (method !== 'connectors/saveServer') return { ok: true as const, value: null }
+        const refused = (args as { draft: { name: string } }).draft.name === 'demo'
+        return refused
+          ? {
+              ok: false as const,
+              code: 'connectors/refused',
+              message: 'the server cannot be saved: url-invalid',
+            }
+          : { ok: true as const, value: null }
+      },
+    })
+    const saves = fake.gatewayCalls.filter((call) => call.method === 'connectors/saveServer')
+    expect(saves).toHaveLength(2)
+    expect(engine.stateOf('dev-box').phase).toBe('running')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('1 个 MCP 条目失败')
+    expect(engine.stateOf('dev-box').error?.message).toContain('demo')
+    expect(engine.stateOf('dev-box').error?.message).toContain('url-invalid')
+    expect(engine.stateOf('dev-box').lastSync.mcp).toMatchObject({ installed: ['hand'] })
+    expect(engine.stateOf('dev-box').running).not.toBeNull()
+  })
+
+  it('sync mcp：不可同步行（凭据引用）引擎侧再守一道——直传名字也不进官方写入', async () => {
+    const credPatch = [
+      MCP_PATCH,
+      '- insert:',
+      '    - id: mcp-server-cred',
+      "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+      '      config:',
+      '        serverName: cred',
+      '        transport: stdio',
+      '        command: npx',
+      '        env:',
+      '          TOKEN: ${credential:DEMO_TOKEN}',
+    ].join('\n')
+    await syncMcp(['cred', 'demo'], { profilePatch: credPatch, stream: streamOf(remoteServers()) })
+    const saves = fake.gatewayCalls.filter((call) => call.method === 'connectors/saveServer')
+    expect(saves).toHaveLength(1)
+    expect((saves[0]?.args as { draft: { name: string } }).draft.name).toBe('demo')
+  })
+
+  it('sync mcp：实例未运行 → gateway-failed 指引先连接（Connectors 通道挂在实例进程上）', async () => {
+    makeEngine({ profilePatch: MCP_PATCH })
     await engine.save(saveRequest())
     engine.startSync('dev-box', 'mcp', ['demo'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(engine.stateOf('dev-box').phase).toBe('error')
-    expect(engine.stateOf('dev-box').error?.message).toContain('解析失败')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('远端实例未运行')
   })
 
   const PLUGIN_PATCH = [
@@ -1711,7 +1883,10 @@ describe('RemoteEngine', () => {
     // 安装都走远端官方网关 installBundle（CLI 通道退出插件同步），payload 的
     // spec 是远端视角的绝对路径（探查定格的 $HOME，网关调用不经 shell 不展开 ~）
     expect(fake.packedRoots()).toEqual(['D:/Code/dsh-plugins/plugins/dsh-mcp'])
-    expect(fake.filePushes.map((push) => push.fileName)).toEqual(['packed-1.0.0.tgz'])
+    // payload 上传走远端 half 的路由（ssh 通道退出插件同步）
+    const uploads = fake.instanceCalls.filter((call) => call.path.includes('/dsh-remote/payload'))
+    expect(uploads).toHaveLength(1)
+    expect(uploads[0]?.path).toContain('name=packed-1.0.0.tgz')
     expect(fake.calls.some((call) => call.command.includes("dsh plugin --profile 'web' add"))).toBe(false)
     const installSpecs = fake.gatewayCalls
       .filter((call) => call.method === 'pluginManager/installBundle')
@@ -1908,18 +2083,18 @@ describe('RemoteEngine', () => {
     expect(state.error?.message).toContain('未能定位 @weilence/dsh-skills 的包目录')
   })
 
-  it('sync plugins：装后清理排除当前 tgz——package.json 的 file: 依赖持续引用它', async () => {
+  it('sync plugins：payload 上传携带同包清理参数——当前文件保留，file: 依赖持续引用', async () => {
     // 实际事故：清理删掉刚装好的 tgz 后，下一个插件的 add 在重解析 file: 依赖时
-    // ENOENT、以退出码 254 失败——payload 不是纯传输介质，当前文件必须保留
+    // ENOENT、以退出码 254 失败——payload 不是纯传输介质，当前文件必须保留。
+    // 清理随上传路由下发（pkg 前缀参数；版本段锚定数字的判定在远端 half）。
     await syncPlugins(['@weilence/dsh-mcp'], {
       profilePatch: PLUGIN_PATCH,
       profileDeps: { '@weilence/dsh-mcp': 'link:D:/Code/dsh-plugins/plugins/dsh-mcp' },
     })
-    const cleanup = fake.calls.find((call) => call.command.includes('find ~/.dsh/dsh-remote/payload'))
-    expect(cleanup).toBeDefined()
-    // 只清同包其他版本（版本段锚定数字，不误删相似名包），绝不清刚装上的文件
-    expect(cleanup?.command).toContain(`-name 'weilence-dsh-mcp-[0-9]*.tgz'`)
-    expect(cleanup?.command).toContain(`! -name 'packed-1.0.0.tgz'`)
+    const upload = fake.instanceCalls.find((call) => call.path.includes('/dsh-remote/payload'))
+    expect(upload).toBeDefined()
+    expect(upload?.path).toContain('name=packed-1.0.0.tgz')
+    expect(upload?.path).toContain('pkg=weilence-dsh-mcp')
   })
 
   it('sync plugins：勾选自身 → 本地传输装毕显式重启实例（stop + 完整连接收尾）', async () => {
@@ -1955,11 +2130,17 @@ describe('RemoteEngine', () => {
     await waitFor(
       () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
     )
-    // 自身走本地传输：pack 本机包根 + 推 payload + add tgz（部署段版本相等不再重装）
+    // 自身走本地传输：pack 本机包根 + payload 经实例路由上传 + add tgz
+    // （部署段版本相等不再重装）
     expect(fake.packedRoots()).toEqual(['D:/Code/dsh-plugins/plugins/dsh-remote'])
-    expect(fake.filePushes.map((push) => push.fileName)).toEqual(['packed-1.0.0.tgz'])
-    // 装毕显式重启：systemctl stop + 完整连接（runConnect 自带 settle，不二次 settle）
-    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
+    const uploads = fake.instanceCalls.filter((call) => call.path.includes('/dsh-remote/payload'))
+    expect(uploads).toHaveLength(1)
+    expect(uploads[0]?.path).toContain('name=packed-1.0.0.tgz')
+    expect(uploads[0]?.path).toContain('pkg=weilence-dsh-remote')
+    // 装毕显式重启：远端 half 的重启路由触发 + 完整连接（runConnect 自带 settle，
+    // 不二次 settle）；重启触发不走 ssh
+    expect(fake.instanceCalls.some((call) => call.path.includes('/dsh-remote/restart-instance'))).toBe(true)
+    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
     const state = engine.stateOf('dev-box')
     expect(state.phase).toBe('running')
     expect(state.running).not.toBeNull()
@@ -2076,8 +2257,8 @@ describe('RemoteEngine', () => {
     await rm(localPkg, { recursive: true, force: true })
   })
 
-  it('sync skills：提交即推送（含已一致的强制重推）；未勾选与远端独有零接触（不删除）', async () => {
-    makeEngine({
+  it('sync skills：勾选技能经远端 half 路由按技能整体重写（含已一致强制重推）；未勾选零接触', async () => {
+    await syncConnected('skills', ['kept', 'other'], {
       skills: [
         {
           key: 'user-dsh',
@@ -2089,136 +2270,235 @@ describe('RemoteEngine', () => {
         },
       ],
     })
-    await writeStore(home, {
-      version: 3,
-      connections: [
-        {
-          id: 'dev-box',
-          label: '开发机',
-          target: { kind: 'alias', alias: 'dev-box' },
-          access: { bindAddress: null, accessHost: null },
-          secret: null,
-          rememberSecret: false,
-          createdAt: '2027-01-01T00:00:00.000Z',
-          updatedAt: '2027-01-01T00:00:00.000Z',
-        },
-      ],
-      manifest: {},
-    })
-    await engine.load()
-    engine.startSync('dev-box', 'skills', ['kept', 'other'])
-    await waitFor(() => engine.stateOf('dev-box').op === null)
-    // 提交项全量推送（kept 内容一致也强制重推）
-    expect(fake.tarPushes).toEqual([
-      {
-        target: { target: { kind: 'alias', alias: 'dev-box' }, secret: null },
-        localRoot: 'C:/skills',
-        remoteRoot: '~/.dsh/skills',
-        names: ['kept', 'other'],
-      },
-    ])
-    // 同步永不删除远端：无 rm，远端独有 / 未勾选条目零接触
-    expect(fake.calls.some((call) => call.command.includes('rm -rf'))).toBe(false)
+    // 勾选技能逐个分组经 sync-skills 路由下发（kept 内容一致也强制重推）
+    expect(fake.instanceCalls).toHaveLength(1)
+    const call = fake.instanceCalls[0]!
+    expect(call.path).toBe('/dsh-remote/sync-skills')
+    const payload = call.payload.json as SkillSyncPayload
+    expect(payload.root).toBe('user-dsh')
+    expect(payload.entries.map((entry) => entry.name)).toEqual(['kept', 'other'])
+    expect(payload.entries[0]?.files[0]?.path).toBe('kept/SKILL.md')
     expect(engine.stateOf('dev-box').lastSync.skills).toMatchObject({ pushed: 2 })
   })
 
-  it('sync prompts：远端缺文件推送（tmp+mv）、已一致勾选强制重推、未勾选零动作', async () => {
-    const content = '# 全局指令\n- 要点\n'
-    makeEngine({ prompt: content })
+  it('sync skills：实例未运行 → gateway-failed 指引先连接', async () => {
+    makeEngine({
+      skills: [{ key: 'user-dsh', path: 'C:/skills', rows: [{ name: 'kept', digest: 'd' }] }],
+    })
     await engine.save(saveRequest())
+    engine.startSync('dev-box', 'skills', ['kept'])
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+    expect(engine.stateOf('dev-box').phase).toBe('error')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('远端实例未运行')
+  })
 
-    // 推送（原子写：cat > tmp && mv）
+  it('sync skills：远端插件旧版（路由 404）→ 显式报错指引重连升级', async () => {
+    await syncConnected('skills', ['kept'], {
+      skills: [{ key: 'user-dsh', path: 'C:/skills', rows: [{ name: 'kept', digest: 'd' }] }],
+      instance: () => ({ status: 404, json: null, text: 'not found' }),
+    })
+    // 同步失败不等于连接中断：运行态保留，错误进摘要行
+    expect(engine.stateOf('dev-box').phase).toBe('running')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('gateway-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('旧版本')
+    expect(engine.stateOf('dev-box').error?.message).toContain('重连')
+  })
+
+  it('sync prompts：经远端 half 路由写入（勾选即推、已一致强制重推、未勾选零动作）', async () => {
+    const content = '# 全局指令\n- 要点\n'
+    makeEngine({
+      prompt: content,
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    fake.instanceCalls.length = 0
+
+    // 推送（远端路由原子写）
     engine.startSync('dev-box', 'prompts', ['AGENTS.md'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
-    const write = fake.calls.find((call) => call.command.includes('cat > ~/.dsh/AGENTS.md.tmp-dsh-remote'))
-    expect(write).toBeDefined()
-    expect(write?.stdin).toBe(content)
+    expect(fake.instanceCalls).toEqual([{ path: '/dsh-remote/sync-prompt', payload: { json: { content } } }])
     expect(engine.stateOf('dev-box').lastSync.prompts).toMatchObject({ pushed: true })
     expect((await readStore(home)).manifest['dev-box'].prompts).toBe(true)
 
-    // 已一致但勾选提交 = 强制重推：仍写盘
-    fake.calls.length = 0
+    // 已一致但勾选提交 = 强制重推：仍调用写入
     engine.startSync('dev-box', 'prompts', ['AGENTS.md'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
-    expect(fake.calls.some((call) => call.command.includes('cat > ~/.dsh/AGENTS.md'))).toBe(true)
+    expect(fake.instanceCalls).toHaveLength(2)
     expect(engine.stateOf('dev-box').lastSync.prompts).toMatchObject({ pushed: true })
 
     // 未勾选 = 不动：远端零接触
-    fake.calls.length = 0
     engine.startSync('dev-box', 'prompts', [])
     await waitFor(() => engine.stateOf('dev-box').op === null)
-    expect(fake.calls.length).toBe(0)
+    expect(fake.instanceCalls).toHaveLength(2)
     expect(engine.stateOf('dev-box').lastSync.prompts).toMatchObject({ pushed: false })
   })
 
-  it('sync prompts：本机没有 AGENTS.md → 显式失败', async () => {
+  it('sync prompts：实例未运行 → gateway-failed 指引先连接；本机没有 AGENTS.md → 显式失败', async () => {
     makeEngine({ prompt: null })
     await engine.save(saveRequest())
     engine.startSync('dev-box', 'prompts', ['AGENTS.md'])
     await waitFor(() => engine.stateOf('dev-box').op === null)
-    expect(engine.stateOf('dev-box').phase).toBe('error')
+    expect(engine.stateOf('dev-box').error?.message).toContain('远端实例未运行')
+
+    // 连接后（远端路由可用）才轮到本机缺失的显式失败
+    await syncConnected('prompts', ['AGENTS.md'], { prompt: null })
+    expect(engine.stateOf('dev-box').phase).toBe('running')
+    expect(engine.stateOf('dev-box').error?.kind).toBe('unknown')
     expect(engine.stateOf('dev-box').error?.message).toContain('本机没有全局指令')
   })
 
-  it('remoteInventory：四类远端事实（skills 摘要 / MCP 签名 / 插件 bundles+版本 / 提示词摘要）', async () => {
+  it('remoteInventory：四类远端事实（skills / Connectors 行 / 官方 bundles / 提示词，全部走实例接口）', async () => {
     makeEngine({
       respond: (command) => {
-        if (command.startsWith('if cd ~/.dsh/skills'))
-          return { code: 0, stdout: `${hex('a')}  ./alpha/SKILL.md\n${hex('b')}  ./beta.md\n`, stderr: '' }
-        if (command.startsWith('if cd ~/.agents/skills'))
-          return { code: 0, stdout: `${hex('c')}  ./gamma/SKILL.md\n`, stderr: '' }
-        if (command.includes('cat ~/.dsh/mcp.json')) return { code: 0, stdout: REMOTE_MCP_JSON, stderr: '' }
-        if (command.startsWith('cat ~/.dsh/profiles/web/package.json')) {
-          return {
-            code: 0,
-            stdout: '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@weilence/dsh-remote"]}}}\n',
-            stderr: '',
-          }
-        }
-        if (command.startsWith('f=~/.dsh/AGENTS.md')) {
-          return { code: 0, stdout: `${hex('d')}  /home/u/.dsh/AGENTS.md\n`, stderr: '' }
-        }
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
+      gateway: (method) => {
+        if (method === 'pluginManager/listBundles') {
+          return {
+            ok: true as const,
+            value: [
+              { name: '@deepseek-ai/dsh-base', enabled: true },
+              { name: '@weilence/dsh-remote', enabled: true, version: '0.1.0' },
+              { name: '@weilence/dsh-mcp', enabled: false, version: '2.0.0' },
+            ],
+          }
+        }
+        return { ok: true as const, value: { application: 'applied' } }
+      },
+      instance: () => ({
+        status: 200,
+        json: {
+          skills: {
+            'user-dsh': [
+              { name: 'alpha', digest: hex('a') },
+              { name: 'beta', digest: hex('b') },
+            ],
+            'user-agents': [{ name: 'gamma', digest: hex('c') }],
+          },
+          prompts: { exists: true, digest: hex('d') },
+        },
+        text: '',
+      }),
+      stream: streamOf([
+        {
+          id: 'mcp-server-demo',
+          name: 'demo',
+          raw: { serverName: 'demo', transport: 'stdio', command: 'npx' },
+          state: 'on',
+          inherited: false,
+        },
+        {
+          id: 'mcp-server-broken',
+          name: 'broken',
+          state: 'failed',
+          error: 'spawn ENOENT',
+          inherited: false,
+        },
+        {
+          id: 'mcp-server-remote-only',
+          name: 'remote-only',
+          raw: { serverName: 'remote-only', transport: 'stdio', command: 'keep-cmd' },
+          state: 'on',
+          inherited: true,
+        },
+      ]),
     })
     await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
     expect(await engine.remoteInventory('dev-box')).toEqual({
       skills: {
         'user-dsh': [
-          { name: 'alpha', digest: foldSkillDigest([{ path: 'alpha/SKILL.md', hash: hex('a') }]) },
-          { name: 'beta', digest: foldSkillDigest([{ path: 'beta.md', hash: hex('b') }]) },
+          { name: 'alpha', digest: hex('a') },
+          { name: 'beta', digest: hex('b') },
         ],
-        'user-agents': [
-          { name: 'gamma', digest: foldSkillDigest([{ path: 'gamma/SKILL.md', hash: hex('c') }]) },
-        ],
+        'user-agents': [{ name: 'gamma', digest: hex('c') }],
       },
       mcp: [
-        { name: 'demo', signature: mcpSignature({ command: 'npx' }), summary: 'npx' },
-        { name: 'remote-only', signature: mcpSignature({ command: 'keep-cmd' }), summary: 'keep-cmd' },
+        {
+          id: 'mcp-server-demo',
+          name: 'demo',
+          signature: mcpSignature({ serverName: 'demo', transport: 'stdio', command: 'npx' }),
+          summary: 'npx',
+          state: 'on',
+          inherited: false,
+        },
+        {
+          id: 'mcp-server-broken',
+          name: 'broken',
+          signature: null,
+          summary: '',
+          state: 'failed',
+          error: 'spawn ENOENT',
+          inherited: false,
+        },
+        {
+          id: 'mcp-server-remote-only',
+          name: 'remote-only',
+          signature: mcpSignature({ serverName: 'remote-only', transport: 'stdio', command: 'keep-cmd' }),
+          summary: 'keep-cmd',
+          state: 'on',
+          inherited: true,
+        },
       ],
+      // 只列激活中的 bundle（enabled）：未激活按 absent；版本读不到为 null
       plugins: [
         { name: '@deepseek-ai/dsh-base', version: null },
-        { name: '@weilence/dsh-remote', version: null },
+        { name: '@weilence/dsh-remote', version: '0.1.0' },
       ],
       prompts: { exists: true, digest: hex('d') },
     })
+    // 同步域事实不走 ssh
+    expect(fake.calls.filter((call) => call.command.includes('sha256sum'))).toEqual([])
   })
 
-  it('remoteInventory：mcp.json 结构坏 → mcp null（无法比对）；hasher 缺失 → 该根 null', async () => {
+  it('remoteInventory：同步事实路由 404（远端插件旧版）→ skills/prompts null；MCP 通道失败 → mcp null', async () => {
     makeEngine({
       respond: (command) => {
-        if (command.startsWith('if cd ~/.dsh/skills'))
-          return { code: 0, stdout: '__DSH_NO_HASHER__\n', stderr: '' }
-        if (command.includes('cat ~/.dsh/mcp.json')) {
-          return { code: 0, stdout: '{ broken json', stderr: '' }
-        }
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
+      // 缺省 instance = 404（旧版）、缺省 stream = 失败
+      instance: () => ({ status: 404, json: null, text: 'not found' }),
     })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    const inventory = await engine.remoteInventory('dev-box')
+    expect(inventory.skills['user-dsh']).toBeNull()
+    expect(inventory.skills['user-agents']).toBeNull()
+    expect(inventory.prompts).toBeNull()
+    expect(inventory.mcp).toBeNull()
+  })
+
+  it('remoteInventory：实例未运行 → 四类事实全部 null（同步域全部挂在实例上，不走 ssh）', async () => {
+    makeEngine()
     await engine.save(saveRequest())
     const inventory = await engine.remoteInventory('dev-box')
     expect(inventory.skills['user-dsh']).toBeNull()
     expect(inventory.mcp).toBeNull()
+    expect(inventory.plugins).toBeNull()
+    expect(inventory.prompts).toBeNull()
+    expect(fake.calls).toEqual([])
   })
 
   it('互斥：操作在途时第二个操作被拒（409 语义）', async () => {
@@ -2238,26 +2518,6 @@ describe('RemoteEngine', () => {
     expect(() => engine.startSync('dev-box', 'skills', [])).toThrow(BusyError)
     release?.()
     await waitFor(() => engine.stateOf('dev-box').op === null)
-  })
-
-  it('远端事实脚本：真实子进程跑出 name/version，包缺失版本为空串', async () => {
-    // 脚本以字符串内嵌远端执行，fake ssh 测不到它本身——真跑子进程才算数
-    const pkgRoot = await mkdtemp(join(tmpdir(), 'dsh-remote-mirror-'))
-    await writeFile(join(pkgRoot, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }), 'utf8')
-    const absent = join(pkgRoot, 'empty')
-    await mkdir(absent)
-    // 剔除本机代理开关：NODE_USE_ENV_PROXY 会让子进程 stderr 带 UNDICI 实验特性
-    // 警告，与被测脚本无关；剔除后 stderr 断言只对脚本自身的报错有效
-    const env = { ...process.env }
-    delete env.NODE_USE_ENV_PROXY
-    const run = spawnSync(process.execPath, ['-e', REMOTE_PLUGIN_FACTS_SCRIPT, pkgRoot, absent], {
-      encoding: 'utf8',
-      env,
-    })
-    expect(run.status).toBe(0)
-    expect(run.stderr).toBe('')
-    expect(run.stdout).toBe(`${pkgRoot}\t1.0.0\n${absent}\t\n`)
-    await rm(pkgRoot, { recursive: true, force: true })
   })
 
   describe('版本漂移与手动升级（远端低→升级，本机低→提示不强制）', () => {
@@ -2499,7 +2759,7 @@ describe('RemoteEngine', () => {
       await waitFor(() => engine.stateOf('dev-box').op === null)
     })
 
-    it('startRestartRemote：无版本漂移也显式重启（stop 后完整连接回 running，op=restart）', async () => {
+    it('startRestartRemote：无版本漂移也显式重启（远端路由触发 + 完整连接回 running，op=restart）', async () => {
       const clock = fakeClock()
       let activeChecks = 0
       makeEngine({
@@ -2509,7 +2769,7 @@ describe('RemoteEngine', () => {
           if (ready !== undefined) return ready
           if (command.includes('is-active')) {
             activeChecks += 1
-            // 连接时单元复用；重启分支 stop 之后走全新启动
+            // 连接时单元复用；重启分支重启后走全新启动
             return activeChecks === 1
               ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
               : { code: 0, stdout: '', stderr: '' }
@@ -2524,12 +2784,15 @@ describe('RemoteEngine', () => {
         () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
       )
       fake.calls.length = 0
+      fake.instanceCalls.length = 0
       engine.startRestartRemote('dev-box')
       await waitFor(
         () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
       )
-      // 版本相等不会触发版本判定的收敛——显式 stop 是重启的唯一保证
-      expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
+      // 版本相等不会触发版本判定的收敛——经远端 half 重启路由的显式触发是重启的
+      // 唯一保证（远端本地 systemctl restart，不走 ssh）
+      expect(fake.instanceCalls.some((call) => call.path.includes('/dsh-remote/restart-instance'))).toBe(true)
+      expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
       const state = engine.stateOf('dev-box')
       expect(state.phase).toBe('running')
       expect(state.running).not.toBeNull()

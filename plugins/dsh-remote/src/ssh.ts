@@ -394,75 +394,9 @@ function spawnSsh(
   })
 }
 
-/** tar-over-ssh 单通道推送：本地 tar 打包的 stdout 直接写入远端 tar 解包的 stdin。
- *  names 指定时只打包根内的这些条目（skills 按勾选推送），缺省整根。 */
-function tarOverSsh(
-  invocation: SshInvocation,
-  localRoot: string,
-  remoteRoot: string,
-  names?: readonly string[],
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const tar = spawn('tar', ['-C', localRoot, '-cf', '-', ...(names === undefined ? ['.'] : [...names])], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-    })
-    const ssh = spawn(
-      'ssh',
-      [
-        ...invocation.args,
-        loginWrapped(`mkdir -p ${shQuote(remoteRoot)} && tar -C ${shQuote(remoteRoot)} -xf -`),
-      ],
-      { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, env: sshEnv(invocation.env) },
-    )
-    let stderr = ''
-    let settled = false
-    const settle = (error: unknown): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      if (error === undefined) resolve()
-      else if (error instanceof SshFailure) reject(error)
-      else reject(new SshFailure('remote-cmd-failed', errMsg(error)))
-    }
-    const timer = setTimeout(() => {
-      tar.kill()
-      ssh.kill()
-      settle(new SshFailure('timeout', 'tar 同步超时（120s）'))
-    }, 120_000)
-    tar.on('error', (error: NodeJS.ErrnoException) => {
-      ssh.kill()
-      settle(
-        error.code === 'ENOENT'
-          ? new SshFailure(
-              'local-tool-missing',
-              '本机未找到 tar：Windows 10+ 自带 bsdtar，请确认其在 PATH 上',
-            )
-          : error,
-      )
-    })
-    ssh.on('error', (error: NodeJS.ErrnoException) => {
-      tar.kill()
-      settle(classifySshFailure(null, stderr, error))
-    })
-    ssh.on('close', (code) => {
-      if (code !== 0 && code !== null)
-        settle(new SshFailure('remote-cmd-failed', `远端解包失败（退出码 ${code}）`))
-      else if (tar.exitCode === null || tar.exitCode === 0) settle(undefined)
-    })
-    tar.on('close', (code) => {
-      if (code !== 0 && code !== null)
-        settle(new SshFailure('remote-cmd-failed', `本地打包失败（退出码 ${code}）`))
-      ssh.stdin?.end()
-    })
-    ;(tar.stdout as Readable).pipe(ssh.stdin!)
-  })
-}
-
 /** 引擎的外部 ssh 面：所有调用都按「连接目标 + 当前口令」组装参数与环境。 */
 export interface SshTransport {
   exec: SshExec
-  pushTar(target: SshTarget, localRoot: string, remoteRoot: string, names?: readonly string[]): Promise<void>
 }
 
 /** 生产 transport：宿主侧受信代码直接 spawn，认证完全复用 OpenSSH 配置 + 口令通道。 */
@@ -477,11 +411,6 @@ export function createSshTransport(homeDir: string): SshTransport {
       } catch (error) {
         throw withKeyPassphraseHint(error, target)
       }
-    },
-    async pushTar(target, localRoot, remoteRoot, names) {
-      const invocation = buildSshInvocation(target, askpass)
-      if (invocation.env !== null) await askpass.ensure()
-      return tarOverSsh(invocation, localRoot, remoteRoot, names)
     },
   }
 }

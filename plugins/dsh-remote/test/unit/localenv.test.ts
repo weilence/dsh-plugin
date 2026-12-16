@@ -7,13 +7,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  collectSkillFiles,
   foldSkillDigest,
-  mcpSummary,
-  parseMcpServers,
-  readLocalMcp,
+  mcpConfigToDraft,
   scanSkillRows,
+  scanMcpRows,
   type SkillsRoot,
+  type LocalPatchLayer,
 } from '../../src/localenv'
+import { emptyPatchDoc, parsePatchDoc } from '../../src/patchDoc'
+import { editableMcpConfig, mcpRefKey, mcpRowSummary, mcpSignature } from '../../src/shared'
 
 describe('foldSkillDigest', () => {
   it('输入顺序无关：折叠前按路径排序', () => {
@@ -76,48 +79,217 @@ describe('scanSkillRows', () => {
   })
 })
 
-describe('parseMcpServers / mcpSummary', () => {
-  it('mcpServers 包装为主，缺包装时接受直接映射；非对象值跳过', () => {
-    const wrapped = parseMcpServers(JSON.stringify({ $schema: 's', mcpServers: { a: { command: 'x' } } }))
-    expect(wrapped.rootExtras).toEqual({ $schema: 's' })
-    expect([...wrapped.entries.keys()]).toEqual(['a'])
+describe('MCP 行扫描与草稿映射', () => {
+  const layer = (patchText: string | undefined, source: 'profile' | 'home' = 'profile'): LocalPatchLayer => ({
+    source,
+    file: source === 'profile' ? '/profile/cordis.patch.yml' : '/home/cordis.patch.yml',
+    doc: patchText === undefined ? emptyPatchDoc() : parsePatchDoc(patchText),
+    deps: {},
+  })
+  const rowOf = (id: string, config: string[]): string =>
+    [
+      '- insert:',
+      `    - id: ${id}`,
+      "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+      ...config.map((line) => `      ${line}`),
+    ].join('\n')
+  const STDIO = [
+    'config:',
+    '  serverName: demo',
+    '  transport: stdio',
+    '  command: npx',
+    '  args: [demo, -y]',
+    '  env:',
+    '    TOKEN: plain-value',
+  ]
 
-    const bare = parseMcpServers(JSON.stringify({ b: { url: 'http://x' } }))
-    expect([...bare.entries.keys()]).toEqual(['b'])
-
-    const broken = parseMcpServers(JSON.stringify({ mcpServers: { bad: 'not-an-object' } }))
-    expect(broken.entries.size).toBe(0)
+  it('识别官方行插件的 insert 行：名字 / 摘要 / 签名 / config，可同步', () => {
+    const rows = scanMcpRows([layer(rowOf('mcp-server-demo', STDIO))])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id: 'mcp-server-demo', name: 'demo', source: 'profile' })
+    expect(rows[0]?.unsupported).toBeUndefined()
+    expect(rows[0]?.signature).toBe(
+      mcpSignature({
+        serverName: 'demo',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['demo', '-y'],
+        env: { TOKEN: 'plain-value' },
+      }),
+    )
+    expect(rows[0]?.summary).toBe('npx demo -y')
   })
 
-  it('非法 JSON 与顶层非对象抛错；空白文本为空状态', () => {
-    expect(() => parseMcpServers('{ nope')).toThrow()
-    expect(() => parseMcpServers('[1]')).toThrow()
-    expect(parseMcpServers(null).entries.size).toBe(0)
+  it('非官方行插件的 insert 行不进清单', () => {
+    const patch = ['- insert:', '    - id: dsh-skills', "      name: '@weilence/dsh-skills'"].join('\n')
+    expect(scanMcpRows([layer(patch)])).toHaveLength(0)
   })
 
-  it('mcpSummary：stdio 拼命令行、http 取 url、推断不出给占位', () => {
-    expect(mcpSummary({ command: 'npx', args: ['-y', 'pkg'] })).toBe('npx -y pkg')
-    expect(mcpSummary({ type: 'http', url: 'https://mcp.example/mcp' })).toBe('https://mcp.example/mcp')
-    expect(mcpSummary({})).toBe('未声明传输')
+  it('同 id 覆盖行整体替换 config（config 是整体替换）；跨层同 id insert 后层覆盖', () => {
+    const profile = rowOf('mcp-server-demo', STDIO)
+    const home = [
+      '- id: mcp-server-demo',
+      '  config:',
+      '    serverName: demo',
+      '    transport: stdio',
+      '    command: bunx',
+    ].join('\n')
+    const rows = scanMcpRows([layer(profile), layer(home, 'home')])
+    expect(rows[0]?.summary).toBe('bunx')
+    // source 记声明层（insert 行所在层）：home 层的只是对该行的覆盖
+    expect(rows[0]?.source).toBe('profile')
+  })
+
+  it.each([
+    [
+      'oauth',
+      [
+        '  serverName: demo',
+        '  transport: streamable-http',
+        '  url: https://mcp.example/mcp',
+        '  oauth:',
+        '    clientId: web',
+      ],
+    ],
+    [
+      'credential-ref',
+      [
+        '  serverName: demo',
+        '  transport: stdio',
+        '  command: npx',
+        '  env:',
+        '    TOKEN: ${credential:DEMO_TOKEN}',
+      ],
+    ],
+    [
+      'foreign-fields',
+      ['  serverName: demo', '  transport: stdio', '  command: npx', '  reconnect:', '    enabled: false'],
+    ],
+  ])('%s 行进清单但禁选', (reason, config) => {
+    const rows = scanMcpRows([
+      layer(rowOf('mcp-server-demo', ['config:', ...config.map((line) => `  ${line}`)])),
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveProperty('unsupported', reason)
+  })
+
+  it('配置不合法（serverName 坏 / 结构非对象 / __jsExpr）→ invalid，名字回退行 id，签名 null', () => {
+    const badName = scanMcpRows([
+      layer(
+        rowOf('mcp-server-demo', [
+          'config:',
+          '  serverName: 不!合法',
+          '  transport: stdio',
+          '  command: npx',
+        ]),
+      ),
+    ])
+    expect(badName[0]?.unsupported).toBe('invalid')
+    expect(badName[0]?.signature).toBeNull()
+
+    const notObject = scanMcpRows([layer(rowOf('mcp-server-broken', ['config:', '  oops: true']))])
+    expect(notObject[0]?.name).toBe('mcp-server-broken')
+    expect(notObject[0]?.unsupported).toBe('invalid')
+
+    const expr = scanMcpRows([
+      layer(
+        rowOf('mcp-server-demo', [
+          'config:',
+          '  serverName: demo',
+          '  transport: stdio',
+          '  command: npx',
+          '  env:',
+          '    FLAG:',
+          '      __jsExpr: "process.env.X"',
+        ]),
+      ),
+    ])
+    expect(expr[0]?.unsupported).toBe('invalid')
+  })
+
+  it('mcpConfigToDraft：stdio 映射（键值行、auth none、args trim 滤空）；不合法配置抛错', () => {
+    const draft = mcpConfigToDraft({
+      serverName: 'demo',
+      transport: 'stdio',
+      command: '  npx ',
+      args: [' demo ', '', '-y'],
+      env: { TOKEN: 'plain-value' },
+    })
+    expect(draft).toEqual({
+      name: 'demo',
+      transport: 'stdio',
+      url: '',
+      headers: [],
+      command: 'npx',
+      args: ['demo', '-y'],
+      env: [{ key: 'TOKEN', value: 'plain-value' }],
+      cwd: '',
+      auth: 'none',
+      token: '',
+      clientId: '',
+      scope: '',
+    })
+    expect(() => mcpConfigToDraft({ command: 'npx' })).toThrow('不合法')
+  })
+
+  it('mcpConfigToDraft：http 映射（url / headers）', () => {
+    const draft = mcpConfigToDraft({
+      serverName: 'web',
+      transport: 'streamable-http',
+      url: ' https://mcp.example/mcp ',
+      headers: { Authorization: 'Bearer x', 'X-Flag': '1' },
+    })
+    expect(draft.url).toBe('https://mcp.example/mcp')
+    expect(draft.headers).toEqual([
+      { key: 'Authorization', value: 'Bearer x' },
+      { key: 'X-Flag', value: '1' },
+    ])
+  })
+
+  it('凭据前缀归一与摘要构建（shared 侧共用函数的口径）', () => {
+    expect(mcpRefKey('Foo-bar')).toBe(mcpRefKey('foo_bar'))
+    expect(mcpRowSummary({ serverName: 'x', transport: 'stdio', command: 'npx', args: ['-y', 'pkg'] })).toBe(
+      'npx -y pkg',
+    )
+    expect(
+      mcpRowSummary({ serverName: 'x', transport: 'streamable-http', url: 'https://mcp.example/mcp' }),
+    ).toBe('https://mcp.example/mcp')
+    expect(mcpRowSummary({ serverName: 'x', transport: 'stdio' })).toBe('未声明传输')
+    expect(editableMcpConfig({ serverName: 'ok', transport: 'stdio' })?.serverName).toBe('ok')
+    expect(editableMcpConfig({ serverName: 'no!', transport: 'stdio' })).toBeNull()
   })
 })
 
-describe('readLocalMcp', () => {
-  it('读全局档：原始条目身份保留，rows 带签名且按名排序；文件缺失为空', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'dsh-remote-mcp-'))
-    try {
-      await writeFile(
-        join(home, 'mcp.json'),
-        JSON.stringify({ mcpServers: { web: { url: 'https://mcp.example/mcp' }, cli: { command: 'npx' } } }),
-        'utf8',
-      )
-      const local = await readLocalMcp(home)
-      expect(local.file).toBe(join(home, 'mcp.json'))
-      expect([...local.entries.keys()]).toEqual(['web', 'cli'])
-      expect(local.rows.map((row) => row.name)).toEqual(['cli', 'web'])
-      expect(local.rows[0]).toMatchObject({ name: 'cli', summary: 'npx' })
-    } finally {
-      await rm(home, { recursive: true, force: true })
-    }
+describe('collectSkillFiles', () => {
+  let home: string
+  let root: SkillsRoot
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-remote-collect-'))
+    root = { key: 'user-dsh', path: join(home, 'skills') }
+  })
+
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  it('目录包与单文件并集收集（镜像指纹口径），内容按 base64 编码', async () => {
+    await mkdir(join(root.path, 'demo', 'sub'), { recursive: true })
+    await writeFile(join(root.path, 'demo', 'SKILL.md'), 'skill body', 'utf8')
+    await writeFile(join(root.path, 'demo', 'sub', 'a.txt'), 'aaa', 'utf8')
+    await writeFile(join(root.path, 'demo', '.hidden'), 'junk', 'utf8')
+    await writeFile(join(root.path, 'plain.md'), 'plain body', 'utf8')
+
+    const entries = await collectSkillFiles(root, ['demo', 'plain'])
+    expect(entries).toHaveLength(2)
+    const demo = entries.find((entry) => entry.name === 'demo')
+    expect(demo?.files.map((file) => file.path).sort()).toEqual(['demo/SKILL.md', 'demo/sub/a.txt'])
+    expect(demo?.files.find((file) => file.path === 'demo/SKILL.md')?.contentBase64).toBe(
+      Buffer.from('skill body').toString('base64'),
+    )
+    const plain = entries.find((entry) => entry.name === 'plain')
+    expect(plain?.files).toEqual([
+      { path: 'plain.md', contentBase64: Buffer.from('plain body').toString('base64') },
+    ])
   })
 })
