@@ -95,6 +95,15 @@
   gap: 2px;
 }
 
+/* 浮层里的步骤多于可视空间时列表内部滚动：anchor 对齐的 safe 回退在内容高于
+ * 可用空间时退化为 start 对齐、盒高按 max-content 伸出视口下缘被裁掉——限高
+ * 放在列表上（标题常驻），MenuSurface 盒的圆角材质不受滚动条影响；失败详情
+ * 弹窗里的同结构时间线由弹窗自身的滚动容器负责，不受此限。 */
+.opFlyout .opLogList {
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+}
+
 .opLogList li {
   display: flex;
   gap: 8px;
