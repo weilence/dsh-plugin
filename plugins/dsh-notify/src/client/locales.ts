@@ -30,6 +30,8 @@ export const zh = {
   'permission.granted': '已授权',
   'permission.denied': '已被拒绝',
   'permission.deniedHint': '通知权限已被拒绝，请在浏览器站点设置中允许通知后刷新页面',
+  'permission.insecureHint':
+    '当前页面经 HTTP 且非 localhost 加载（非安全上下文），浏览器会强制拒绝通知权限，站点设置不生效；请改用 localhost 或 HTTPS 访问，或在浏览器 flags（edge://flags/#unsafely-treat-insecure-origin-as-secure）中登记本地址并重启浏览器',
 } as const
 
 export type NotifyKey = keyof typeof zh
@@ -59,6 +61,8 @@ export const en: { [Key in NotifyKey]: string } = {
   'permission.denied': 'Denied',
   'permission.deniedHint':
     'Notification permission has been denied. Allow notifications for this site in the browser site settings, then reload the page',
+  'permission.insecureHint':
+    'This page is loaded over HTTP from a non-localhost host (insecure context), so the browser denies notification permission and site settings have no effect. Open it via localhost or HTTPS, or register this origin under edge://flags/#unsafely-treat-insecure-origin-as-secure and restart the browser',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {

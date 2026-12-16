@@ -37,6 +37,7 @@
 ## 陷阱
 
 - 组件 props 的 `t` 用本插件窄类型 `NotifyT`（`TranslateNS<'dsh-notify'>`），不要用宽域 `Translate`（缘由见根 [docs/i18n.md](../../../docs/i18n.md)）；单测取词用 `test/i18n.ts` 的 `makeT`。
+- 通知 API 仅在安全上下文（HTTPS / localhost / dsh-app）可用：HTTP + 非 localhost 下浏览器无视站点设置、强制 `Notification.permission === 'denied'` 且不弹申请窗；面板据此把提示切到词典键 `permission.insecureHint`（改用 localhost / HTTPS 或登记浏览器 flags），其余 denied 场景仍用 `permission.deniedHint`。
 
 ## 文档索引
 

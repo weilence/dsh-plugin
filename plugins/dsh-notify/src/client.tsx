@@ -38,6 +38,15 @@ async function requestPermission(): Promise<PermissionState> {
   }
 }
 
+// 非安全上下文（HTTP + 非 localhost）时浏览器无视站点设置、强制 denied 且
+// 不弹申请窗，站点设置类提示只会误导；isSecureContext 显式 false 才判定，
+// 属性缺失视为未知、走常规提示。
+export const deniedByInsecureContext = (): boolean =>
+  typeof Notification !== 'undefined' &&
+  Notification.permission === 'denied' &&
+  typeof window !== 'undefined' &&
+  window.isSecureContext === false
+
 // 标签页可见且窗口聚焦 = 用户正在查看本页；浏览器无法可靠感知窗口遮挡。
 const isPageViewing = (): boolean => document.visibilityState === 'visible' && document.hasFocus()
 
@@ -149,7 +158,11 @@ function NotifySection({ t }: NotifySectionProps) {
         <span className={styles.title}>{t('panel.switchTitle')}</span>
         <ToneChip tone={chip.tone}>{chip.text}</ToneChip>
       </div>
-      {permission === 'denied' && <p className={styles.desc}>{t('permission.deniedHint')}</p>}
+      {permission === 'denied' && (
+        <p className={styles.desc}>
+          {deniedByInsecureContext() ? t('permission.insecureHint') : t('permission.deniedHint')}
+        </p>
+      )}
       <div className={styles.row}>
         {permission === 'default' && (
           <Button

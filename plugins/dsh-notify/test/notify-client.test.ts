@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionPendingInteractionBase } from '@deepseek-ai/dsh-client-ui-session/client'
 // 官方载荷类型：畸形 fixture 用 as unknown as 显式模拟「宿主运行时与编译时
 // 类型声明存在版本偏差」的场景——生产代码对这些输入保持防御性回退。
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import { questionDetail, approvalDetail, interactionDetail } from '../src/detail'
+import { deniedByInsecureContext } from '../src/client'
 import { makeT } from './i18n'
+
+// client 模块加载期会触碰 window：与 notify-events.test.ts 同样替换 UI 原语。
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({ Button: () => null, Switch: () => null }))
+vi.mock('@dsh-plugins/client-ui/tone', () => ({ ToneChip: () => null }))
 
 const t = makeT()
 describe('questionDetail', () => {
@@ -124,5 +129,32 @@ describe('interactionDetail', () => {
     expect(interactionDetail(t, interaction({ key: 'a:1', kind: 'approval', sessionId: 's1' }))).toBe(
       '等待批准：工具',
     )
+  })
+})
+
+describe('deniedByInsecureContext', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('denied 且非安全上下文（HTTP + 非 localhost）时命中', () => {
+    vi.stubGlobal('Notification', { permission: 'denied' })
+    vi.stubGlobal('window', { isSecureContext: false })
+    expect(deniedByInsecureContext()).toBe(true)
+  })
+
+  it('denied 但处于安全上下文（https / localhost）不命中', () => {
+    vi.stubGlobal('Notification', { permission: 'denied' })
+    vi.stubGlobal('window', { isSecureContext: true })
+    expect(deniedByInsecureContext()).toBe(false)
+  })
+
+  it('已 granted 时即使非安全上下文也不命中', () => {
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('window', { isSecureContext: false })
+    expect(deniedByInsecureContext()).toBe(false)
+  })
+
+  it('window 缺失时防御性返回 false', () => {
+    vi.stubGlobal('Notification', { permission: 'denied' })
+    expect(deniedByInsecureContext()).toBe(false)
   })
 })
