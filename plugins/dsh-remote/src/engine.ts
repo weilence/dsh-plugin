@@ -1,11 +1,11 @@
-import type { ForwardHandle, SshExec, SshTarget } from './ssh'
+import type { SshExec, SshTarget } from './ssh'
 import { SshFailure, mergedOutput, shQuote, summarizeOutput } from './ssh'
-import type { ForwardRegistry } from './forwards'
 import { errMsg } from '@dsh-plugins/shared'
-import { parseLaunchFromLog, rewriteLaunchUrl, type RemoteLaunch } from './launch'
+import { buildAccessUrl, parseLaunchFromLog, type RemoteLaunch } from './launch'
 import {
   buildHealthCommand,
   buildLaunchCommand,
+  buildAddressProbe,
   buildPollCommand,
   buildPortProbeCommand,
   buildStopCommand,
@@ -43,7 +43,7 @@ import {
   dshDrift,
   isLegacySelfName,
   mcpSignature,
-  preferredLocalTunnelPort,
+  accessHostDisplay,
   targetRequiresSecret,
   type ConnOp,
   type ConnRow,
@@ -150,13 +150,29 @@ export function parseToolProbe(stdout: string): ToolProbe {
 /** 解析服务事实探查输出（HOME / DSHBIN / PATH）：systemd 用户单元内容的原料，
  *  任一缺失为 null（由 ensureDeployed 在启动段前校验并显式报错）。端口不在其中
  *  ——它由既有单元或端口探测单独决定（见 parseUnitPort / parsePort）。 */
-export function parseServiceProbe(stdout: string): Omit<ServicePaths, 'port'> | null {
+export function parseServiceProbe(
+  stdout: string,
+): Omit<ServicePaths, 'port' | 'host' | 'trustedHost'> | null {
   const values = markedValues(stdout)
   const home = values.get('HOME') ?? ''
   const dshPath = values.get('DSHBIN') ?? ''
   const path = values.get('PATH') ?? ''
   if (home === '' || dshPath === '' || path === '') return null
   return { home, dshPath, path }
+}
+
+/** 绑定地址候选（部署探查 `__ADDRS__` 标记，`hostname -I` 的空格分隔清单）：
+ *  只保留合法的非回环 IPv4 字面量，顺序即探测顺序（首个惯例是主网卡）。 */
+export function parseCandidateAddresses(raw: string): string[] {
+  const out: string[] = []
+  for (const token of raw.trim().split(/\s+/)) {
+    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(token)) continue
+    const octets = token.split('.').map(Number)
+    if (octets.some((value) => value > 255)) continue
+    if (octets[0] === 127 || octets[0] === 0) continue
+    if (!out.includes(token)) out.push(token)
+  }
+  return out
 }
 
 /** 有效端口：非数字、privileged 端口（< 1024）与越界值一律不认。旧版本单元里
@@ -168,7 +184,7 @@ export function parsePort(raw: string | undefined): number | null {
 }
 
 /** 既有单元里的端口（部署段探查的 `__UNITPORT__` 标记）：有则沿用——端口稳定
- *  是「重启不换隧道」的前提，也是不每次重写单元、不额外 restart 的前提。 */
+ *  是「重启不换访问地址」的前提，也是不每次重写单元、不额外 restart 的前提。 */
 export function parseUnitPort(stdout: string): number | null {
   return parsePort(markedValues(stdout).get('UNITPORT'))
 }
@@ -204,7 +220,7 @@ export function parseLivenessFacts(stdout: string): LivenessFacts {
   }
 }
 
-/** 经隧道问到的远端实例运行身份：ok 携带 apply 时定格的版本快照；404 =
+/** 经访问地址问到的远端实例运行身份：ok 携带 apply 时定格的版本快照；404 =
  *  实例运行着未带版本接口的旧插件；其余失败（HTTP 状态或网络 / 认证错误）。
  *  语义见 host index.ts 的 instanceVersion 接线。 */
 export type InstanceVersion =
@@ -213,19 +229,17 @@ export type InstanceVersion =
 /** 引擎的外部效应面（测试注入 fake 用；生产接线见 host index.ts）。 */
 export interface EngineDeps {
   exec: SshExec
-  startForward(target: SshTarget, localPort: number, remotePort: number): Promise<ForwardHandle>
-  freeLocalPort(): Promise<number>
-  /** 本机 bind 探测指定端口：true = 当前空闲（首选隧道口启用前的探测）。探测
-   *  与 ssh 实际 bind 之间仍有微小竞态，由转发段的「健康检查不过且转发进程已
-   *  死 → 换临时端口重试一次」兜底。 */
-  probeLocalPort(port: number): Promise<boolean>
+  /** 本机（浏览器所在机器）到实例地址端口的 TCP 可达性：健康检查（HTTP）失败
+   *  时区分「网络不通」与「实例病了」——不通属防火墙 / 路由问题，重启实例
+   *  无益，显式报错。 */
+  instanceReachable(host: string, port: number): Promise<boolean>
   healthCheck(url: string): Promise<boolean>
-  /** 经隧道问远端实例的运行版本（token 换 Cookie 后 GET /version）。 */
-  instanceVersion(tunnelUrl: string): Promise<InstanceVersion>
-  /** 经隧道调用远端实例官方网关（POST /api/<namespace>/<method> RPC，token
+  /** 经访问地址问远端实例的运行版本（token 换 Cookie 后 GET /version）。 */
+  instanceVersion(accessUrl: string): Promise<InstanceVersion>
+  /** 经访问地址调用远端实例官方网关（POST /api/<namespace>/<method> RPC，token
    *  换 Cookie 认证）。网络层失败直接 throw；RPC 信封级拒绝按 ok: false 返回，
    *  业务失败（安装失败 / build-blocked）在结果值内部表达。 */
-  callGateway(tunnelUrl: string, method: string, args: Record<string, unknown>): Promise<GatewayAnswer>
+  callGateway(accessUrl: string, method: string, args: Record<string, unknown>): Promise<GatewayAnswer>
   pushTar(target: SshTarget, localRoot: string, remoteRoot: string, names?: readonly string[]): Promise<void>
   /** 单文件二进制推送（tgz 落盘远端 payload 目录）。 */
   pushFile(target: SshTarget, localPath: string, remoteDir: string, fileName: string): Promise<void>
@@ -249,8 +263,6 @@ export interface EngineDeps {
   packPlugin(): Promise<{ path: string; fileName: string }>
   /** 本地打包任意本机插件包根目录（插件同步传输用）；失败抛 SshFailure。 */
   packPackage(root: string): Promise<{ path: string; fileName: string }>
-  /** 本地转发租约登记处：连接成功落盘、断开清除、load 清扫上个宿主生命周期遗留。 */
-  forwards: ForwardRegistry
   homeDir: string
   now(): string
   delay(ms: number): Promise<void>
@@ -292,11 +304,6 @@ interface HealthRuntime {
   pausedUntil: number
   /** 连续自动收敛次数：达到上限即判死并停手（防崩溃循环里无限重连）。 */
   recoveries: number
-  /** 最近一次「转发中断自动重连」的触发时刻（epoch ms；NaN = 从没触发过）——
-   *  风暴抑制滑动窗口的时间锚点。 */
-  lastReconnectAt: number
-  /** 滑动窗口内的自动重连触发次数（死亡间隔超过窗口即重置为 1）。 */
-  rapidReconnects: number
 }
 
 interface ConnRuntime {
@@ -310,7 +317,6 @@ interface ConnRuntime {
    *  spec 不经 shell，`~` 不展开）；随 running 一起失效。 */
   remoteHome: string | null
   lastSync: ConnState['lastSync']
-  forward: ForwardHandle | null
   health: HealthRuntime
 }
 
@@ -322,8 +328,6 @@ function freshHealth(): HealthRuntime {
     probing: false,
     pausedUntil: 0,
     recoveries: 0,
-    lastReconnectAt: Number.NaN,
-    rapidReconnects: 0,
   }
 }
 
@@ -336,7 +340,6 @@ function freshRuntime(): ConnRuntime {
     remoteHome: null,
     running: null,
     lastSync: { skills: null, mcp: null, plugins: null, prompts: null },
-    forward: null,
     health: freshHealth(),
   }
 }
@@ -361,18 +364,8 @@ const HEALTH_PAUSE_MS = 60_000
  *  「起来就崩」的实例把重连变成风暴。 */
 const RECOVERY_LIMIT = 3
 const RECOVERY_RESET_STREAK = 2
-/** 转发中断的自动重连：同一事件最多尝试几次（复用 runConnect 全流程，部署段
- *  幂等 + systemd 单元复用秒连）；尝试间隔固定退避。 */
-const RECONNECT_LIMIT = 3
-const RECONNECT_BACKOFF_MS = 15_000
-/** 重连风暴抑制：该滑动窗口内最多触发 RECONNECT_STORM_LIMIT 次（每次触发都以
- *  转发死亡为锚）；超过判「隧道起来就崩」停手落 error，窗口期平静（一次死亡
- *  距上次超过窗口）即重新计数。 */
-const RECONNECT_STORM_WINDOW_MS = 180_000
-const RECONNECT_STORM_LIMIT = 3
-
 export class RemoteEngine {
-  private store: StoreFile = { version: 2, connections: [], manifest: {} }
+  private store: StoreFile = { version: 3, connections: [], manifest: {} }
   private readonly runtimes = new Map<string, ConnRuntime>()
   /** 「记住密码」关闭时的口令：只驻内存，宿主退出 / 删除连接 / 改认证方式即消失。 */
   private readonly sessionSecrets = new Map<string, string>()
@@ -400,9 +393,6 @@ export class RemoteEngine {
   async load(): Promise<void> {
     if (this.loaded) return
     this.store = await readStore(this.deps.homeDir)
-    // 上个宿主生命周期遗留的本地转发：杀进程 + 清租约（宿主被 SIGKILL / 崩溃
-    // 时不走 dispose 兜底），重启后的 idle 才不带幽灵隧道
-    await this.deps.forwards.sweep()
     for (const connection of this.store.connections) this.runtimeOf(connection.id)
     this.loaded = true
   }
@@ -466,9 +456,8 @@ export class RemoteEngine {
   async save(request: SaveRequest): Promise<{ id: string }> {
     await this.load()
     const previous = request.id === undefined ? undefined : this.connectionOf(request.id)
-    // save 只管基本信息；运行中修改会让转发进程锚在旧目标上。没有「断开」
-    // 操作，改目标的路径是删除后重建。同步勾选不经 save（随 startSync 直传），
-    // 无此限制。
+    // save 只管基本信息。没有「断开」操作，改目标的路径是删除后重建。
+    // 同步勾选不经 save（随 startSync 直传），无此限制。
     if (previous !== undefined && this.runtimeOf(previous.id).running !== null) {
       throw new BusyError('连接使用中不能修改基本信息；如需更换目标请删除连接后重建')
     }
@@ -502,11 +491,8 @@ export class RemoteEngine {
     this.connectionOf(id)
     const runtime = this.runtimeOf(id)
     if (runtime.op !== null) throw new BusyError()
-    // 删除 = 本地全清（转发与租约随记录消失，运行中也可删）；远端实例与
-    // ~/.dsh/dsh-remote/ 产物保留，由用户自理（与 dispose 同一语义）。
-    runtime.forward?.kill()
-    runtime.forward = null
-    await this.deps.forwards.clear(id)
+    // 删除 = 本地全清（运行中也可删）；远端实例与 ~/.dsh/dsh-remote/ 产物保留，
+    // 由用户自理。
     this.store.connections = this.store.connections.filter((candidate) => candidate.id !== id)
     delete this.store.manifest[id]
     this.runtimes.delete(id)
@@ -551,16 +537,14 @@ export class RemoteEngine {
 
   private fail(id: string, error: unknown): void {
     const runtime = this.runtimeOf(id)
-    // 同步操作的失败不等于连接中断；连接或断开失败则不能留下无主转发。
-    const keepForward = runtime.op?.kind.startsWith('sync-') && runtime.running !== null
-    if (!keepForward) {
-      runtime.forward?.kill()
-      runtime.forward = null
+    // 同步操作的失败不等于连接中断（连接仍在 running）；其余失败清空运行态。
+    const keepRunning = runtime.op?.kind.startsWith('sync-') && runtime.running !== null
+    if (!keepRunning) {
       runtime.running = null
       runtime.remoteHome = null
     }
     runtime.op = null
-    runtime.phase = keepForward ? 'running' : 'error'
+    runtime.phase = keepRunning ? 'running' : 'error'
     runtime.error =
       error instanceof SshFailure
         ? {
@@ -603,15 +587,20 @@ export class RemoteEngine {
     if (targetRequiresSecret(target) && secret === null) throw new SecretRequiredError()
     const sshTarget: SshTarget = { target, secret }
     try {
-      const combined = await this.deps.exec(sshTarget, 'node -v && npm -v && (dsh -V || true)', {
-        timeoutMs: 20_000,
-      })
+      const combined = await this.deps.exec(
+        sshTarget,
+        `node -v && npm -v && (dsh -V || true); ${buildAddressProbe()}`,
+        {
+          timeoutMs: 20_000,
+        },
+      )
       const lines = combined.stdout.trim().split(/\r?\n/)
       return {
         ok: true,
         nodeVersion: lines[0] ?? null,
         npmVersion: lines[1] ?? null,
         dshVersion: lines[2] && lines[2].length > 0 ? lines[2] : null,
+        bindAddresses: parseCandidateAddresses(markedValues(combined.stdout).get('ADDRS') ?? ''),
         error: null,
       }
     } catch (error) {
@@ -624,6 +613,7 @@ export class RemoteEngine {
           nodeVersion: node.code === 0 && node.stdout.trim().length > 0 ? node.stdout.trim() : null,
           npmVersion: null,
           dshVersion: null,
+          bindAddresses: [],
           error: { message: failure.message, kind: failure.kind },
         }
       }
@@ -632,6 +622,7 @@ export class RemoteEngine {
         nodeVersion: null,
         npmVersion: null,
         dshVersion: null,
+        bindAddresses: [],
         error: { message: failure.message, kind: failure.kind },
       }
     }
@@ -639,20 +630,17 @@ export class RemoteEngine {
 
   startConnect(id: string): void {
     const connection = this.beginOp(id, { kind: 'connect' }, 'deploying')
-    // 手动连接 = 用户在场：重置重连风暴计数，给自动重连发一轮新的信用
-    // （自动重连自身成功不清零——「起来就崩」的隧道正是靠它积累到上限的）
-    const runtime = this.runtimeOf(id)
-    runtime.health.lastReconnectAt = Number.NaN
-    runtime.health.rapidReconnects = 0
     this.step(id, 'probe-node')
     void this.runConnect(connection)
   }
 
-  /** 连接的部署段：环境探针 + dsh 版本对齐 + 本插件安装；已装齐时立即完成。
+  /** 连接的部署段：环境探针 + 绑定地址决策 + dsh 版本对齐 + 本插件安装；
+   *  已装齐时立即完成。
    *  失败原样抛给 runConnect 的 catch 统一 fail（error 阶段）。
-   *  十项只读事实（node/npm/pnpm/dsh 版本、插件 package.json、profile 登记、
-   *  HOME / dsh 路径 / 登录 PATH 三项服务事实、既有单元端口）经一条标记行命令
-   *  一次拿全——探查彼此无依赖，Windows（无连接复用）下必经建连从十次缩成一次。
+   *  十一项只读事实（node/npm/pnpm/dsh 版本、插件 package.json、profile 登记、
+   *  HOME / dsh 路径 / 登录 PATH 三项服务事实、网卡地址、既有单元端口）经一条
+   *  标记行命令一次拿全——探查彼此无依赖，Windows（无连接复用）下必经建连
+   *  从十一次缩成一次。
    *  端口只在单元里没有有效值时才探测（多一次建连，仅首连 / 旧单元迁移时发生）。
    *  wantVersion 由 runConnect 传入（本机现读目标，与实例版本判定共用同一值）。
    *  dsh 对齐是方向感知的：远端旧于目标才安装升级；远端新于目标**不降级**
@@ -678,6 +666,7 @@ export class RemoteEngine {
       'echo __HOME__"$HOME"',
       'echo __DSHBIN__"$(command -v dsh 2>/dev/null)"',
       'echo __PATH__"$PATH"',
+      buildAddressProbe(),
       buildUnitPortProbe(),
     ].join('; ')
     const probe = await this.deps.exec(target, probeCommand)
@@ -818,12 +807,27 @@ export class RemoteEngine {
       )
     }
     // 端口优先沿用既有单元：同一端口意味着重启（systemd 自动拉起 / 版本收敛）
-    // 之后既有隧道与浏览器会话都不用重来。只有单元里没有有效端口（首连，或旧
+    // 之后浏览器 Cookie 的 authority（绑定 host:port）保持有效，已登录会话不用
+    // 重来。只有单元里没有有效端口（首连，或旧
     // 版本的 `--port 0`）才探测一次。
     const port = parseUnitPort(probe.stdout) ?? (await this.choosePort(target))
     this.step(id, 'port', String(port))
+    // 绑定地址：连接声明的覆写优先，否则自动取探查到的第一个非回环 IPv4。
+    // 直连模型下实例必须绑定具体网卡地址（官方 webserver 拒绝通配绑定，回环
+    // 绑定没有浏览器能直达），无覆写又没有候选即显式报错。
+    const candidates = parseCandidateAddresses(markedValues(probe.stdout).get('ADDRS') ?? '')
+    const access = this.connectionOf(id).access
+    const bindAddress = access.bindAddress ?? candidates[0]
+    if (bindAddress === undefined) {
+      throw new SshFailure(
+        'remote-cmd-failed',
+        '远端没有可绑定的网卡地址（hostname -I 为空）：直连模型要求实例绑定一个具体地址，请检查远端网络配置',
+        mergedOutput(probe.stdout, probe.stderr),
+      )
+    }
+    this.step(id, 'bind', bindAddress)
     return {
-      paths: { ...servicePaths, port },
+      paths: { ...servicePaths, port, host: bindAddress, trustedHost: access.accessHost },
       // dsh 取对齐后的实际版本：部署段要么装成 wantVersion、要么远端本就更新
       // （跳过降级，记远端实际值）；node / npm 是探查原值（面板行展示的事实）
       machine: { node: tools.node, npm: tools.npm, dsh: effectiveDsh },
@@ -875,10 +879,6 @@ export class RemoteEngine {
     try {
       const target = this.sshTargetOf(connection)
       const runtime = this.runtimeOf(id)
-      // 重连先杀旧转发：error 阶段重连时旧句柄仍在（fail 不清 forward），不杀
-      // 会被新 forward 覆盖句柄，泄漏为无主 ssh 进程（实测累积过 4 个）
-      runtime.forward?.kill()
-      runtime.forward = null
       runtime.running = null
 
       // 本机现读目标版本（部署对齐 + 实例判定的同一基准）；读不到直接中止——
@@ -904,11 +904,9 @@ export class RemoteEngine {
       let restarted = false
       let accepted:
         | {
-            url: string
-            localPort: number
-            remotePort: number
+            accessUrl: string
+            port: number
             pid: number
-            forward: ForwardHandle
             instance: { dsh: string | null; plugin: string | null }
             drift: VersionDrift | null
             localDsh: string
@@ -917,84 +915,35 @@ export class RemoteEngine {
       for (;;) {
         const launched = await this.launchInstance(target, id, servicePaths)
 
-        this.step(id, 'forward', `127.0.0.1 → 远端 :${launched.launch.remotePort}`)
-        // 首选口 = 按 id 推导的固定槽位（preferredLocalTunnelPort）：跨重连 /
-        // 宿主重启稳定，隧道 authority、书签与外部端口规则不失效。探测空闲才
-        // 用，被占回退内核临时端口。
-        const preferredPort = preferredLocalTunnelPort(id)
-        let localPort = (await this.deps.probeLocalPort(preferredPort))
-          ? preferredPort
-          : await this.deps.freeLocalPort()
-        // 转发进程是否已退出：ssh 绑不上本地口（ExitOnForwardFailure=yes）会
-        // 立即退出，而本地 bind 发生在连上远端之后（时延随网络 / 认证浮动），
-        // 不能用 spawn 后短窗口看存活——「健康检查不过且进程已死」才是「本地口
-        // 没绑上」的确定性判据；进程活着但不通才是实例侧问题。
-        let forwardDied = false
-        let forward: ForwardHandle | null = null
-        let url: string | undefined
+        // 访问地址 = 绑定地址（或访问主机名）+ 实例真实监听口（就绪行为准）+
+        // 启动 token：浏览器「打开」、心跳版本查询与插件同步网关全部走它。
+        const accessHostOrIp = servicePaths.trustedHost ?? accessHostDisplay(servicePaths.host)
+        const accessUrl = buildAccessUrl(accessHostOrIp, launched.launch.remotePort, launched.launch.token)
+        this.step(id, 'access', `http://${accessHostOrIp}:${launched.launch.remotePort}/`)
+
+        // 健康检查：直连访问地址取任意 HTTP 响应（远端对无凭据 GET / 应答 401，
+        // 401 也算活）。失败先分网络与实例：TCP 不通属防火墙 / 安全组 / 路由
+        // 问题，重启实例无益，显式报错；TCP 通而 HTTP 不应答才是实例侧问题，
+        // 走复用实例的收敛路径。
         let healthy = false
-        for (;;) {
-          forward = await this.deps.startForward(target, localPort, launched.launch.remotePort)
-          forwardDied = false
-          runtime.forward = forward
-          forward.onExit(() => {
-            forwardDied = true
-            const current = this.runtimeOf(id)
-            // 进程已亡租约即失效，清掉免得下次清扫对着死 pid 空转
-            void this.deps.forwards.clear(id)
-            if (current.forward === forward && current.running !== null) {
-              current.forward = null
-              current.running = null
-              if (current.op === null) {
-                // 意外中断（休眠唤醒 / 网络切换 / sshd 重启）不再把连接丢给用户：
-                // 发起有界自动重连（风暴抑制见 beginAutoReconnect）。running /
-                // forward 已清，/state 不会短暂展示一条死隧道。
-                this.beginAutoReconnect(id, current)
-                return
-              }
-              // 在途操作的锚定转发死了：保留既有语义（error + 提示重连），
-              // 操作自身的 settle / fail 随后结算
-              current.phase = 'error'
-              current.error = { message: '本地端口转发中断：请重新连接（远端实例仍在运行）', kind: 'unknown' }
-            }
-          })
-
-          url = rewriteLaunchUrl(
-            `http://127.0.0.1:${launched.launch.remotePort}/?token=${launched.launch.token}`,
-            localPort,
-          )
-          if (url === undefined) throw new SshFailure('unknown', '就绪信号解析失败')
-
-          this.step(id, 'health', `http://127.0.0.1:${localPort}/`)
-          for (let attempt = 0; attempt < HEALTH_RETRY && !healthy && !forwardDied; attempt += 1) {
-            await this.deps.delay(HEALTH_INTERVAL_MS)
-            healthy = await this.deps.healthCheck(`http://127.0.0.1:${localPort}/`)
-          }
-          if (healthy || !forwardDied) break
-          forward.kill()
-          runtime.forward = null
-          // 死在临时口 = 真实故障（内核挑的空闲口都绑不上，重启远端无益）；死在
-          // 首选口 = 探测后的竞态占用，换临时端口重试一次。
-          if (localPort !== preferredPort)
-            throw new SshFailure(
-              'unreachable',
-              `本地端口转发建立失败（端口 ${localPort} 未能绑定）：请重试连接`,
-            )
-          this.step(id, 'forward', `首选端口 ${preferredPort} 被占，改用临时端口重试`)
-          localPort = await this.deps.freeLocalPort()
+        for (let attempt = 0; attempt < HEALTH_RETRY && !healthy; attempt += 1) {
+          await this.deps.delay(HEALTH_INTERVAL_MS)
+          healthy = await this.deps.healthCheck(accessUrl)
         }
-        // 走到这里只有两种形态：healthy = 隧道就绪；!healthy = 转发进程活着但
-        // 不通（进程已死的形态已在循环内换口重试或报错）——实例侧问题交自愈 /
-        // 报错。url / forward 的空值守卫实际不可达，只为收窄类型。
-        if (!healthy || url === undefined || forward === null) {
-          forward?.kill()
-          runtime.forward = null
+        if (!healthy) {
+          const reachable = await this.deps.instanceReachable(servicePaths.host, launched.launch.remotePort)
+          if (!reachable) {
+            throw new SshFailure(
+              'instance-unreachable',
+              `实例端口从本机不可达（TCP 连不上 ${servicePaths.host}:${launched.launch.remotePort}）：SSH 可用而端口不通几乎总是远端防火墙 / 云安全组未放行该端口的入站，请放行后重连；本机经 VPN 等才能到达该地址时同理`,
+            )
+          }
           // 复用实例健康检查不过 = 实例病了（旧就绪行还在、HTTP 不应答）——重启
-          // 自愈一次；新启动的实例失败属于环境 / 转发问题，重启无益。
+          // 自愈一次；新启动的实例失败属于环境问题，重启无益。
           if (restarted || !launched.reused)
             throw new SshFailure(
               'unreachable',
-              '端口转发健康检查失败：本机未能经隧道取到任何 HTTP 响应（检查远端 sshd 的 AllowTcpForwarding 是否放行 -L）',
+              '实例健康检查失败：端口可达但没有取到任何 HTTP 响应（实例未正常监听）',
             )
           restarted = true
           this.step(id, 'restart', '复用实例无响应')
@@ -1003,7 +952,7 @@ export class RemoteEngine {
         }
 
         this.step(id, 'version', '核验实例版本')
-        const version = await this.deps.instanceVersion(url)
+        const version = await this.deps.instanceVersion(accessUrl)
         let mismatch: string
         if (version.ok) {
           // dsh 相等或新于本机目标都接受：远端被用户单独升级后不降级也不误杀，
@@ -1015,11 +964,9 @@ export class RemoteEngine {
             this.deps.localPluginVersion === null || version.plugin === this.deps.localPluginVersion
           if (dshOk && pluginOk) {
             accepted = {
-              url,
-              localPort,
-              remotePort: launched.launch.remotePort,
+              accessUrl,
+              port: launched.launch.remotePort,
               pid: launched.pid,
-              forward,
               // 版本判定问到的那份自报身份直接种进 running：面板行先有东西可显，
               // 之后由心跳按 beat 实时刷新；漂移同拍种下（远端较新 = local-behind）
               instance: { dsh: version.dsh, plugin: version.plugin },
@@ -1032,16 +979,12 @@ export class RemoteEngine {
         } else if (version.http === 404) {
           mismatch = '实例运行着未带版本接口的旧插件'
         } else {
-          forward.kill()
-          runtime.forward = null
           // 认证 / 服务端错误重启解决不了：显式失败带原因，不盲目回环
           throw new SshFailure(
             'unknown',
             `无法确认远端实例版本：${version.error ?? `版本接口 HTTP ${String(version.http)}`}`,
           )
         }
-        forward.kill()
-        runtime.forward = null
         if (restarted) throw new SshFailure('unknown', `远端实例重启后版本仍不匹配（${mismatch}）`)
         restarted = true
         this.step(id, 'restart', '版本不匹配，重启远端实例')
@@ -1049,9 +992,10 @@ export class RemoteEngine {
       }
 
       runtime.running = {
-        url: accepted.url,
-        localPort: accepted.localPort,
-        remotePort: accepted.remotePort,
+        accessUrl: accepted.accessUrl,
+        bindAddress: servicePaths.host,
+        accessHost: servicePaths.trustedHost,
+        port: accepted.port,
         pid: accepted.pid,
         since: this.deps.now(),
         machine,
@@ -1064,88 +1008,9 @@ export class RemoteEngine {
       runtime.health.checkedAt = this.nowMs()
       runtime.health.failures = 0
       runtime.health.pausedUntil = 0
-      // 转发进程与内存句柄可能同时幸存于宿主重启——租约落盘供下次 load 清扫
-      if (accepted.forward.pid !== null) {
-        await this.deps.forwards.record(id, {
-          pid: accepted.forward.pid,
-          localPort: accepted.localPort,
-          remotePort: accepted.remotePort,
-          at: this.deps.now(),
-        })
-      }
       this.settle(id, 'running')
     } catch (error) {
       this.fail(id, error)
-    }
-  }
-
-  /**
-   * 本地转发意外中断后的自动重连（转发 onExit 触发，事件驱动——不引入后台
-   * 定时器，面板关闭也在工作）。有界重试：同一事件最多 RECONNECT_LIMIT 次、
-   * 间隔 RECONNECT_BACKOFF_MS，复用 runConnect 全流程（部署段幂等、systemd
-   * 单元复用秒连，对休眠唤醒 / 网络切换这类秒级中断通常一两次即回 running）。
-   * 风暴抑制：RECONNECT_STORM_WINDOW_MS 滑动窗口内最多触发
-   * RECONNECT_STORM_LIMIT 次，超过判「隧道起来就崩」停手落 error（防重连
-   * 风暴，与 RECOVERY_LIMIT 同哲学）；窗口期平静即重新计数，手动连接也重置。
-   * 直接落 error（不重试）的两种形态：连接已删除；密码连接没有可用口令
-   * （宿主重启过的典型路径）——重试注定失败，直接指明补录出路。
-   */
-  private beginAutoReconnect(id: string, runtime: ConnRuntime): void {
-    let connection: StoredConnection
-    try {
-      connection = this.connectionOf(id)
-    } catch {
-      return
-    }
-    const now = this.nowMs()
-    const withinWindow =
-      Number.isFinite(runtime.health.lastReconnectAt) &&
-      now - runtime.health.lastReconnectAt < RECONNECT_STORM_WINDOW_MS
-    runtime.health.lastReconnectAt = now
-    runtime.health.rapidReconnects = withinWindow ? runtime.health.rapidReconnects + 1 : 1
-    const secretMissing = targetRequiresSecret(connection.target) && this.secretOf(connection) === null
-    if (secretMissing || runtime.health.rapidReconnects > RECONNECT_STORM_LIMIT) {
-      const detail = secretMissing
-        ? '该连接需要登录密码，当前没有可用口令'
-        : `${RECONNECT_STORM_WINDOW_MS / 1000}s 内已自动重连 ${RECONNECT_STORM_LIMIT} 次，隧道反复中断`
-      runtime.progress = {
-        kind: 'reconnect',
-        steps: [{ step: 'forward-lost', detail, at: this.deps.now() }],
-      }
-      runtime.phase = 'error'
-      runtime.error = {
-        kind: 'unknown',
-        message: secretMissing
-          ? '本地端口转发中断，且该连接需要登录密码、当前没有可用口令：请在面板补录密码后重新连接'
-          : `本地端口转发反复中断（${RECONNECT_STORM_WINDOW_MS / 1000}s 内已自动重连 ${RECONNECT_STORM_LIMIT} 次）：已停止自动重连，请重新连接`,
-      }
-      return
-    }
-    runtime.op = { kind: 'reconnect' }
-    runtime.progress = { kind: 'reconnect', steps: [] }
-    runtime.phase = 'deploying'
-    this.step(id, 'forward-lost', '本地端口转发中断，自动重连')
-    void this.runReconnect(connection)
-  }
-
-  /** 自动重连的重试循环：runConnect 失败经 fail() 清掉操作位与阶段，重试前
-   *  恢复「进行中」外观并保持互斥（重试间隙用户操作不会与下一轮尝试竞态）；
-   *  成功由 settle 收尾（面板看到一次「已自动重连」），耗尽则保留最后一轮
-   *  fail() 写入的具体错误（失败详情弹窗按 progress.kind=reconnect 取词）。 */
-  private async runReconnect(connection: StoredConnection): Promise<void> {
-    const id = connection.id
-    for (let attempt = 1; attempt <= RECONNECT_LIMIT; attempt += 1) {
-      if (attempt > 1) this.step(id, 'retry', `第 ${attempt}/${RECONNECT_LIMIT} 次尝试`)
-      await this.runConnect(connection)
-      const runtime = this.runtimeOf(id)
-      if (runtime.phase === 'running' && runtime.running !== null) return
-      if (attempt >= RECONNECT_LIMIT) {
-        this.step(id, 'retry-exhausted', `自动重连 ${RECONNECT_LIMIT} 次仍未恢复`)
-        return
-      }
-      runtime.op = { kind: 'reconnect' }
-      runtime.phase = 'deploying'
-      await this.deps.delay(RECONNECT_BACKOFF_MS)
     }
   }
 
@@ -1226,7 +1091,7 @@ export class RemoteEngine {
         mergedOutput(tail.stdout, tail.stderr),
       )
     }
-    // 端口以实例实际打印的为准（隧道必须指向真实监听口）；与单元不一致说明
+    // 端口以实例实际打印的为准（访问地址必须指向真实监听口）；与单元不一致说明
     // 远端 dsh 没有按 `--port` 起，记一笔便于排查——不在连接路径上失败。
     if (launch.remotePort !== paths.port) {
       this.step(id, 'port-drift', `单元 --port ${paths.port}，实例实际监听 ${launch.remotePort}`)
@@ -1252,28 +1117,17 @@ export class RemoteEngine {
       )
   }
 
-  /** 宿主卸载插件（含退出）时杀掉全部本地转发；远端实例不动（常驻远端由用户
-   *  自理，下次连接按 systemd 单元复用秒连）。租约清空是尽力而为（进程退出不
-   *  等异步写完成），漏掉的由下次 load 的清扫兜底（死 pid 直接清记录）。 */
-  dispose(): void {
-    for (const runtime of this.runtimes.values()) {
-      runtime.forward?.kill()
-      runtime.forward = null
-    }
-    void this.deps.forwards.clearAll()
-  }
-
   /**
    * 存活心跳（面板轮询驱动，见 host 的 GET /state）：只探 running 连接，同一
-   * 连接不并发，10s 一次。每拍就是「测试链接」的完整查询——全部走**既有本地
-   * 转发**、不开新 ssh：GET /（任何 HTTP 响应含 401 即算活着）+ GET /version
-   * （实例自报身份，面板行上的 dsh / 插件版本实时刷新）。只有连续 3 次探测
-   * 失败（≈30s）才建一条 ssh 向 systemd 核实，避免宿主休眠 / systemd 重启窗口
+   * 连接不并发，10s 一次。每拍就是「测试链接」的完整查询——全部直连访问地址、
+   * 不开新 ssh：GET /（任何 HTTP 响应含 401 即算活着）+ GET /version（实例
+   * 自报身份，面板行上的 dsh / 插件版本实时刷新）。只有连续 3 次探测失败
+   * （≈30s）才建一条 ssh 向 systemd 核实，避免宿主休眠 / systemd 重启窗口
    * 被误判成「死了」。
    *
    * 为什么需要它：running 只是连接成功那一刻的内存事实。远端 dsh 被 systemctl
-   * stop、崩溃循环触顶、或机器重启后 linger 没生效时，sshd 只会拒绝新建隧道通道，
-   * 本地 `-L` 监听照旧存在——没有心跳，面板会一直显示「运行中」。
+   * stop、崩溃循环触顶、或机器重启后 linger 没生效时，端口不再应答——没有
+   * 心跳，面板会一直显示「运行中」。
    */
   heartbeat(): Promise<void> {
     const now = this.nowMs()
@@ -1302,7 +1156,7 @@ export class RemoteEngine {
     try {
       const runtime = this.runtimes.get(id)
       if (runtime === undefined || runtime.running === null) return
-      const url = runtime.running.url
+      const url = runtime.running.accessUrl
       let healthy = false
       try {
         healthy = await this.deps.healthCheck(url)
@@ -1318,20 +1172,20 @@ export class RemoteEngine {
         // 的实例会让自动恢复无限重连
         if (current.health.okStreak >= RECOVERY_RESET_STREAK) current.health.recoveries = 0
         this.setHealth(current, null)
-        // 心跳即「测试链接」的完整查询：隧道活着之外，顺路问实例自报身份
+        // 心跳即「测试链接」的完整查询：端口活着之外，顺路问实例自报身份
         // （token 换 Cookie 后 GET /version），面板行上的 dsh / 插件版本由此实时
         // 刷新。问不到（token 过期等）保留上次自报，不当作异常。版本漂移同拍
         // 重算：基准是本机现读版本（本机升级 / 远端被单独改动都能在此显形），
         // 问不到本机版本时漂移清空（无法判定不驱动动作）。
         const version = await this.deps.instanceVersion(url)
         const live = this.runtimes.get(id)
-        if (live !== undefined && live.running !== null && live.running.url === url && version.ok) {
+        if (live !== undefined && live.running !== null && live.running.accessUrl === url && version.ok) {
           const localDsh = await this.deps.currentDshVersion()
           const fresh = this.runtimes.get(id)
           if (
             fresh !== undefined &&
             fresh.running !== null &&
-            fresh.running.url === url &&
+            fresh.running.accessUrl === url &&
             fresh.op === null
           ) {
             fresh.running = {
@@ -1386,7 +1240,7 @@ export class RemoteEngine {
       })
       facts = parseLivenessFacts(verdict.stdout)
     } catch (error) {
-      // ssh 本身不可达：实例可能完好（宿主休眠 / 网络断了），隧道恢复后还能用
+      // ssh 本身不可达：实例可能完好（宿主休眠 / 网络断了），恢复后还能用
       pause({ state: 'unknown', at: this.deps.now(), detail: errMsg(error) }, HEALTH_PAUSE_MS)
       return
     }
@@ -1432,11 +1286,9 @@ export class RemoteEngine {
     await this.runConnect(connection)
   }
 
-  /** 判死：隧道已无用，杀掉转发、清租约、进入 error，并把 systemd 侧的事实留在
-   *  错误详情里（面板「查看完整」）。之后只能由用户重新连接。 */
+  /** 判死：清空运行态、进入 error，并把 systemd 侧的事实留在错误详情里
+   *  （面板「查看完整」）。之后只能由用户重新连接。 */
   private declareDown(id: string, runtime: ConnRuntime, facts: LivenessFacts, detail: string): void {
-    runtime.forward?.kill()
-    runtime.forward = null
     runtime.running = null
     runtime.op = null
     runtime.phase = 'error'
@@ -1446,7 +1298,6 @@ export class RemoteEngine {
       message: `远端实例已停止（systemd：${facts.active ?? '未知'}${facts.sub === null ? '' : `/${facts.sub}`}），自动恢复 ${RECOVERY_LIMIT} 次仍未恢复：请重新连接`,
       detail,
     }
-    void this.deps.forwards.clear(id)
   }
 
   /** 写入 / 清除心跳结论（running 被重建即视为旧结论作废）。 */
@@ -1721,7 +1572,7 @@ export class RemoteEngine {
         '远端实例未运行：插件同步经远端实例的官方安装通道（挂在该实例进程上），请先连接远端再同步插件',
       )
     }
-    const tunnelUrl = runtime.running.url
+    const accessUrl = runtime.running.accessUrl
     const { pluginRows } = await composeLocalRows(await this.deps.readLocalLayers())
     const byName = new Map(pluginRows.map((row) => [row.name, row]))
     // 旧无 scope 名是 npm 第三方包，registry 路径绝不可安装——清单虽已排除，
@@ -1755,7 +1606,7 @@ export class RemoteEngine {
         spec = row.version === null ? row.name : `${row.name}@${row.version}`
       }
       this.step(id, 'install', row.name)
-      const install = await this.gatewayInstall(id, tunnelUrl, spec, row.name, approveBuilds)
+      const install = await this.gatewayInstall(id, accessUrl, spec, row.name, approveBuilds)
       if (!install) {
         throw new SshFailure('remote-cmd-failed', `远端安装 ${row.name} 失败：远端网关未确认安装结果`)
       }
@@ -1791,7 +1642,7 @@ export class RemoteEngine {
    */
   private async gatewayInstall(
     id: string,
-    tunnelUrl: string,
+    accessUrl: string,
     spec: string,
     name: string,
     approveBuilds: readonly string[],
@@ -1800,14 +1651,14 @@ export class RemoteEngine {
       spec,
       ...(approveBuilds.length === 0 ? {} : { options: { approvedBuilds: [...approveBuilds] } }),
     }
-    const install = await this.deps.callGateway(tunnelUrl, 'pluginManager/installBundle', args)
+    const install = await this.deps.callGateway(accessUrl, 'pluginManager/installBundle', args)
     if (!install.ok) {
       throw new SshFailure('gateway-failed', `远端安装通道拒绝请求：${install.code} ${install.message}`)
     }
     let result = install.value as GatewayChangeResult
     if (result.application === 'failed' && result.error?.code === 'already-installed') {
       this.step(id, 'remove', name)
-      const removed = await this.deps.callGateway(tunnelUrl, 'pluginManager/removeBundle', { name })
+      const removed = await this.deps.callGateway(accessUrl, 'pluginManager/removeBundle', { name })
       if (!removed.ok) {
         throw new SshFailure(
           'gateway-failed',
@@ -1823,7 +1674,7 @@ export class RemoteEngine {
         )
       }
       this.step(id, 'install', name)
-      const retried = await this.deps.callGateway(tunnelUrl, 'pluginManager/installBundle', args)
+      const retried = await this.deps.callGateway(accessUrl, 'pluginManager/installBundle', args)
       if (!retried.ok) {
         throw new SshFailure('gateway-failed', `远端安装通道拒绝请求：${retried.code} ${retried.message}`)
       }

@@ -20,6 +20,12 @@ export interface ServicePaths {
   path: string
   /** 实例监听端口：本机选定后写进 unit，之后以 unit 为准（见 PREFERRED_PORT）。 */
   port: number
+  /** 实例绑定地址（远端具体网卡 IP 字面量；官方 webserver 拒绝通配绑定）。
+   *  连接的 access.bindAddress 覆写优先，否则取探查的第一个非回环 IPv4。 */
+  host: string
+  /** 访问主机名（非空时写进 --trusted-host：Host 栅栏只认绑定 IP、回环与信任
+   *  名单——用主机名访问的连接必须带它）。 */
+  trustedHost: string | null
 }
 
 /** 远端实例的 systemd 用户单元名：一台机器只有一个远端实例，单元名固定。 */
@@ -29,10 +35,11 @@ export const UNIT_NAME = 'dsh-web.service'
 export const UNIT_PATH = `~/.config/systemd/user/${UNIT_NAME}`
 
 /** 首选的实例端口——就是 dsh web 自己的默认端口：远端 `dsh web` 通常在 3080，
- *  用户手动 ssh -L 或直接 curl 调试时不必先查端口。被占用时按候选表换一个，
- *  选定值写进单元、之后始终以单元为准——端口稳定是「重启不打断本地隧道」
- *  的前提（`--port 0` 每次启动换端口，systemd 自动拉起等于把旧隧道永久弄死）。
- *  只在单元里没有可用端口时才探测，探测本身不碰运行中的实例。 */
+ *  用户手动 curl 调试或自行 ssh -L 时不必先查端口。被占用时按候选表换一个，
+ *  选定值写进单元、之后始终以单元为准——端口稳定是「重启不打断浏览器会话」
+ *  的前提（`--port 0` 每次启动换端口，Cookie 的 authority 绑定端口，systemd
+ *  自动拉起等于把已登录会话全部弄丢）。只在单元里没有可用端口时才探测，
+ *  探测本身不碰运行中的实例。 */
 export const PREFERRED_PORT = 3080
 
 /** 候选端口表：首选 + 紧随其后的九个，都被占用才退回内核分配的临时端口。 */
@@ -60,9 +67,11 @@ function escapeQuoted(text: string): string {
  *  - Type=exec：start 在 exec() 成功后才返回，MainPID 无竞态（要求 systemd ≥ 240）；
  *  - 登录 PATH 整体注入：dsh 的 `#!/usr/bin/env node` shebang 与 MCP server 的
  *    裸命令（uvx / npx）都按它解析；
- *  - `--port <选定端口>`：端口是本机写进单元的事实，不再由 OS 随机分配——重启
- *    （Restart= / 版本收敛 / 手动 restart）落在同一端口上，既有 ssh -L 隧道与
- *    浏览器会话 Cookie（认证密钥持久化在远端）都继续有效；
+ *  - `--host <绑定地址>` + `--port <选定端口>`：绑定地址与端口都是本机写进单元
+ *    的事实，不再交给 OS——重启（Restart= / 版本收敛 / 手动 restart）落在同一
+ *    地址与端口上，浏览器 Cookie（authority 绑定 host:port）继续有效；
+ *  - `--trusted-host <访问主机名>`：仅在连接声明了访问主机名时写入，Host 栅栏
+ *    才接受主机名形态的请求；
  *  - ExecStartPre 截断日志：重启（含 Restart= 自动拉起）先清旧就绪行，poll
  *    不会命中死实例的旧 token；停止侧（engine stopInstance）再截一次兜底；
  *  - StandardOutput/StandardError append 到既有日志路径：launch.ts 的就绪行
@@ -81,7 +90,9 @@ export function buildUnitContent(paths: ServicePaths): string {
     '[Service]',
     'Type=exec',
     `Environment="PATH=${escapeQuoted(paths.path)}"`,
-    `ExecStart="${escapeQuoted(paths.dshPath)}" --profile web --no-open --port ${paths.port}`,
+    `ExecStart="${escapeQuoted(paths.dshPath)}" --profile web --no-open --host ${paths.host} --port ${paths.port}${
+      paths.trustedHost === null ? '' : ` --trusted-host ${paths.trustedHost}`
+    }`,
     `ExecStartPre=/bin/sh -c ': > "${escapeQuoted(logPath)}"'`,
     `StandardOutput=append:${escapeSpec(logPath)}`,
     `StandardError=append:${escapeSpec(logPath)}`,
@@ -114,6 +125,13 @@ export function buildPortProbeCommand(candidates: readonly number[] = PORT_CANDI
     '})()',
   ].join('')
   return `node -e ${shQuote(script)}`
+}
+
+/** 绑定地址探查命令：`hostname -I` 列出远端全部网卡地址（空格分隔，首个惯例是
+ *  主网卡），压成单行随部署探查一并返回。输出 `__ADDRS__<空格分隔清单>`；
+ *  命令缺失或为空输出空串，由调用方判「没有可绑定地址」。 */
+export function buildAddressProbe(): string {
+  return `echo __ADDRS__"$(hostname -I 2>/dev/null | tr -d '\\n')"`
 }
 
 /** 既有单元里的端口（随部署段探查一并取，不额外建连）：输出 `__UNITPORT__<端口>`。
@@ -169,13 +187,14 @@ export function buildStopCommand(): string {
   ].join(' ')
 }
 
-/** 就绪轮询命令：远端有界循环 grep 就绪行，命中时同一连接附带 systemd 的
- *  MainPID（输出 `__PID__<值>`）。 */
+/** 就绪轮询命令：远端有界循环 grep 就绪行（只认 `dsh web: http` 的 URL 行——
+ *  非回环绑定会先打一条同前缀的明文监听警告，不能让它顶替就绪行），命中时
+ *  同一连接附带 systemd 的 MainPID（输出 `__PID__<值>`）。 */
 export function buildPollCommand(maxAttempts: number, intervalSeconds: number): string {
   return [
     `${BUS_ENV};`,
     `for i in $(seq 1 ${maxAttempts}); do`,
-    `line=$(grep -m1 '^dsh web: ' ${UNIT_LOG} 2>/dev/null) && { echo "$line";`,
+    `line=$(grep -m1 '^dsh web: http' ${UNIT_LOG} 2>/dev/null) && { echo "$line";`,
     `echo __PID__"$(systemctl --user show -p MainPID --value ${UNIT_NAME} 2>/dev/null || true)"; exit 0; };`,
     `sleep ${intervalSeconds};`,
     'done;',

@@ -6,14 +6,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   canonicalJson,
+  accessHostDisplay,
   compareDshVersion,
   dshDrift,
-  LOCAL_TUNNEL_PORT_BASE,
-  LOCAL_TUNNEL_PORT_SPAN,
   mcpSignature,
   mcpStatus,
   pluginStatus,
-  preferredLocalTunnelPort,
   promptStatus,
   skillStatus,
   type RemoteMcpFact,
@@ -118,22 +116,10 @@ describe('dshDrift', () => {
   })
 })
 
-describe('preferredLocalTunnelPort', () => {
-  it('同 id 恒同口，落在首选段内', () => {
-    expect(preferredLocalTunnelPort('dev-box')).toBe(preferredLocalTunnelPort('dev-box'))
-    const port = preferredLocalTunnelPort('dev-box')
-    expect(port).toBeGreaterThanOrEqual(LOCAL_TUNNEL_PORT_BASE)
-    expect(port).toBeLessThan(LOCAL_TUNNEL_PORT_BASE + LOCAL_TUNNEL_PORT_SPAN)
-  })
-
-  it('已知向量钉死散列实现（FNV-1a 32 位取槽）', () => {
-    expect(preferredLocalTunnelPort('dev-box')).toBe(13084)
-    expect(preferredLocalTunnelPort('work-power')).toBe(13088)
-    expect(preferredLocalTunnelPort('a')).toBe(13092)
-  })
-
-  it('不同 id 散布多个槽位（碰撞由被占回退兜住）', () => {
-    const ports = new Set(Array.from({ length: 60 }, (_, i) => preferredLocalTunnelPort(`conn-${i}`)))
-    expect(ports.size).toBeGreaterThan(20)
+describe('accessHostDisplay', () => {
+  it('IPv6 字面量加方括号（URL 权威形态），其余原样', () => {
+    expect(accessHostDisplay('192.168.1.5')).toBe('192.168.1.5')
+    expect(accessHostDisplay('dev.example.com')).toBe('dev.example.com')
+    expect(accessHostDisplay('fd00::5')).toBe('[fd00::5]')
   })
 })

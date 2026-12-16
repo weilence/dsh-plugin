@@ -1,4 +1,4 @@
-/** 连接库：目标校验 + 口令持久化规则 + v1 迁移 + 持久化往返 + 脱敏投影。 */
+/** 连接库：目标与访问配置校验 + 口令持久化规则 + 持久化往返（v3，损坏即弃）+ 脱敏投影。 */
 
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -66,6 +66,7 @@ describe('normalizeConnection', () => {
       id: 'fixed-id',
       label: '旧名',
       target: { kind: 'alias', alias: 'dev-box' },
+      access: { bindAddress: null, accessHost: null },
       secret: null,
       rememberSecret: false,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -198,6 +199,29 @@ describe('normalizeConnection', () => {
     }
   })
 
+  it('访问配置：bindAddress 必须 IP 字面量，accessHost 走主机名形态，缺省自动', async () => {
+    const auto = await normalizeConnection(request({ access: undefined }), new Set(), NOW)
+    expect(auto.connection.access).toEqual({ bindAddress: null, accessHost: null })
+
+    const explicit = await normalizeConnection(
+      request({ access: { bindAddress: '192.168.1.5', accessHost: 'Dev.Example.com' } }),
+      new Set(),
+      NOW,
+    )
+    expect(explicit.connection.access).toEqual({ bindAddress: '192.168.1.5', accessHost: 'dev.example.com' })
+
+    for (const bindAddress of ['0.0.0.0:1', 'example.com', '999.1.1.1', '-lead']) {
+      await expect(
+        normalizeConnection(request({ access: { bindAddress, accessHost: null } }), new Set(), NOW),
+      ).rejects.toThrow(ValidationError)
+    }
+    for (const accessHost of ['a b', '-lead', 'a..b', 'host:2222']) {
+      await expect(
+        normalizeConnection(request({ access: { bindAddress: null, accessHost } }), new Set(), NOW),
+      ).rejects.toThrow(ValidationError)
+    }
+  })
+
   it('密钥认证：路径必须存在且为绝对路径', async () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-remote-key-'))
     const keyFile = join(home, 'id_ed25519')
@@ -278,7 +302,7 @@ describe('store 持久化', () => {
     const connection = (await normalizeConnection(directRequest({ rememberSecret: true }), new Set(), NOW))
       .connection
     await writeStore(home, {
-      version: 2,
+      version: 3,
       connections: [connection],
       manifest: {
         'dev-box': {
@@ -310,10 +334,11 @@ describe('store 持久化', () => {
     expect((await readStore(home)).connections).toEqual([])
   })
 
-  it('v1 的 sshAlias 记录迁移为别名目标，旧字段剥离', async () => {
+  it('旧版本文件（无 version / v1 / v2）损坏即弃回空库，不做迁移', async () => {
     await writeFile(
       join(home, 'dsh-remote.json'),
       JSON.stringify({
+        version: 2,
         connections: [
           {
             id: 'dev-box',
@@ -328,22 +353,14 @@ describe('store 持久化', () => {
       }),
       'utf8',
     )
-    const store = await readStore(home)
-    expect(store.connections[0]).toEqual({
-      id: 'dev-box',
-      label: '开发机',
-      target: { kind: 'alias', alias: 'dev-box' },
-      secret: null,
-      rememberSecret: false,
-      createdAt: NOW,
-      updatedAt: NOW,
-    })
+    expect(await readStore(home)).toEqual({ version: 3, connections: [], manifest: {} })
   })
 
-  it('manifest 的 prompts 字段：旧库缺省读入归一 false，形状不对整条丢弃', async () => {
+  it('manifest 的 prompts 字段：缺省读入归一 false，形状不对整条丢弃', async () => {
     await writeFile(
       join(home, 'dsh-remote.json'),
       JSON.stringify({
+        version: 3,
         connections: [],
         manifest: {
           good: { skills: {}, mcp: [], plugins: [], prompts: true },
@@ -366,10 +383,10 @@ describe('store 持久化', () => {
   })
 
   it('落盘是 JSON + 结尾换行', async () => {
-    await writeStore(home, { version: 2, connections: [], manifest: {} })
+    await writeStore(home, { version: 3, connections: [], manifest: {} })
     const text = await readFile(join(home, 'dsh-remote.json'), 'utf8')
     expect(text.endsWith('\n')).toBe(true)
-    expect(JSON.parse(text)).toMatchObject({ version: 2 })
+    expect(JSON.parse(text)).toMatchObject({ version: 3 })
   })
 })
 
@@ -378,6 +395,7 @@ describe('toRemoteConnection', () => {
     id: 'box',
     label: '开发机',
     target: { kind: 'alias', alias: 'dev-box' },
+    access: { bindAddress: null, accessHost: null },
     secret: null,
     rememberSecret: false,
     createdAt: NOW,
@@ -389,5 +407,13 @@ describe('toRemoteConnection', () => {
     expect(toRemoteConnection({ ...base, secret: null }, true).secretState).toBe('session')
     expect(toRemoteConnection({ ...base, secret: null }, false).secretState).toBe('none')
     expect(JSON.stringify(toRemoteConnection({ ...base, secret: 'pw' }, false))).not.toContain('pw')
+  })
+
+  it('访问配置原样投影（bindAddress / accessHost）', () => {
+    const withAccess = toRemoteConnection(
+      { ...base, access: { bindAddress: '192.168.1.5', accessHost: null } },
+      false,
+    )
+    expect(withAccess.access).toEqual({ bindAddress: '192.168.1.5', accessHost: null })
   })
 })

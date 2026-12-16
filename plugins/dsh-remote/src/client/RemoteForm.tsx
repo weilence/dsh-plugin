@@ -29,6 +29,11 @@ const styles = { ...shared, ...local }
 const HOST_PATTERN = /^[A-Za-z0-9._:-]+$/
 const USER_PATTERN = /^[A-Za-z0-9._-]+$/
 const HOST_PORT_SUFFIX = /^[^:]+:\d+$/
+/** 绑定地址的客户端简查：IPv4 点分四段，或含冒号的 IPv6 字面（十六进制与冒号）；
+ *  权威校验（字面量合法性、通配拒绝）在 host。 */
+const BIND_V4_PATTERN = /^(\d{1,3}\.){3}\d{1,3}$/
+const BIND_V6_PATTERN = /^[0-9A-Fa-f:]+$/
+const ACCESS_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/
 
 interface Draft {
   label: string
@@ -38,6 +43,9 @@ interface Draft {
   port: string
   user: string
   identityFile: string
+  /** 访问配置：绑定地址（空 = 自动探测）与访问主机名（空 = 用绑定地址）。 */
+  bindAddress: string
+  accessHost: string
   /** 新输入的口令；留空 = 沿用已有（除非 clearSecret）。 */
   secret: string
   /** 用户点了「清除已保存的口令」：保存时显式清除。 */
@@ -55,6 +63,8 @@ function initialDraft(row: ConnRow | undefined): Draft {
     port: target?.kind === 'direct' && target.port !== null ? String(target.port) : '',
     user: target?.kind === 'direct' && target.user !== null ? target.user : '',
     identityFile: target?.kind === 'direct' && target.identityFile !== null ? target.identityFile : '',
+    bindAddress: row?.access.bindAddress ?? '',
+    accessHost: row?.access.accessHost ?? '',
     secret: '',
     clearSecret: false,
     rememberSecret: row?.rememberSecret ?? false,
@@ -93,6 +103,19 @@ function targetIssues(draft: Draft, reusableSecret: boolean, passwordNeeded: boo
   }
   if (draft.login === 'key' && draft.identityFile.trim().length === 0) {
     issues.push(t('form.keyFileRequired'))
+  }
+  // 访问配置对三种登录方式同样生效（只影响实例绑定与访问，不影响 SSH 认证）
+  const bindAddress = draft.bindAddress.trim()
+  if (
+    bindAddress.length > 0 &&
+    !BIND_V4_PATTERN.test(bindAddress) &&
+    !(bindAddress.includes(':') && BIND_V6_PATTERN.test(bindAddress))
+  ) {
+    issues.push(t('form.bindAddressInvalid'))
+  }
+  const accessHost = draft.accessHost.trim()
+  if (accessHost.length > 0 && (accessHost.includes('..') || !ACCESS_HOST_PATTERN.test(accessHost))) {
+    issues.push(t('form.accessHostInvalid'))
   }
   // 只有「新建」或「切换到密码认证」才强制填密码：编辑一个本来就没有口令的
   // 连接（宿主重启后 / 用户主动清除）应当能直接保存，连接时再由面板补录。
@@ -165,6 +188,10 @@ export function RemoteForm(props: {
       id: props.mode === 'edit' ? props.row?.id : undefined,
       label: draft.label.trim(),
       target: buildTarget(draft),
+      access: {
+        bindAddress: draft.bindAddress.trim().length > 0 ? draft.bindAddress.trim() : null,
+        accessHost: draft.accessHost.trim().length > 0 ? draft.accessHost.trim() : null,
+      },
       rememberSecret: draft.login === 'alias' ? false : draft.rememberSecret,
       secret: secretForSave(draft, props.row),
     }
@@ -332,6 +359,27 @@ export function RemoteForm(props: {
           </div>
         </>
       )}
+
+      {/* 访问配置（直连暴露）：三种登录方式共用——只影响实例绑定与访问，
+          不影响 SSH 认证。明文 HTTP 的安全取舍在 hint 里明示。 */}
+      <p className={styles.label}>{props.t('form.accessHeading')}</p>
+      <div className={styles.grid}>
+        <TextField
+          label={props.t('form.bindAddress')}
+          value={draft.bindAddress}
+          onChange={(bindAddress) => patch({ bindAddress })}
+          placeholder={props.t('form.bindAddressPlaceholder')}
+        />
+        <TextField
+          label={props.t('form.accessHost')}
+          value={draft.accessHost}
+          onChange={(accessHost) => patch({ accessHost })}
+          placeholder={props.t('form.accessHostPlaceholder')}
+        />
+      </div>
+      <p className={styles.hint}>
+        {props.t(draft.accessHost.trim().length > 0 ? 'form.accessHostHint' : 'form.bindAddressHint')}
+      </p>
 
       {touched && labelIssues.length + issues.length > 0 ? (
         <IssueList issues={[...labelIssues, ...issues].map((message) => ({ message }))} />

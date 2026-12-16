@@ -10,7 +10,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyWithEngine } from '../../src/index'
 import { RemoteEngine } from '../../src/engine'
-import { ForwardRegistry } from '../../src/forwards'
 import { mcpSignature } from '../../src/shared'
 
 function postReq(body: unknown, headers: Record<string, string | string[] | undefined>): IncomingMessage {
@@ -156,9 +155,7 @@ async function makeHarness(): Promise<Harness> {
   }
   const engine = new RemoteEngine({
     exec: async () => ({ code: 0, stdout: '', stderr: '' }),
-    startForward: async () => ({ kill() {}, onExit() {}, pid: 4242 }),
-    freeLocalPort: async () => 19999,
-    probeLocalPort: async () => false,
+    instanceReachable: async () => true,
     healthCheck: async () => true,
     instanceVersion: async () => ({ ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }),
     callGateway: async () => ({ ok: true as const, value: { application: 'applied' } }),
@@ -172,7 +169,6 @@ async function makeHarness(): Promise<Harness> {
     packPlugin: async () => ({ path: 'C:/tmp/x.tgz', fileName: 'weilence-dsh-remote-0.1.0.tgz' }),
     packPackage: async () => ({ path: 'C:/tmp/y.tgz', fileName: 'packed-1.0.0.tgz' }),
     readPrompt: async () => null,
-    forwards: new ForwardRegistry(root),
     homeDir: root,
     now: () => '2027-01-01T00:00:00.000Z',
     delay: async () => {},

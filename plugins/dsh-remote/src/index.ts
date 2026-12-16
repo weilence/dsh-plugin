@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, realpath, rename } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createServer } from 'node:net'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,8 +32,7 @@ import {
   type EngineDeps,
 } from './engine'
 import { ValidationError } from './connections'
-import { ForwardRegistry } from './forwards'
-import { RemoteTransportService, callRemoteGateway, exchangeTunnelCookie } from './transport'
+import { callRemoteGateway, exchangeInstanceCookie } from './gateway'
 import { readSshConfig } from './sshconfig'
 import { createSshTransport, SshFailure, mergedOutput, summarizeOutput, type SshTarget } from './ssh'
 import { decodeLocalOutput, resolveWindowsPnpm, windowsConsoleCodepage } from './localproc'
@@ -233,27 +232,23 @@ function makeEngine(ctx: Context): RemoteEngine {
   const transport = createSshTransport(homeDir)
   const deps: EngineDeps = {
     exec: transport.exec,
-    startForward: transport.startForward,
-    freeLocalPort: () =>
-      new Promise<number>((resolve, reject) => {
-        const server = createServer()
-        server.unref()
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', () => {
-          const address = server.address()
-          const port = typeof address === 'object' && address !== null ? address.port : 0
-          server.close(() => resolve(port))
-        })
-      }),
-    // 首选隧道口的 bind 探测：能短暂独占绑定 = 空闲。任何错误（占用 / 权限）
-    // 一律按忙处理回 false——探测永不拒绝，引擎据此回退临时端口。
-    probeLocalPort: (port) =>
+    // 实例端口从本机（浏览器所在机器）的 TCP 可达性：健康检查（HTTP）失败时
+    // 区分「网络不通」与「实例病了」——不通属防火墙 / 安全组 / 路由问题，重启
+    // 实例无益，引擎据此显式报错。任何错误（拒绝 / 超时 / DNS）一律按不可达。
+    instanceReachable: (host, port) =>
       new Promise<boolean>((resolve) => {
-        const server = createServer()
-        server.unref()
-        server.once('error', () => resolve(false))
-        server.listen(port, '127.0.0.1', () => {
-          server.close(() => resolve(true))
+        const socket = connect({ host, port, timeout: 5_000 })
+        socket.once('connect', () => {
+          socket.destroy()
+          resolve(true)
+        })
+        socket.once('timeout', () => {
+          socket.destroy()
+          resolve(false)
+        })
+        socket.once('error', () => {
+          socket.destroy()
+          resolve(false)
         })
       }),
     // 健康检查只证明隧道通：远端对无凭据的 GET / 应答 401（index 由
@@ -266,14 +261,14 @@ function makeEngine(ctx: Context): RemoteEngine {
         return false
       }
     },
-    // 经隧道问远端实例的运行身份：token 换 Cookie 后 GET /version（apply 时
+    // 经访问地址问远端实例的运行身份：token 换 Cookie 后 GET /version（apply 时
     // 定格的快照）。404 = 实例运行着未带该接口的旧插件；其余失败回错误原文，
     // 由引擎按「无法判定」显式失败（不盲目重启）。
-    instanceVersion: async (tunnelUrl) => {
+    instanceVersion: async (accessUrl) => {
       try {
-        const url = new URL(tunnelUrl)
+        const url = new URL(accessUrl)
         const signal = AbortSignal.timeout(15_000)
-        const cookie = await exchangeTunnelCookie(url, signal)
+        const cookie = await exchangeInstanceCookie(url, signal)
         const response = await fetch(new URL(VERSION_PATH, url.origin), {
           redirect: 'manual',
           signal,
@@ -292,9 +287,9 @@ function makeEngine(ctx: Context): RemoteEngine {
       }
     },
     pushTar: transport.pushTar,
-    // 经隧道调用远端实例官方网关（插件同步的安装通道）；超时与 CLI 时代同值
-    callGateway: (tunnelUrl, method, args) =>
-      callRemoteGateway(new URL(tunnelUrl), method, args, AbortSignal.timeout(OP_TIMEOUT_MS)),
+    // 经访问地址调用远端实例官方网关（插件同步的安装通道）；超时与 CLI 时代同值
+    callGateway: (accessUrl, method, args) =>
+      callRemoteGateway(new URL(accessUrl), method, args, AbortSignal.timeout(OP_TIMEOUT_MS)),
     pushFile: (target, localPath, remoteDir, fileName) =>
       pushFile(transport, target, localPath, remoteDir, fileName),
     readLocalLayers: () => readLocalLayers(profileContextOf(ctx)),
@@ -323,7 +318,6 @@ function makeEngine(ctx: Context): RemoteEngine {
     localPluginVersion,
     packPlugin,
     packPackage,
-    forwards: new ForwardRegistry(homeDir),
     homeDir,
     now: () => new Date().toISOString(),
     delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -342,11 +336,7 @@ function statusOf(error: unknown): number {
 
 export async function apply(ctx: Context): Promise<void> {
   const engine = makeEngine(ctx)
-  // 宿主卸载插件（含退出）时杀掉全部本地转发——spawn 的 ssh 子进程不随父进程
-  // 退出而亡，不清理会留下无主转发（实测泄漏过）
-  ctx.effect(() => () => engine.dispose())
   await engine.load()
-  new RemoteTransportService(ctx, engine)
   applyWithEngine(ctx, engine)
 }
 

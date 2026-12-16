@@ -176,8 +176,8 @@ export class RemoteStore {
     for (const listener of this.listeners) listener()
   }
 
-  /** 轮询间检测操作迁移并投递事件 toast：自动恢复 / 自动重连必须区分成因
-   *  （用户没有点过连接，是实例停了被拉起 / 隧道断了被重建），同步是长操作
+  /** 轮询间检测操作迁移并投递事件 toast：自动恢复必须区分成因
+   *  （用户没有点过连接，是实例停了被心跳看门狗拉起），同步是长操作
    *  且弹窗已关、摘要靠 toast 呈现。用户发起的连接 / 升级完成不发 toast——
    *  spinner 终态、阶段 pill 与版本事实行已是常驻反馈。 */
   private detectTransitions(next: StateResponse): void {
@@ -193,12 +193,9 @@ export class RemoteStore {
         before === 'starting' &&
         row.state.phase === 'running' &&
         row.state.running !== null &&
-        (prevOp === 'recover' || prevOp === 'reconnect')
+        prevOp === 'recover'
       ) {
-        toast =
-          prevOp === 'recover'
-            ? { key: 'toast.recovered', params: { label: row.label } }
-            : { key: 'toast.reconnected', params: { label: row.label } }
+        toast = { key: 'toast.recovered', params: { label: row.label } }
       }
       if (toast === null && prevOp !== null && opKind === null && prevOp.startsWith('sync-')) {
         toast = syncDoneToast(prevOp, row)
@@ -425,11 +422,16 @@ export class RemoteStore {
       const result = await remoteApi.test(request)
       if (result.ok) {
         const params = { node: result.nodeVersion ?? '?', npm: result.npmVersion ?? '?' }
+        const addresses = result.bindAddresses.join('、')
+        const withAddresses = addresses.length > 0
         this.set({
           testResult: {
             ok: true,
-            message:
-              result.dshVersion === null
+            message: withAddresses
+              ? result.dshVersion === null
+                ? { key: 'form.testOkNoDshAddresses', params: { ...params, addresses } }
+                : { key: 'form.testOkAddresses', params: { ...params, dsh: result.dshVersion, addresses } }
+              : result.dshVersion === null
                 ? { key: 'form.testOkNoDsh', params }
                 : { key: 'form.testOk', params: { ...params, dsh: result.dshVersion } },
           },

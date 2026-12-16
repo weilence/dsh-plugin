@@ -42,29 +42,6 @@ export const SSH_HOSTS_PATH = '/dsh-remote/ssh-hosts'
 /** 为「记住密码」关闭的连接现场补口令：只进宿主内存，永不落盘。 */
 export const SECRET_PATH = '/dsh-remote/secret'
 
-// ---------------------------------------------------------------------------
-// 本地隧道端口策略
-// ---------------------------------------------------------------------------
-
-/** 本地隧道首选端口段的下界与槽数：每个连接按 id 确定性占一槽（id 稳定 ⇒ 端口
- *  稳定——跨重连 / 宿主重启回到同一端口，隧道的 authority、书签与按端口写的
- *  外部规则不失效）。段位避开 dsh web 默认口 3080（本机可能跑着自己的实例）
- *  与内核临时端口区（macOS / Linux 默认 49152 起）。 */
-export const LOCAL_TUNNEL_PORT_BASE = 13080
-export const LOCAL_TUNNEL_PORT_SPAN = 32
-
-/** 连接 id → 首选本地隧道端口（FNV-1a 32 位散列取槽）。同 id 恒同口、不同 id
- *  均匀散布；个别碰撞与「探测后到 ssh bind 之间被抢」的竞态占用都由引擎回退
- *  内核临时端口兜住——不需要持久化分配结果，槽位空出后下次连接自动回到首选。 */
-export function preferredLocalTunnelPort(id: string): number {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < id.length; i += 1) {
-    hash ^= id.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return LOCAL_TUNNEL_PORT_BASE + ((hash >>> 0) % LOCAL_TUNNEL_PORT_SPAN)
-}
-
 /** 非本地（registry 形态）插件的远端安装方式：本地打包传输 / 远端自行 npm 下载。
  *  本地路径安装（link:/file:）的插件不受此选项影响——永远本地传输（开发中的
  *  未发布代码也只有这条路径能到达远端）。 */
@@ -99,11 +76,24 @@ export type ConnectionTarget =
 /** 口令的可用状态：已写盘 / 只在宿主内存 / 没有。 */
 export type SecretState = 'saved' | 'session' | 'none'
 
+/** 连接的访问配置：实例在远端绑定哪个地址、浏览器经哪个主机名访问。
+ *  bindAddress null = 连接时自动探测远端主网卡地址；accessHost null = 直接用
+ *  绑定地址访问（URL 与公告地址都是它）。 */
+export interface AccessConfig {
+  /** 远端实例监听的地址字面量（IPv4 / IPv6 具体网卡地址；官方 webserver 拒绝
+   *  通配绑定，回环绑定在直连模型下没有访问方）。null = 连接时自动探测。 */
+  bindAddress: string | null
+  /** 浏览器访问用的主机名（写进实例的 --trusted-host——Host 栅栏只认绑定 IP
+   *  字面量、回环与信任名单）。null = 用绑定地址访问。 */
+  accessHost: string | null
+}
+
 /** 面板看到的连接：口令只有状态，值永不出 host。 */
 export interface RemoteConnection {
   id: string
   label: string
   target: ConnectionTarget
+  access: AccessConfig
   secretState: SecretState
   /** 是否把口令保存到本机（别名连接恒 false）。 */
   rememberSecret: boolean
@@ -131,6 +121,11 @@ export function targetRequiresSecret(target: ConnectionTarget): boolean {
   return target.kind === 'direct' && target.auth === 'password'
 }
 
+/** 访问地址 host 段的显示形态：IPv6 字面量加方括号（URL 权威形态），其余原样。 */
+export function accessHostDisplay(address: string): string {
+  return address.includes(':') ? `[${address}]` : address
+}
+
 /** ssh config 条目的一行摘要（选择器与 datalist 用）。 */
 export function sshHostMeta(host: SshHostEntry): string {
   const user = host.user === null ? '' : `${host.user}@`
@@ -144,6 +139,9 @@ export type SshErrorKind =
   | 'auth-failed'
   | 'host-key'
   | 'unreachable'
+  /** SSH 本身可达、实例端口从本机（浏览器所在机器）不可达：远端防火墙 / 云
+   *  安全组未放行，或本机到绑定地址的路由不通。重启实例无益，显式报错。 */
+  | 'instance-unreachable'
   | 'remote-cmd-failed'
   | 'gateway-failed'
   /** 远端 pnpm 拦截了依赖安装脚本（ERR_PNPM_IGNORED_BUILDS）：待批准包名在
@@ -153,22 +151,20 @@ export type SshErrorKind =
   | 'local-tool-missing'
   | 'unknown'
 
-/** 连接生命周期阶段（无「断开」操作：本地转发随宿主退出或意外中断消失，
- *  远端实例常驻由用户自理）。 */
+/** 连接生命周期阶段（无「断开」操作：远端实例作为 systemd 用户服务常驻，
+ *  浏览器经绑定地址直达，本机侧没有需要拆除的常驻进程）。 */
 export type ConnPhase = 'idle' | 'probing' | 'deploying' | 'starting' | 'running' | 'error'
 
 /** 进行中的操作（互斥：op 非空时拒绝新操作）。文字进度不在此——面板用
  *  spinner 呈现进行中，过程细节见 progress 时间线。表单里的「测试」是无状态
  *  探针，不占连接操作位。`recover` 由心跳看门狗发起（远端实例被 systemd 判为
- *  inactive / failed 后的自动收敛）；`reconnect` 由转发中断发起（本地隧道意外
- *  断开后的自动重连，有界重试 + 风暴抑制）——两者都复用连接全流程，面板据此
+ *  inactive / failed 后的自动收敛）——与用户点的连接共用同一全流程，面板据此
  *  区分「用户点的连接」与「自动动作」。`restart` 由运行中卡片的「重启实例」
  *  发起——模块代码不经 HMR，重启是已同步内容即时生效的唯一途径，也用于排障。 */
 export interface ConnOp {
   kind:
     | 'connect'
     | 'recover'
-    | 'reconnect'
     | 'upgrade'
     | 'restart'
     | 'sync-skills'
@@ -192,13 +188,13 @@ export interface ConnProgress {
   steps: OpStep[]
 }
 
-/** 本地心跳对远端实例的结论（经既有隧道 HTTP 探测 + systemd 核实）。null =
- *  最近一次探测正常，或尚未探测。running 为真而此处非空，说明「隧道还在、
- *  实例有状况」——面板据此把状态如实标出来，而不是一直显示「运行中」。 */
+/** 本地心跳对远端实例的结论（经访问地址直连 HTTP 探测 + systemd 核实）。null =
+ *  最近一次探测正常，或尚未探测。running 为真而此处非空，说明「实例有状况」
+ *  ——面板据此把状态如实标出来，而不是一直显示「运行中」。 */
 export interface RunningHealth {
-  /** restarting = systemd 正在拉起（Restart=on-failure / 手动 restart，隧道
-   *  指向的端口不变，通常几十秒自愈）；unresponsive = 进程在（systemd active）
-   *  但隧道上不应答；unknown = 无法核实（ssh 不可达、或密码登录缺口令）。 */
+  /** restarting = systemd 正在拉起（Restart=on-failure / 手动 restart，绑定
+   *  地址与端口不变，通常几十秒自愈）；unresponsive = 进程在（systemd active）
+   *  但访问地址上不应答；unknown = 无法核实（ssh 不可达、或密码登录缺口令）。 */
   state: 'restarting' | 'unresponsive' | 'unknown'
   /** 本次结论的观测时间。 */
   at: string
@@ -265,18 +261,24 @@ export function dshDrift(local: string | null, remote: string | null): VersionDr
   return cmp < 0 ? 'local-behind' : 'remote-behind'
 }
 
-/** running 阶段的事实（token URL 由启动日志解析而来）。 */
+/** running 阶段的事实（访问 URL 由启动日志的 token 与部署段探查的地址组装）。 */
 export interface ConnRunning {
-  url: string
-  localPort: number
-  remotePort: number
+  /** 浏览器直达实例的 URL（含启动 token——「打开」按钮直接消费，界面不展示），
+   *  也是心跳版本查询与插件同步网关调用的基地址。 */
+  accessUrl: string
+  /** 实例绑定的远端地址字面量（连接探查定格，unit 内容与它一致）。 */
+  bindAddress: string
+  /** 访问主机名（连接的 access 配置定格；null = 用绑定地址访问）。 */
+  accessHost: string | null
+  /** 实例监听端口（unit 里的既定值）。 */
+  port: number
   /** 远端实例主进程 pid（systemd MainPID，信息展示用；进程存活性由单元管理）。 */
   pid: number
   since: string
   /** 部署段探查定格的远端机器事实——与表单「测试」同一组查询（node -v / npm -v /
    *  dsh -V），重连时刷新；远端自行升级后以重连为准。 */
   machine: { node: string; npm: string; dsh: string }
-  /** 实例自报身份：连接时的版本判定种下，心跳经隧道 GET /version 实时刷新；
+  /** 实例自报身份：连接时的版本判定种下，心跳经访问地址 GET /version 实时刷新；
    *  null = 从未问到（面板回退显示 machine.dsh）。 */
   instance: { dsh: string | null; plugin: string | null } | null
   /** 版本漂移（心跳实时刷新）：判定基准是本机现读的已装 dsh 版本（localDsh），
@@ -471,6 +473,8 @@ export interface SaveRequest {
   id?: string
   label: string
   target: ConnectionTarget
+  /** 访问配置：缺省 = 自动探测绑定地址、直接用绑定地址访问。 */
+  access?: AccessConfig
   /** 新口令：缺省 = 沿用原值；'' = 清除；非空 = 覆盖（不 trim，密码允许首尾空格）。 */
   secret?: string
   /** 记住口令 = 写入本机连接库；缺省 / false 只进宿主内存。 */
@@ -522,6 +526,9 @@ export interface TestResponse {
   nodeVersion: string | null
   npmVersion: string | null
   dshVersion: string | null
+  /** 远端候选绑定地址（非回环 IPv4 字面量，hostname -I 顺序）；读不到为空。
+   *  「绑定地址」留空时引擎自动取第一个，清单在此供表单挑选展示。 */
+  bindAddresses: readonly string[]
   error: { message: string; kind: SshErrorKind } | null
 }
 

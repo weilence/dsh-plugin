@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { isIP } from 'node:net'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   ID_PATTERN,
   SSH_ALIAS_PATTERN,
   type ConnectionTarget,
   type RemoteConnection,
+  type AccessConfig,
   type SaveRequest,
 } from './shared'
 
@@ -33,6 +35,8 @@ export interface StoredConnection {
   id: string
   label: string
   target: ConnectionTarget
+  /** 访问配置（绑定地址 / 访问主机名；null = 连接时自动探测 / 用绑定地址）。 */
+  access: AccessConfig
   secret: string | null
   rememberSecret: boolean
   createdAt: string
@@ -40,7 +44,7 @@ export interface StoredConnection {
 }
 
 export interface StoreFile {
-  version: 2
+  version: 3
   connections: StoredConnection[]
   manifest: Record<string, SyncManifest>
 }
@@ -48,18 +52,19 @@ export interface StoreFile {
 // 注意：不得导出可变默认对象供展开复用——浅拷贝会共享 connections 数组
 // 引用，一次 push 污染所有「空库」读取方（回空路径必须字面量新建）。
 
-/** 读取连接库；缺失 / 损坏 / 形状不对回空库。v1 的 sshAlias 记录就地迁移为别名目标。 */
+/** 读取连接库；缺失 / 损坏 / 版本或形状不对回空库（损坏即弃——不迁移旧版本
+ *  数据：直连模型的连接记录带访问配置，旧形态没有可保留的等价信息）。 */
 export async function readStore(homeDir: string): Promise<StoreFile> {
   let raw: string
   try {
     raw = await readFile(join(homeDir, STORE_NAME), 'utf8')
   } catch {
-    return { version: 2, connections: [], manifest: {} }
+    return { version: 3, connections: [], manifest: {} }
   }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return { version: 2, connections: [], manifest: {} }
-    const record = parsed as { connections?: unknown; manifest?: unknown }
+    const record = parsed as { version?: unknown; connections?: unknown; manifest?: unknown }
+    if (record.version !== 3) return { version: 3, connections: [], manifest: {} }
     const connections = Array.isArray(record.connections)
       ? record.connections.flatMap((item) => {
           const connection = normalizeStored(item)
@@ -72,9 +77,9 @@ export async function readStore(homeDir: string): Promise<StoreFile> {
         if (isManifest(value)) manifest[id] = { ...value, prompts: value.prompts === true }
       }
     }
-    return { version: 2, connections, manifest }
+    return { version: 3, connections, manifest }
   } catch {
-    return { version: 2, connections: [], manifest: {} }
+    return { version: 3, connections: [], manifest: {} }
   }
 }
 
@@ -93,7 +98,7 @@ export async function writeStore(homeDir: string, store: StoreFile): Promise<voi
   await chmod(target, 0o600).catch(() => {})
 }
 
-/** 读入一条连接：v2 形态原样归一，v1 的 sshAlias 记录迁移为别名目标。 */
+/** 读入一条连接：v3 形态原样归一（字段形状不对整条弃置）。 */
 function normalizeStored(value: unknown): StoredConnection | null {
   if (typeof value !== 'object' || value === null) return null
   const record = value as Record<string, unknown>
@@ -106,11 +111,9 @@ function normalizeStored(value: unknown): StoredConnection | null {
     return null
   }
   let target: ConnectionTarget
-  if (isTarget(record.target)) {
+  const access = isAccess(record.access) ? record.access : null
+  if (access !== null && isTarget(record.target)) {
     target = record.target
-  } else if (typeof record.sshAlias === 'string') {
-    // v1：连接只有别名，认证完全在 ~/.ssh/config 侧
-    target = { kind: 'alias', alias: record.sshAlias }
   } else {
     return null
   }
@@ -121,11 +124,21 @@ function normalizeStored(value: unknown): StoredConnection | null {
     id: record.id,
     label: record.label,
     target,
+    access,
     secret,
     rememberSecret,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   }
+}
+
+function isAccess(value: unknown): value is AccessConfig {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    (record.bindAddress === null || typeof record.bindAddress === 'string') &&
+    (record.accessHost === null || typeof record.accessHost === 'string')
+  )
 }
 
 function isTarget(value: unknown): value is ConnectionTarget {
@@ -236,6 +249,47 @@ export function normalizeSecret(value: unknown): string | null | undefined {
   return value
 }
 
+/** 绑定地址归一：必须是 IP 字面量（IPv4 / IPv6 具体地址；官方 webserver 拒绝
+ *  通配绑定，也不接受主机名——监听器只认本机接口地址）。空 = 自动探测。 */
+export function normalizeBindAddress(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new ValidationError('绑定地址必须是字符串')
+  const text = value.trim()
+  if (text.length === 0) return null
+  if (isIP(text) === 0) {
+    throw new ValidationError(`绑定地址必须是 IP 字面量（收到「${text}」）；留空则连接时自动探测远端网卡地址`)
+  }
+  return text
+}
+
+/** 访问主机名字符集：字母数字开头的常规主机名（点与连字符在内，不含端口、
+ *  路径与下划线）。 */
+const ACCESS_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/
+
+/** 访问主机名归一：浏览器实际键入的主机名（写进实例 --trusted-host）。空 = 用
+ *  绑定地址访问。 */
+export function normalizeAccessHost(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new ValidationError('访问主机名必须是字符串')
+  const text = value.trim()
+  if (text.length === 0) return null
+  if (text.length > 253 || text.includes('..') || !ACCESS_HOST_PATTERN.test(text)) {
+    throw new ValidationError(`访问主机名形如 host.example.com（收到「${text}」）；留空则直接用绑定地址访问`)
+  }
+  return text.toLowerCase()
+}
+
+/** 访问配置归一：缺省 = 自动探测绑定地址、直接用绑定地址访问。 */
+export function normalizeAccess(value: unknown): AccessConfig {
+  if (value === undefined || value === null) return { bindAddress: null, accessHost: null }
+  if (typeof value !== 'object' || value === null) throw new ValidationError('访问配置必须是对象')
+  const record = value as AccessConfig
+  return {
+    bindAddress: normalizeBindAddress(record.bindAddress),
+    accessHost: normalizeAccessHost(record.accessHost),
+  }
+}
+
 export interface NormalizedConnection {
   /** 落盘形态：rememberSecret=false 时 secret 恒为 null。 */
   connection: StoredConnection
@@ -260,6 +314,7 @@ export async function normalizeConnection(
   const label = typeof request.label === 'string' ? request.label.trim() : ''
   if (label.length === 0) throw new ValidationError('label 不能为空')
   const target = await normalizeTarget(request.target)
+  const access = normalizeAccess(request.access)
   const submitted = normalizeSecret(request.secret)
   let secret: string | null
   if (submitted !== undefined) {
@@ -297,6 +352,7 @@ export async function normalizeConnection(
       id,
       label,
       target,
+      access,
       secret: rememberSecret ? secret : null,
       rememberSecret,
       createdAt: previous?.createdAt ?? now,
@@ -315,6 +371,7 @@ export function toRemoteConnection(
     id: connection.id,
     label: connection.label,
     target: connection.target,
+    access: connection.access,
     rememberSecret: connection.rememberSecret,
     secretState: connection.secret !== null ? 'saved' : sessionHasSecret ? 'session' : 'none',
     createdAt: connection.createdAt,

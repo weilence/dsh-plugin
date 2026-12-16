@@ -175,6 +175,7 @@ function connRow(
     id: 'dev',
     label: '开发机 A',
     target: { kind: 'alias', alias: 'dev-box' },
+    access: { bindAddress: null, accessHost: null },
     secretState: 'none',
     rememberSecret: false,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -239,9 +240,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -272,7 +274,7 @@ describe('远程开发面板渲染', () => {
     expect(html).not.toContain('断开')
     expect(html).not.toContain('重新连接')
     expect(html).toContain('同步 ▾|同步 Skills,同步 MCP,同步插件,同步全局指令')
-    expect(html).toContain('端口 18731 → 18730')
+    expect(html).toContain('实例地址 http://192.168.1.5:18730')
     expect(html).not.toContain('远端 profile')
     // 行上展示心跳查询到的事实（机器 trio + 实例自报身份），不再显示打开用的 token URL
     expect(html).toContain('node')
@@ -299,9 +301,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -325,9 +328,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.3.0' },
@@ -351,9 +355,10 @@ describe('远程开发面板渲染', () => {
     const row = connRow({
       phase: 'running',
       running: {
-        url: 'http://127.0.0.1:18731',
-        localPort: 18731,
-        remotePort: 18730,
+        accessUrl: 'http://192.168.1.5:18730',
+        bindAddress: '192.168.1.5',
+        accessHost: null,
+        port: 18730,
         pid: 42,
         since: '2026-01-01T00:00:00.000Z',
         machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -379,9 +384,10 @@ describe('远程开发面板渲染', () => {
     const row = connRow({
       phase: 'running',
       running: {
-        url: 'http://127.0.0.1:18731',
-        localPort: 18731,
-        remotePort: 18730,
+        accessUrl: 'http://192.168.1.5:18730',
+        bindAddress: '192.168.1.5',
+        accessHost: null,
+        port: 18730,
         pid: 42,
         since: '2026-01-01T00:00:00.000Z',
         machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.2.0' },
@@ -411,9 +417,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -431,9 +438,10 @@ describe('远程开发面板渲染', () => {
           ...connRow({
             phase: 'running',
             running: {
-              url: 'http://127.0.0.1:18741',
-              localPort: 18741,
-              remotePort: 18740,
+              accessUrl: 'http://192.168.1.5:18740',
+              bindAddress: '192.168.1.5',
+              accessHost: null,
+              port: 18740,
               pid: 43,
               since: '2026-01-01T00:00:00.000Z',
               machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -473,7 +481,7 @@ describe('远程开发面板渲染', () => {
     expect(actions).not.toContain('测试')
     // 卡片元信息显示连接目标摘要
     expect(html).toContain('dev-box')
-    expect(html).not.toContain('端口')
+    expect(html).not.toContain('实例地址')
     expect(html).not.toContain('探针')
     store.stopPolling()
   })
@@ -508,7 +516,7 @@ describe('远程开发面板渲染', () => {
     const html = renderPanel(store)
 
     expect(html).toContain('删除连接|')
-    expect(html).toContain('确认删除「开发机 A」（dev-box）？只清除本机记录、已保存的口令与端口转发')
+    expect(html).toContain('确认删除「开发机 A」（dev-box）？只清除本机记录与已保存的口令')
     expect(html).toContain('|删除|取消')
     store.stopPolling()
   })
@@ -532,9 +540,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:19999',
-            localPort: 19999,
-            remotePort: 19998,
+            accessUrl: 'http://192.168.1.5:19998',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 19998,
             pid: 4242,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -670,6 +679,7 @@ describe('远程开发面板渲染', () => {
       nodeVersion: 'v22.19.0',
       npmVersion: '10.8.2',
       dshVersion: '0.1.7-rc.2',
+      bindAddresses: [],
       error: null,
     })
     await store.testDraft({ target: { kind: 'alias', alias: 'dev-box' } })
@@ -697,9 +707,10 @@ describe('远程开发面板渲染', () => {
         connRow({
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },

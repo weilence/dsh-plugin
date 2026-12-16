@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
-  buildForwardArgs,
   buildSshInvocation,
   classifySshFailure,
   createAskpass,
@@ -97,36 +96,9 @@ describe('buildSshInvocation', () => {
     )
   })
 
-  it('转发参数插在目标之前（-N -L 仍会被识别）', () => {
-    const invocation = buildSshInvocation(alias('dev-box'), askpass, [
-      '-N',
-      '-L',
-      '127.0.0.1:19999:127.0.0.1:4321',
-    ])
-    expect(invocation.args).toEqual([
-      '-o',
-      'BatchMode=yes',
-      '-N',
-      '-L',
-      '127.0.0.1:19999:127.0.0.1:4321',
-      '--',
-      'dev-box',
-    ])
-  })
-
-  it('buildForwardArgs：ExitOnForwardFailure 让绑不上本地口立即退出（引擎据此换口重试）', () => {
-    expect(buildForwardArgs(19999, 4321)).toEqual([
-      '-N',
-      '-o',
-      'ExitOnForwardFailure=yes',
-      // 死链检测：黑洞隧道 ≤45s（15s × 3）显式死亡，进入引擎的自动重连路径
-      '-o',
-      'ServerAliveInterval=15',
-      '-o',
-      'ServerAliveCountMax=3',
-      '-L',
-      '127.0.0.1:19999:127.0.0.1:4321',
-    ])
+  it('extra 参数插在目标之前（options 在 -- 终止符前仍会被 ssh 识别）', () => {
+    const invocation = buildSshInvocation(alias('dev-box'), askpass, ['-4'])
+    expect(invocation.args).toEqual(['-o', 'BatchMode=yes', '-4', '--', 'dev-box'])
   })
 })
 

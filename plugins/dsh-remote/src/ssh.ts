@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -394,85 +394,6 @@ function spawnSsh(
   })
 }
 
-/** 本地端口转发子进程的抽象句柄（engine 测试注入 fake 用）。 */
-export interface ForwardHandle {
-  kill(): void
-  /** 进程意外退出的观察回调（转发中断 → 连接转 error）。 */
-  onExit(callback: () => void): void
-  /** 子进程 pid（转发租约落盘用；spawn 未完成时为 null）。 */
-  pid: number | null
-}
-
-function spawnForward(invocation: SshInvocation): ForwardHandle {
-  const child: ChildProcess = spawn('ssh', invocation.args, {
-    stdio: 'ignore',
-    windowsHide: true,
-    env: sshEnv(invocation.env),
-  })
-  const listeners = new Set<() => void>()
-  child.on('exit', () => {
-    for (const listener of listeners) listener()
-  })
-  return {
-    kill() {
-      child.kill()
-    },
-    onExit(callback) {
-      listeners.add(callback)
-    },
-    pid: child.pid ?? null,
-  }
-}
-
-/** 核验后杀掉租约记录的遗留转发进程。直接信 pid 会误杀已复用到无关进程的 pid：
- *  先读命令行，确认它仍是本插件形态的 `ssh -N -L 127.0.0.1:<port>:`（Windows 的
- *  tasklist 只有映像名，退化为只认 ssh 映像）；核验工具启动失败时不杀（宁泄漏
- *  不误杀，租约留待下次清扫）。 */
-export async function killOrphanForward(
-  pid: number,
-  localPort: number,
-): Promise<'killed' | 'dead' | 'unverified'> {
-  if (!Number.isInteger(pid) || pid <= 0) return 'dead'
-  const described = await describeProcess(pid)
-  if (described === undefined) return 'unverified'
-  if (described === null) return 'dead'
-  const tokens = described.command.trim().split(/\s+/)
-  const isSsh = tokens.some((token) => /(?:^|[\\/])(?:ssh|ssh\.exe)$/i.test(token))
-  const ours = described.fullArgs
-    ? isSsh && described.command.includes('-N') && described.command.includes(`127.0.0.1:${localPort}:`)
-    : isSsh
-  if (!ours) return 'dead'
-  process.kill(pid)
-  return 'killed'
-}
-
-/** 进程概况：undefined = 核验工具缺失；null = 进程已不存在。 */
-async function describeProcess(
-  pid: number,
-): Promise<{ command: string; fullArgs: boolean } | null | undefined> {
-  const run = (file: string, args: string[]): Promise<{ stdout: string; code: number | null } | undefined> =>
-    new Promise((resolve) => {
-      const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-      let stdout = ''
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8')
-      })
-      child.on('error', () => resolve(undefined))
-      child.on('close', (code) => resolve({ stdout, code }))
-    })
-  if (process.platform === 'win32') {
-    const result = await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'])
-    if (result === undefined) return undefined
-    const first = (result.stdout.split(/\r?\n/)[0] ?? '').trim()
-    if (first === '' || /^INFO:/i.test(first)) return null
-    return { command: first.replace(/"/g, ''), fullArgs: false }
-  }
-  const result = await run('ps', ['-p', String(pid), '-o', 'command='])
-  if (result === undefined) return undefined
-  if (result.code !== 0 || result.stdout.trim() === '') return null
-  return { command: result.stdout, fullArgs: true }
-}
-
 /** tar-over-ssh 单通道推送：本地 tar 打包的 stdout 直接写入远端 tar 解包的 stdin。
  *  names 指定时只打包根内的这些条目（skills 按勾选推送），缺省整根。 */
 function tarOverSsh(
@@ -541,30 +462,7 @@ function tarOverSsh(
 /** 引擎的外部 ssh 面：所有调用都按「连接目标 + 当前口令」组装参数与环境。 */
 export interface SshTransport {
   exec: SshExec
-  startForward(target: SshTarget, localPort: number, remotePort: number): Promise<ForwardHandle>
   pushTar(target: SshTarget, localRoot: string, remoteRoot: string, names?: readonly string[]): Promise<void>
-}
-
-/** 本地转发的追加参数：`-N` 不执行远端命令；`ExitOnForwardFailure=yes` 让绑
- *  不上本地口立即退出（默认只警告继续跑，会留下一个没有隧道的空转发进程）——
- *  引擎据此判「本地口没绑上」并换口重试（判据见 runConnect 转发段）；
- *  `ServerAliveInterval` × `ServerAliveCountMax` 是死链检测——黑洞隧道（宿主
- *  休眠唤醒、网络静默切换）下 ssh 进程会长时间挂着、本地 `-L` 监听照旧存在，
- *  应用层保活让死链 ≤45s 显式死亡，进入引擎的转发中断自动重连路径。协议级
- *  探测对 `-N` 无通道的会话同样生效；与 ControlMaster 时代「保活也挂死」的
- *  mux bug 无关（那是本地长会话缺陷，已整体移除复用）。 */
-export function buildForwardArgs(localPort: number, remotePort: number): string[] {
-  return [
-    '-N',
-    '-o',
-    'ExitOnForwardFailure=yes',
-    '-o',
-    'ServerAliveInterval=15',
-    '-o',
-    'ServerAliveCountMax=3',
-    '-L',
-    `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
-  ]
 }
 
 /** 生产 transport：宿主侧受信代码直接 spawn，认证完全复用 OpenSSH 配置 + 口令通道。 */
@@ -579,11 +477,6 @@ export function createSshTransport(homeDir: string): SshTransport {
       } catch (error) {
         throw withKeyPassphraseHint(error, target)
       }
-    },
-    async startForward(target, localPort, remotePort) {
-      const invocation = buildSshInvocation(target, askpass, buildForwardArgs(localPort, remotePort))
-      if (invocation.env !== null) await askpass.ensure()
-      return spawnForward(invocation)
     },
     async pushTar(target, localRoot, remoteRoot, names) {
       const invocation = buildSshInvocation(target, askpass)

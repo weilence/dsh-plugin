@@ -1,6 +1,6 @@
 # dsh-remote 环境同步
 
-本文件承载四类同步（skills / MCP / 插件 / 全局指令）：同步语义与入口、比对判据、远端清单读取、写目标与生效时机、同步相关面板交互，以及陷阱与已确认决策。环境同步能力集中在本插件面板——dsh-skills / dsh-mcp / dsh-prompts 保持纯本地管理插件、不感知远端；部署与版本治理见 [deploy.md](deploy.md)，连接与隧道见 [connection.md](connection.md)，面板交互总览见 [panel.md](panel.md)。
+本文件承载四类同步（skills / MCP / 插件 / 全局指令）：同步语义与入口、比对判据、远端清单读取、写目标与生效时机、同步相关面板交互，以及陷阱与已确认决策。环境同步能力集中在本插件面板——dsh-skills / dsh-mcp / dsh-prompts 保持纯本地管理插件、不感知远端；部署与版本治理见 [deploy.md](deploy.md)，连接与访问见 [connection.md](connection.md)，面板交互总览见 [panel.md](panel.md)。
 
 ## 结构
 

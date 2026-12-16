@@ -38,7 +38,6 @@ export const zh = {
 
   'op.connect': '连接',
   'op.recover': '自动恢复',
-  'op.reconnect': '自动重连',
   'op.upgrade': '升级远端',
   'op.restart': '重启实例',
   'op.sync-skills': '同步 Skills',
@@ -67,14 +66,13 @@ export const zh = {
   'action.open': '打开',
   'action.reconnect': '重新连接',
 
-  'card.forward': '端口 {local} → {remote}',
+  'card.access': '实例地址 http://{host}:{port}',
   'card.errorDetail.title': '完整错误详情',
   'card.errorDetail.expand': '查看完整',
   'card.opLog.title': '操作过程',
   'failed.connect': '连接失败',
   'failed.sync': '同步失败',
   'failed.recover': '自动恢复失败',
-  'failed.reconnect': '自动重连失败',
   'failed.upgrade': '升级失败',
   'failed.restart': '重启失败',
   'card.syncMenu': '同步 ▾',
@@ -99,7 +97,7 @@ export const zh = {
 
   'delete.title': '删除连接',
   'delete.body':
-    '确认删除「{label}」（{target}）？只清除本机记录、已保存的口令与端口转发；远端实例会继续在后台运行，已装插件与已下发配置保留。',
+    '确认删除「{label}」（{target}）？只清除本机记录与已保存的口令；远端实例会继续在后台运行，已装插件与已下发配置保留。',
 
   // 依赖安装脚本批准（build-blocked 的重试入口）：批准按包名持久写入远端
   // profile 的 pnpm allowBuilds（官方 GUI 插件页同一语义），之后的同步不再询问
@@ -112,7 +110,6 @@ export const zh = {
   // 拼接），渲染期经 messageText 取词。自动恢复 / 重连与同步结果由 store 的
   // op 迁移检测投递；用户发起的连接 / 升级完成不发 toast——卡片终态已是反馈。
   'toast.recovered': '远端实例曾停止，已自动恢复「{label}」——点「打开」重新进入',
-  'toast.reconnected': '「{label}」的隧道曾中断，已自动重连——点「打开」重新进入',
   'toast.syncFailed.skills': '同步 Skills 失败：{detail}',
   'toast.syncFailed.mcp': '同步 MCP 失败：{detail}',
   'toast.syncFailed.plugins': '同步插件失败：{detail}',
@@ -174,8 +171,24 @@ export const zh = {
   // 测试按钮的行内结果（随表单常驻，下一次测试开始时清空）：不走 toast。
   'form.testOk': '测试通过：node {node}，npm {npm}，dsh {dsh}',
   'form.testOkNoDsh': '测试通过：node {node}，npm {npm}，未安装 dsh',
+  'form.testOkAddresses': '测试通过：node {node}，npm {npm}，dsh {dsh}；候选绑定地址：{addresses}',
+  'form.testOkNoDshAddresses': '测试通过：node {node}，npm {npm}，未安装 dsh；候选绑定地址：{addresses}',
   'form.testFailed': '测试失败：{detail}',
   'form.testFailedNoReason': '测试失败（没有输出）',
+
+  // 访问配置（直连暴露）：绑定地址留空 = 连接时自动探测远端主网卡；访问主机名
+  // 用主机名访问时填写（写进实例 --trusted-host）。实例以明文 HTTP 暴露，
+  // 凭据保护依赖启动 token 与浏览器 Cookie。
+  'form.accessHeading': '实例访问',
+  'form.bindAddress': '绑定地址',
+  'form.bindAddressPlaceholder': '自动探测远端网卡地址',
+  'form.bindAddressHint':
+    '留空 = 连接时自动探测（远端首个非回环 IPv4）；实例以明文 HTTP 绑定该地址，凭据保护依赖启动 token 与浏览器 Cookie，请仅在可信网络使用；远端防火墙 / 云安全组需放行实例端口',
+  'form.bindAddressInvalid': '绑定地址必须是 IP 字面量（IPv4 / IPv6）；留空则自动探测',
+  'form.accessHost': '访问主机名（可选）',
+  'form.accessHostPlaceholder': '如 dev.example.com',
+  'form.accessHostHint': '用主机名访问时填写（写进实例的 trusted-host 名单）；留空则直接用绑定地址访问',
+  'form.accessHostInvalid': '访问主机名形如 host.example.com（字母数字开头，可含点与连字符）',
 
   'hostPicker.title': '选择 SSH 主机',
   'hostPicker.description': '来自 {path}；连接参数仍由 ssh 按配置解析',
@@ -276,7 +289,6 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'op.connect': 'Connect',
   'op.recover': 'Recovering',
-  'op.reconnect': 'Reconnecting',
   'op.upgrade': 'Upgrade remote',
   'op.restart': 'Restart instance',
   'op.sync-skills': 'Sync Skills',
@@ -304,14 +316,13 @@ export const en: { [Key in RemoteKey]: string } = {
   'action.open': 'Open',
   'action.reconnect': 'Reconnect',
 
-  'card.forward': 'ports {local} → {remote}',
+  'card.access': 'instance at http://{host}:{port}',
   'card.errorDetail.title': 'Full error detail',
   'card.errorDetail.expand': 'Show full',
   'card.opLog.title': 'Operation log',
   'failed.connect': 'Connection failed',
   'failed.sync': 'Sync failed',
   'failed.recover': 'Auto-recovery failed',
-  'failed.reconnect': 'Auto-reconnect failed',
   'failed.upgrade': 'Upgrade failed',
   'failed.restart': 'Restart failed',
   'card.syncMenu': 'Sync ▾',
@@ -336,7 +347,7 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'delete.title': 'Delete connection',
   'delete.body':
-    'Delete "{label}" ({target})? Only the local record, the saved secret and port forwarding are removed; the remote instance keeps running in the background, with installed plugins and delivered configuration kept.',
+    'Delete "{label}" ({target})? Only the local record and the saved secret are removed; the remote instance keeps running in the background, with installed plugins and delivered configuration kept.',
 
   'approval.title': 'Approve dependency install scripts',
   'approval.body':
@@ -345,8 +356,6 @@ export const en: { [Key in RemoteKey]: string } = {
 
   'toast.recovered':
     'The remote instance had stopped and was recovered automatically — click "Open" to re-enter "{label}"',
-  'toast.reconnected':
-    'The tunnel of "{label}" had dropped and was reconnected automatically — click "Open" to re-enter',
   'toast.syncFailed.skills': 'Skills sync failed: {detail}',
   'toast.syncFailed.mcp': 'MCP sync failed: {detail}',
   'toast.syncFailed.plugins': 'Plugin sync failed: {detail}',
@@ -412,8 +421,28 @@ export const en: { [Key in RemoteKey]: string } = {
   // 测试按钮的行内结果（随表单常驻，下一次测试开始时清空）：不走 toast。
   'form.testOk': 'Test passed: node {node}, npm {npm}, dsh {dsh}',
   'form.testOkNoDsh': 'Test passed: node {node}, npm {npm}, dsh not installed',
+  'form.testOkAddresses':
+    'Test passed: node {node}, npm {npm}, dsh {dsh}; candidate bind addresses: {addresses}',
+  'form.testOkNoDshAddresses':
+    'Test passed: node {node}, npm {npm}, dsh not installed; candidate bind addresses: {addresses}',
   'form.testFailed': 'Test failed: {detail}',
   'form.testFailedNoReason': 'Test failed (no output)',
+
+  // 访问配置（直连暴露）：绑定地址留空 = 连接时自动探测远端主网卡；访问主机名
+  // 用主机名访问时填写（写进实例 --trusted-host）。实例以明文 HTTP 暴露，
+  // 凭据保护依赖启动 token 与浏览器 Cookie。
+  'form.accessHeading': 'Instance access',
+  'form.bindAddress': 'Bind address',
+  'form.bindAddressPlaceholder': 'auto-detect a remote NIC address',
+  'form.bindAddressHint':
+    'Leave empty to auto-detect (the first non-loopback IPv4 on the remote); the instance binds this address over plain HTTP — credentials rely on the startup token and the browser cookie, use only on trusted networks; the remote firewall / cloud security group must allow the instance port',
+  'form.bindAddressInvalid': 'Bind address must be an IP literal (IPv4 / IPv6); leave empty to auto-detect',
+  'form.accessHost': 'Access host name (optional)',
+  'form.accessHostPlaceholder': 'e.g. dev.example.com',
+  'form.accessHostHint':
+    'Fill in when browsing by host name (added to the instance trusted-host list); leave empty to access via the bind address directly',
+  'form.accessHostInvalid':
+    'Access host name looks like host.example.com (alphanumeric start, dots and hyphens allowed)',
 
   'hostPicker.title': 'Choose an SSH host',
   'hostPicker.description': 'From {path}; connection parameters are still resolved by ssh',

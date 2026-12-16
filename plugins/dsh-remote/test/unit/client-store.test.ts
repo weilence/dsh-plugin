@@ -52,6 +52,7 @@ function connRow(
     id,
     label: `连接 ${id}`,
     target: { kind: 'alias', alias: 'dev-box' },
+    access: { bindAddress: null, accessHost: null },
     secretState: 'none',
     rememberSecret: false,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -86,9 +87,10 @@ describe('RemoteStore 阶段迁移检测', () => {
         connRow('dev', {
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -119,9 +121,10 @@ describe('RemoteStore 阶段迁移检测', () => {
         connRow('dev', {
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -138,39 +141,6 @@ describe('RemoteStore 阶段迁移检测', () => {
     store.stopPolling()
   })
 
-  it('reconnect op 的 starting → running 投递「已自动重连」toast（隧道中断被重建）', async () => {
-    const store = new RemoteStore()
-    const seen = collectToasts(store)
-    api.state.mockResolvedValueOnce(
-      stateResponse([connRow('dev', { phase: 'starting', op: { kind: 'reconnect' } })]),
-    )
-    await store.refresh()
-    expect(seen).toHaveLength(0)
-
-    api.state.mockResolvedValueOnce(
-      stateResponse([
-        connRow('dev', {
-          phase: 'running',
-          running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
-            pid: 42,
-            since: '2026-01-01T00:00:00.000Z',
-            machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },
-            instance: { dsh: '0.1.7-rc.2', plugin: '0.1.0' },
-            drift: null,
-            localDsh: '0.1.7-rc.2',
-            health: null,
-          },
-        }),
-      ]),
-    )
-    await store.refresh()
-    expect(text(seen[0] ?? null)).toBe('「连接 dev」的隧道曾中断，已自动重连——点「打开」重新进入')
-    store.stopPolling()
-  })
-
   it('升级完成不发 toast（版本事实行已刷新为远端新版本）', async () => {
     const store = new RemoteStore()
     const seen = collectToasts(store)
@@ -184,9 +154,10 @@ describe('RemoteStore 阶段迁移检测', () => {
         connRow('dev', {
           phase: 'running',
           running: {
-            url: 'http://127.0.0.1:18731',
-            localPort: 18731,
-            remotePort: 18730,
+            accessUrl: 'http://192.168.1.5:18730',
+            bindAddress: '192.168.1.5',
+            accessHost: null,
+            port: 18730,
             pid: 42,
             since: '2026-01-01T00:00:00.000Z',
             machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.2.0' },
@@ -348,6 +319,7 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
       nodeVersion: 'v22.19.0',
       npmVersion: '10.8.2',
       dshVersion: '0.1.7-rc.2',
+      bindAddresses: [],
       error: null,
     })
     await store.testDraft({ target })
@@ -359,7 +331,21 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
       ok: true,
       nodeVersion: 'v22.19.0',
       npmVersion: '10.8.2',
+      dshVersion: '0.1.7-rc.2',
+      bindAddresses: ['192.168.1.5', '10.0.0.5'],
+      error: null,
+    })
+    await store.testDraft({ target })
+    expect(resultText()).toBe(
+      '测试通过：node v22.19.0，npm 10.8.2，dsh 0.1.7-rc.2；候选绑定地址：192.168.1.5、10.0.0.5',
+    )
+
+    api.test.mockResolvedValueOnce({
+      ok: true,
+      nodeVersion: 'v22.19.0',
+      npmVersion: '10.8.2',
       dshVersion: null,
+      bindAddresses: [],
       error: null,
     })
     await store.testDraft({ target })
@@ -370,6 +356,7 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
       nodeVersion: null,
       npmVersion: null,
       dshVersion: null,
+      bindAddresses: [],
       error: { message: 'Permission denied (publickey)', kind: 'auth-failed' },
     })
     await store.testDraft({ target })
@@ -534,9 +521,10 @@ describe('RemoteStore 表单测试与口令弹窗', () => {
 
 describe('RemoteStore 面板关闭边界（一次性反馈不跨关闭窗口存活）', () => {
   const RUNNING = {
-    url: 'http://127.0.0.1:18731',
-    localPort: 18731,
-    remotePort: 18730,
+    accessUrl: 'http://192.168.1.5:18730',
+    bindAddress: '192.168.1.5',
+    accessHost: null,
+    port: 18730,
     pid: 42,
     since: '2026-01-01T00:00:00.000Z',
     machine: { node: 'v22.19.0', npm: '10.8.2', dsh: '0.1.7-rc.2' },

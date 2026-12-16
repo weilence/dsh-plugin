@@ -1,7 +1,7 @@
 /** 启动行解析：宽容提取端口与 token，各种畸形输入不崩。 */
 
 import { describe, expect, it } from 'vitest'
-import { parseLaunchFromLog, parseLaunchUrl, rewriteLaunchUrl } from '../../src/launch'
+import { buildAccessUrl, parseLaunchFromLog, parseLaunchUrl } from '../../src/launch'
 
 describe('parseLaunchUrl', () => {
   it('标准形态：127.0.0.1 + token query', () => {
@@ -44,20 +44,27 @@ describe('parseLaunchFromLog', () => {
     expect(parseLaunchFromLog(log)).toEqual({ remotePort: 3080, token: 't' })
   })
 
-  it('无启动行 / 有行但缺 token 都返回 undefined', () => {
+  it('无启动行 / 有行但缺 token / 只有明文警告行都返回 undefined', () => {
     expect(parseLaunchFromLog('nothing here')).toBeUndefined()
     expect(parseLaunchFromLog('dsh web: http://127.0.0.1:3080/\n')).toBeUndefined()
+    expect(
+      parseLaunchFromLog('dsh web: listening on 192.168.34.124 over plain HTTP; restrict this port\n'),
+    ).toBeUndefined()
+  })
+
+  it('明文警告行在前不顶替就绪行（非回环绑定的真实日志顺序）', () => {
+    const log = [
+      'dsh web: listening on 192.168.34.124 over plain HTTP; restrict this port to a trusted proxy or network',
+      'dsh web: http://192.168.34.124:3080/?token=t',
+    ].join('\n')
+    expect(parseLaunchFromLog(log)).toEqual({ remotePort: 3080, token: 't' })
   })
 })
 
-describe('rewriteLaunchUrl', () => {
-  it('改写为本地转发端口并保留 token', () => {
-    expect(rewriteLaunchUrl('http://127.0.0.1:4321/?token=abc', 19999)).toBe(
-      'http://127.0.0.1:19999/?token=abc',
-    )
-  })
-
-  it('坏输入返回 undefined', () => {
-    expect(rewriteLaunchUrl('http://127.0.0.1:4321/', 1)).toBeUndefined()
+describe('buildAccessUrl', () => {
+  it('绑定地址 + 端口 + token 组装访问 URL；IPv6 加方括号', () => {
+    expect(buildAccessUrl('192.168.1.5', 3080, 'abc')).toBe('http://192.168.1.5:3080/?token=abc')
+    expect(buildAccessUrl('fd00::5', 3080, 'abc')).toBe('http://[fd00::5]:3080/?token=abc')
+    expect(buildAccessUrl('dev.example.com', 4321, 't')).toBe('http://dev.example.com:4321/?token=t')
   })
 })

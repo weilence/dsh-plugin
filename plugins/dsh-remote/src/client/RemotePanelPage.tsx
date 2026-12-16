@@ -22,7 +22,7 @@ import {
 } from '@dsh-plugins/client-ui'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ConnOp, ConnProgress, ConnRow, RunningHealth } from '../shared'
-import { targetSummary } from '../shared'
+import { accessHostDisplay, targetSummary } from '../shared'
 import { messageText, type NS, type RemoteKey, type RemoteT } from './locales'
 import { RemoteForm } from './RemoteForm'
 import { SyncDialog } from './SyncDialog'
@@ -51,7 +51,6 @@ const PHASE_PILL_KEYS: Record<ConnRow['state']['phase'], { key: RemoteKey; tone:
 const OP_LABEL_KEYS: Record<ConnOp['kind'], RemoteKey> = {
   connect: 'op.connect',
   recover: 'op.recover',
-  reconnect: 'op.reconnect',
   upgrade: 'op.upgrade',
   restart: 'op.restart',
   'sync-skills': 'op.sync-skills',
@@ -64,7 +63,6 @@ const OP_LABEL_KEYS: Record<ConnOp['kind'], RemoteKey> = {
 const FAILED_LABEL_KEYS: Record<ConnOp['kind'], RemoteKey> = {
   connect: 'failed.connect',
   recover: 'failed.recover',
-  reconnect: 'failed.reconnect',
   upgrade: 'failed.upgrade',
   restart: 'failed.restart',
   'sync-skills': 'failed.sync',
@@ -558,7 +556,7 @@ function connectionCard(
   const actions =
     row.state.phase === 'running' && running !== null
       ? [
-          action('open', t('action.open'), () => window.open(running.url, '_blank'), {
+          action('open', t('action.open'), () => window.open(running.accessUrl, '_blank'), {
             variant: 'primary',
           }),
           // 心跳有异常结论时的手动出路：自动恢复可能被会话口令丢失挡住（标
@@ -663,7 +661,10 @@ function connectionCard(
         : undefined,
     note:
       running !== null
-        ? t('card.forward', { local: running.localPort, remote: running.remotePort })
+        ? t('card.access', {
+            host: accessHostDisplay(running.accessHost ?? running.bindAddress),
+            port: running.port,
+          })
         : undefined,
     // 连接失败的摘要与全文都收敛进「连接失败」详情弹窗（actions 区入口）；同步失败
     // （连接仍在 running）保持摘要行 + 查看完整机制。

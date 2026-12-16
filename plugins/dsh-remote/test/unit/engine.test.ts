@@ -18,14 +18,12 @@ import {
   type EngineDeps,
   type InstanceVersion,
 } from '../../src/engine'
-import type { ForwardHandle, SshResult, SshTarget } from '../../src/ssh'
-import { ForwardRegistry } from '../../src/forwards'
+import type { SshResult, SshTarget } from '../../src/ssh'
 import { emptyPatchDoc, parsePatchDoc } from '../../src/patchDoc'
 import { readStore, writeStore } from '../../src/connections'
 import { foldSkillDigest, mcpSummary, type LocalPatchLayer, type LocalMcpFile } from '../../src/localenv'
 import {
   mcpSignature,
-  preferredLocalTunnelPort,
   type GatewayAnswer,
   type RegistryPluginInstall,
   type SaveRequest,
@@ -51,7 +49,7 @@ function deployReady(command: string): SshResult | undefined {
   return undefined
 }
 
-/** 探查输出装配：十项标记行（工具链 + 插件登记 + systemd 服务事实 + 既有单元端口）。
+/** 探查输出装配：十一项标记行（工具链 + 插件登记 + systemd 服务事实 + 网卡地址 + 既有单元端口）。
  *  unitPort：null = 单元里读不到端口（首连 / 旧 `--port 0` 单元），缺省与就绪
  *  行的端口一致（4321），让既有用例不产生 port-drift 步骤。 */
 function probeOutput(
@@ -61,6 +59,8 @@ function probeOutput(
     registered?: boolean
     dshBin?: string
     unitPort?: number | null
+    /** hostname -I 的原样输出；空串 = 远端没有可绑定地址。 */
+    addresses?: string
   } = {},
 ): string {
   const {
@@ -69,11 +69,13 @@ function probeOutput(
     registered = true,
     dshBin = '/usr/local/bin/dsh',
     unitPort = 4321,
+    addresses = '192.168.1.5 10.0.0.5',
   } = options
   return (
     `__NODE__v24.22.3\n__NPM__10.8.2\n__PNPM__10.12.0\n__DSH__${dsh}\n` +
     `__PLUGIN__${plugin}\n__REG__${registered ? 1 : 0}\n` +
     `__HOME__/home/u\n__DSHBIN__${dshBin}\n__PATH__/usr/local/bin:/usr/bin:/bin\n` +
+    `__ADDRS__${addresses}\n` +
     (unitPort === null ? '' : `__UNITPORT__${unitPort}\n`)
   )
 }
@@ -114,11 +116,8 @@ interface FakeOptions {
   healthCheck?: (attempt: number) => boolean
   /** 远端官方网关应答（插件同步的安装通道）；缺省一律 applied（安装成功）。 */
   gateway?: (method: string, args: Record<string, unknown>) => GatewayAnswer
-  /** 首选隧道口探测结果；缺省 false（首选口按占用处理，走临时端口回退路径——
-   *  既有用例的端口断言都钉在 freeLocalPort 的 19999 上）。 */
-  probeLocalPort?: (port: number) => boolean
-  /** 覆写转发句柄（本地口绑不上的即死句柄等用例）；缺省恒活句柄。 */
-  forward?: (localPort: number, attempt: number) => ForwardHandle
+  /** 实例端口的 TCP 可达性（健康检查失败后的网络/实例分流）；缺省恒可达。 */
+  instanceReachable?: (host: string, port: number) => boolean
   /** 引擎时钟（心跳节流与退避的判定依据）；缺省恒定——心跳用例传可推进的假时钟。 */
   now?: () => string
 }
@@ -128,11 +127,9 @@ function makeDeps(options: FakeOptions = {}) {
   const tarPushes: { target: SshTarget; localRoot: string; remoteRoot: string; names?: readonly string[] }[] =
     []
   const filePushes: { target: SshTarget; localPath: string; remoteDir: string; fileName: string }[] = []
-  const forwardCalls: { target: SshTarget; localPort: number; remotePort: number }[] = []
-  let forwardAttempt = 0
   const packedRoots: string[] = []
   const gatewayCalls: { method: string; args: Record<string, unknown> }[] = []
-  let forwardKilled = 0
+  const reachableCalls: { host: string; port: number }[] = []
   let packCount = 0
   let versionAttempt = 0
   let healthAttempt = 0
@@ -157,20 +154,10 @@ function makeDeps(options: FakeOptions = {}) {
       }
       return typeof scripted === 'function' ? scripted(versionAttempt) : scripted
     },
-    async startForward(target, localPort, remotePort): Promise<ForwardHandle> {
-      forwardCalls.push({ target, localPort, remotePort })
-      forwardAttempt += 1
-      if (options.forward !== undefined) return options.forward(localPort, forwardAttempt)
-      return {
-        kill() {
-          forwardKilled += 1
-        },
-        onExit() {},
-        pid: 4242,
-      }
+    instanceReachable: async (host, port) => {
+      reachableCalls.push({ host, port })
+      return options.instanceReachable === undefined ? true : options.instanceReachable(host, port)
     },
-    probeLocalPort: async (port) => options.probeLocalPort?.(port) ?? false,
-    freeLocalPort: async () => 19999,
     async healthCheck() {
       healthAttempt += 1
       return options.healthCheck === undefined ? true : options.healthCheck(healthAttempt)
@@ -178,7 +165,7 @@ function makeDeps(options: FakeOptions = {}) {
     async pushTar(target, localRoot, remoteRoot, names) {
       tarPushes.push({ target, localRoot, remoteRoot, names })
     },
-    async callGateway(_tunnelUrl, method, args) {
+    async callGateway(_accessUrl, method, args) {
       gatewayCalls.push({ method, args })
       if (options.gateway !== undefined) return options.gateway(method, args)
       return {
@@ -232,7 +219,6 @@ function makeDeps(options: FakeOptions = {}) {
       packedRoots.push(root)
       return { path: `C:/tmp/packed.tgz`, fileName: 'packed-1.0.0.tgz' }
     },
-    forwards: new ForwardRegistry(''),
     homeDir: '',
     now: options.now ?? (() => '2027-01-01T00:00:00.000Z'),
     delay: async () => {},
@@ -243,9 +229,8 @@ function makeDeps(options: FakeOptions = {}) {
     tarPushes,
     gatewayCalls,
     filePushes,
-    forwardCalls,
+    reachableCalls,
     packedRoots: () => packedRoots,
-    forwardCount: () => forwardKilled,
     packCount: () => packCount,
     setCurrentDsh: (version: string | null) => {
       currentDsh = version
@@ -290,7 +275,6 @@ describe('RemoteEngine', () => {
   function makeEngine(options: FakeOptions = {}): RemoteEngine {
     fake = makeDeps(options)
     fake.deps.homeDir = home
-    fake.deps.forwards = new ForwardRegistry(home)
     engine = new RemoteEngine(fake.deps)
     return engine
   }
@@ -311,7 +295,7 @@ describe('RemoteEngine', () => {
         if (scripted !== undefined) return scripted
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -352,7 +336,11 @@ describe('RemoteEngine', () => {
     makeEngine({
       respond: (command) => {
         if (command.includes('node -v && npm -v')) {
-          return { code: 0, stdout: 'v22.19.0\n10.8.2\n0.1.7-rc.2\n', stderr: '' }
+          return {
+            code: 0,
+            stdout: 'v22.19.0\n10.8.2\n0.1.7-rc.2\n__ADDRS__192.168.1.5 10.0.0.5\n',
+            stderr: '',
+          }
         }
         return undefined
       },
@@ -360,7 +348,12 @@ describe('RemoteEngine', () => {
     await engine.save(saveRequest())
     const result = await engine.probe({ target: { kind: 'alias', alias: 'dev-box' } })
     expect(result.ok).toBe(true)
-    expect(result).toMatchObject({ nodeVersion: 'v22.19.0', npmVersion: '10.8.2', dshVersion: '0.1.7-rc.2' })
+    expect(result).toMatchObject({
+      nodeVersion: 'v22.19.0',
+      npmVersion: '10.8.2',
+      dshVersion: '0.1.7-rc.2',
+      bindAddresses: ['192.168.1.5', '10.0.0.5'],
+    })
     expect(engine.stateOf('dev-box').phase).toBe('idle')
     // 未保存的目标同样能测（表单新建路径）
     expect((await engine.probe({ target: { kind: 'alias', alias: 'not-saved' } })).ok).toBe(true)
@@ -438,7 +431,7 @@ describe('RemoteEngine', () => {
             stderr: '',
           }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -476,7 +469,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -530,7 +523,7 @@ describe('RemoteEngine', () => {
             stderr: '',
           }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -668,12 +661,12 @@ describe('RemoteEngine', () => {
     2,
   )}\n`
 
-  it('connect：部署段直通 → start → poll token → forward → health → running（连接路径零同步）', async () => {
+  it('connect：部署段直通 → start → poll token → access → health → running（连接路径零同步）', async () => {
     makeEngine({
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       skills: [
@@ -694,9 +687,10 @@ describe('RemoteEngine', () => {
     )
     const state = engine.stateOf('dev-box')
     expect(state.running).toMatchObject({
-      url: 'http://127.0.0.1:19999/?token=tok43',
-      localPort: 19999,
-      remotePort: 4321,
+      accessUrl: 'http://192.168.1.5:4321/?token=tok43',
+      bindAddress: '192.168.1.5',
+      accessHost: null,
+      port: 4321,
       pid: 4242,
       // 机器事实来自部署段探查（与表单「测试」同一组查询），实例身份由版本判定种下
       machine: { node: 'v24.22.3', npm: '10.8.2', dsh: '0.1.7-rc.2' },
@@ -708,12 +702,101 @@ describe('RemoteEngine', () => {
     expect(state.lastSync.skills).toBeNull()
   })
 
-  it('运行中同步失败只报告操作错误，不丢失仍在运行的转发', async () => {
+  it('connect：健康检查不过且 TCP 不可达 → instance-unreachable（防火墙指引，不重启实例）', async () => {
     makeEngine({
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+      healthCheck: () => false,
+      instanceReachable: () => false,
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(() => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null)
+    const state = engine.stateOf('dev-box')
+    expect(state.error?.kind).toBe('instance-unreachable')
+    expect(state.error?.message).toContain('防火墙')
+    // 网络问题重启无益：没有任何 stop 动作；可达性探测按绑定地址 + 实际端口
+    expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
+    expect(fake.reachableCalls).toEqual([{ host: '192.168.1.5', port: 4321 }])
+  })
+
+  it('connect：TCP 可达而 HTTP 不应答 → 复用实例走一轮自愈收敛，再失败显式报错', async () => {
+    let startCount = 0
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes('is-active')) {
+          startCount += 1
+          return startCount === 1
+            ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
+            : { code: 0, stdout: '', stderr: '' }
+        }
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+      healthCheck: () => false,
+      instanceReachable: () => true,
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(() => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null)
+    // 端口通但 HTTP 不应答 = 实例侧问题：收敛一轮回环后按原样报错（不无限回环）
+    expect(engine.stateOf('dev-box').error?.kind).toBe('unreachable')
+    expect(fake.calls.filter((call) => call.command.includes('systemctl --user stop'))).toHaveLength(1)
+  })
+
+  it('connect：连接声明的绑定地址覆写探测值（--host / --trusted-host 写进单元）', async () => {
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest({ access: { bindAddress: '10.0.0.5', accessHost: 'dev.example.com' } }))
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    const launchCall = fake.calls.find((call) =>
+      call.command.includes('cat > ~/.config/systemd/user/dsh-web.service.tmp-dsh-remote'),
+    )
+    expect(launchCall?.stdin).toContain('--host 10.0.0.5 --port 4321 --trusted-host dev.example.com')
+    expect(engine.stateOf('dev-box').running).toMatchObject({
+      bindAddress: '10.0.0.5',
+      accessHost: 'dev.example.com',
+      accessUrl: 'http://dev.example.com:4321/?token=tok43',
+    })
+  })
+
+  it('connect：远端没有可绑定地址且无覆写 → 显式报错（直连模型要求具体地址）', async () => {
+    makeEngine({
+      respond: (command) => {
+        if (command.includes('__NODE__')) {
+          return { code: 0, stdout: probeOutput({ addresses: '' }), stderr: '' }
+        }
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(() => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null)
+    expect(engine.stateOf('dev-box').error?.kind).toBe('remote-cmd-failed')
+    expect(engine.stateOf('dev-box').error?.message).toContain('可绑定的网卡地址')
+  })
+
+  it('运行中同步失败只报告操作错误，不丢运行态', async () => {
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       prompt: null,
@@ -728,83 +811,9 @@ describe('RemoteEngine', () => {
     await waitFor(() => engine.stateOf('dev-box').op === null)
     expect(engine.stateOf('dev-box')).toMatchObject({
       phase: 'running',
-      running: { localPort: 19999 },
+      running: { port: 4321 },
       error: { message: expect.stringContaining('本机没有全局指令') },
     })
-    expect(fake.forwardCount()).toBe(0)
-  })
-
-  it('转发租约：connect 落盘、删除连接清除、新引擎 load 清扫上个生命周期遗留', async () => {
-    // 宿主重启会清空内存运行态但 ssh 子进程可能存活——租约让面板的 idle
-    // 与本机进程不再各说各话（现场：面板 idle + 隧道端口仍在应答 401）
-    makeEngine({
-      respond: (command) => {
-        const ready = deployReady(command)
-        if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
-        return undefined
-      },
-    })
-    await engine.save(saveRequest())
-    engine.startConnect('dev-box')
-    await waitFor(
-      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-    )
-    const leasePath = join(home, 'dsh-remote', 'forwards.json')
-    expect(JSON.parse(await readFile(leasePath, 'utf8'))).toEqual({
-      'dev-box': { pid: 4242, localPort: 19999, remotePort: 4321, at: '2027-01-01T00:00:00.000Z' },
-    })
-
-    // 删除 = 本地全清（运行中也可删）：转发与租约一并消失，远端实例不动
-    await engine.remove('dev-box')
-    expect(fake.forwardCount()).toBe(1)
-    expect(JSON.parse(await readFile(leasePath, 'utf8'))).toEqual({})
-    await engine.save(saveRequest())
-
-    // 模拟上个宿主生命周期遗留：租约在、进程归属未知——load 时核验后杀掉
-    await writeFile(
-      leasePath,
-      JSON.stringify({
-        'dev-box': { pid: 5555, localPort: 20001, remotePort: 4321, at: '2027-01-01T00:00:00.000Z' },
-      }),
-      'utf8',
-    )
-    const killed: { pid: number; localPort: number }[] = []
-    const reborn = new RemoteEngine({
-      ...fake.deps,
-      forwards: new ForwardRegistry(home, async (pid, localPort) => {
-        killed.push({ pid, localPort })
-        return 'killed'
-      }),
-    })
-    await reborn.load()
-    expect(reborn.stateOf('dev-box').phase).toBe('idle')
-    expect(killed).toEqual([{ pid: 5555, localPort: 20001 }])
-    expect(JSON.parse(await readFile(leasePath, 'utf8'))).toEqual({})
-  })
-
-  it('connect 重连先杀旧转发：句柄覆盖前必须 kill，否则 ssh 进程无主泄漏', async () => {
-    // 实测事故：error 阶段重连时旧 forward 仍挂在 runtime 上，runConnect 直接
-    // 覆盖句柄 → 旧 ssh -N -L 进程失去引用，累积成无主转发
-    makeEngine({
-      respond: (command) => {
-        const ready = deployReady(command)
-        if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
-        return undefined
-      },
-    })
-    await engine.save(saveRequest())
-    engine.startConnect('dev-box')
-    await waitFor(
-      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-    )
-    expect(fake.forwardCount()).toBe(0) // 首次连接：无旧转发可杀
-    engine.startConnect('dev-box')
-    await waitFor(
-      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-    )
-    expect(fake.forwardCount()).toBe(1) // 重连杀掉了旧转发
   })
 
   it('connect：远端实例仍存活且版本一致时复用（不叠加新实例，单元未变更不 restart）', async () => {
@@ -813,7 +822,7 @@ describe('RemoteEngine', () => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
         if (command.includes('is-active')) return { code: 0, stdout: 'reuse:4242\n', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -822,10 +831,9 @@ describe('RemoteEngine', () => {
     await waitFor(
       () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
     )
-    expect(engine.stateOf('dev-box').running).toMatchObject({ pid: 4242, remotePort: 4321 })
+    expect(engine.stateOf('dev-box').running).toMatchObject({ pid: 4242, port: 4321 })
     // 复用直连：不杀实例（无 stop 命令）、只建一次转发
     expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
-    expect(fake.forwardCount()).toBe(0)
   })
 
   it('connect：启动段写入 systemd 用户单元（stdin 携带单元内容，原料来自探查）', async () => {
@@ -834,7 +842,7 @@ describe('RemoteEngine', () => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
         if (command.includes('is-active')) return { code: 0, stdout: '', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -849,7 +857,9 @@ describe('RemoteEngine', () => {
     expect(launchCall?.stdin).toContain('[Unit]')
     expect(launchCall?.stdin).toContain('Type=exec')
     expect(launchCall?.stdin).toContain('Environment="PATH=/usr/local/bin:/usr/bin:/bin"')
-    expect(launchCall?.stdin).toContain('ExecStart="/usr/local/bin/dsh" --profile web --no-open --port 4321')
+    expect(launchCall?.stdin).toContain(
+      'ExecStart="/usr/local/bin/dsh" --profile web --no-open --host 192.168.1.5 --port 4321',
+    )
     expect(launchCall?.stdin).toContain(`ExecStartPre=/bin/sh -c ': > "/home/u/.dsh/dsh-remote/web.log"'`)
     expect(launchCall?.stdin).toContain('StandardOutput=append:/home/u/.dsh/dsh-remote/web.log')
     expect(launchCall?.stdin).toContain('Restart=on-failure')
@@ -878,8 +888,7 @@ describe('RemoteEngine', () => {
     expect(state.error?.message).toContain('systemd 用户服务托管')
     expect(state.error?.message).toContain('systemd ≥ 240')
     // 不发生任何启动尝试与转发
-    expect(fake.calls.some((call) => call.command.includes("grep -m1 '^dsh web: '"))).toBe(false)
-    expect(fake.forwardCount()).toBe(0)
+    expect(fake.calls.some((call) => call.command.includes("grep -m1 '^dsh web: http'"))).toBe(false)
   })
 
   it('connect：enable-linger 失败 → 显式报错并带远端原因', async () => {
@@ -967,7 +976,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return OK
+        if (command.includes("grep -m1 '^dsh web: http'")) return OK
         if (command.includes('tail -n 20')) return { code: 0, stdout: 'boom\nboom\n', stderr: '' }
         return undefined
       },
@@ -996,7 +1005,7 @@ describe('RemoteEngine', () => {
             ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
             : { code: 0, stdout: '', stderr: '' }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       instanceVersion: (attempt) =>
@@ -1035,7 +1044,7 @@ describe('RemoteEngine', () => {
             ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
             : { code: 0, stdout: '', stderr: '' }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       instanceVersion: (attempt) =>
@@ -1055,7 +1064,7 @@ describe('RemoteEngine', () => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
         if (command.includes('is-active')) return { code: 0, stdout: 'reuse:4242\n', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       instanceVersion: { ok: false, http: 401 },
@@ -1081,7 +1090,7 @@ describe('RemoteEngine', () => {
             ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
             : { code: 0, stdout: '', stderr: '' }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       instanceVersion: () => ({ ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }),
@@ -1106,7 +1115,7 @@ describe('RemoteEngine', () => {
             ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
             : { code: 0, stdout: '', stderr: '' }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       // 第一轮 8 次健康检查全不过（旧就绪行还在、实例不应答），第二轮通过
@@ -1119,7 +1128,7 @@ describe('RemoteEngine', () => {
     )
     expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
     // 病实例的转发被丢弃后重建（两次 kill：丢弃 + fail 无关……此处只验证成功）
-    expect(engine.stateOf('dev-box').running).toMatchObject({ localPort: 19999 })
+    expect(engine.stateOf('dev-box').running).toMatchObject({ port: 4321 })
   })
 
   it('connect：单元里没有端口（首连 / 旧 --port 0 单元）→ 远端探测空闲端口写进单元', async () => {
@@ -1129,7 +1138,7 @@ describe('RemoteEngine', () => {
           return { code: 0, stdout: probeOutput({ unitPort: null }), stderr: '' }
         if (command.includes('node -e ') && command.includes('__PORT__'))
           return { code: 0, stdout: '__PORT__3081\n', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -1141,8 +1150,8 @@ describe('RemoteEngine', () => {
     const launchCall = fake.calls.find((call) =>
       call.command.includes('cat > ~/.config/systemd/user/dsh-web.service.tmp-dsh-remote'),
     )
-    expect(launchCall?.stdin).toContain('--profile web --no-open --port 3081')
-    expect(engine.stateOf('dev-box').running).toMatchObject({ remotePort: 4321 })
+    expect(launchCall?.stdin).toContain('--profile web --no-open --host 192.168.1.5 --port 3081')
+    expect(engine.stateOf('dev-box').running).toMatchObject({ port: 4321 })
   })
 
   it('connect：端口探测无有效输出 → 显式失败（不静默回退随机端口）', async () => {
@@ -1150,7 +1159,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         if (command.includes('__NODE__'))
           return { code: 0, stdout: probeOutput({ unitPort: null }), stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -1160,12 +1169,12 @@ describe('RemoteEngine', () => {
     expect(engine.stateOf('dev-box').error?.message).toContain('无法确定实例监听端口')
   })
 
-  it('connect：单元端口与实例实际监听不一致 → 隧道以实际端口为准并记 port-drift', async () => {
+  it('connect：单元端口与实例实际监听不一致 → 访问地址以实际端口为准并记 port-drift', async () => {
     makeEngine({
       respond: (command) => {
         if (command.includes('__NODE__'))
           return { code: 0, stdout: probeOutput({ unitPort: 3080 }), stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -1175,7 +1184,7 @@ describe('RemoteEngine', () => {
       () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
     )
     const state = engine.stateOf('dev-box')
-    expect(state.running?.remotePort).toBe(4321)
+    expect(state.running?.port).toBe(4321)
     expect(state.progress?.steps.some((step) => step.step === 'port-drift')).toBe(true)
   })
 
@@ -1184,7 +1193,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return { code: 1, stdout: '', stderr: '' }
+        if (command.includes("grep -m1 '^dsh web: http'")) return { code: 1, stdout: '', stderr: '' }
         if (command.includes('tail -n 20'))
           return { code: 0, stdout: 'Error: listen EADDRINUSE :::4321\n', stderr: '' }
         return undefined
@@ -1207,7 +1216,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1232,7 +1241,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1267,7 +1276,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1298,7 +1307,7 @@ describe('RemoteEngine', () => {
     expect(fake.calls.some((call) => call.command.includes('__ACTIVE__'))).toBe(false)
   })
 
-  it('heartbeat：3 次失败 + systemd active → 无响应（保留 running 与隧道，退避 60s）', async () => {
+  it('heartbeat：3 次失败 + systemd active → 无响应（保留 running，退避 60s）', async () => {
     const clock = fakeClock()
     let up = true
     let probes = 0
@@ -1306,7 +1315,7 @@ describe('RemoteEngine', () => {
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         if (command.includes('__ACTIVE__')) {
           return {
             code: 0,
@@ -1315,7 +1324,7 @@ describe('RemoteEngine', () => {
             stderr: '',
           }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1354,7 +1363,7 @@ describe('RemoteEngine', () => {
     expect(activeCalls()).toBe(1)
   })
 
-  it('heartbeat：systemd activating → 实例重启中（短退避，不动隧道不重启）', async () => {
+  it('heartbeat：systemd activating → 实例重启中（短退避，不重启）', async () => {
     const clock = fakeClock()
     let up = true
     makeEngine({
@@ -1367,7 +1376,7 @@ describe('RemoteEngine', () => {
             stdout: '__ACTIVE__activating\n__SUB__auto-restart\n__RESTARTS__1\n__LOG__|',
             stderr: '',
           }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1403,7 +1412,7 @@ describe('RemoteEngine', () => {
         if (ready !== undefined) return ready
         if (command.includes('__ACTIVE__'))
           return { code: 0, stdout: '__ACTIVE__inactive\n__SUB__dead\n__RESTARTS__0\n__LOG__|', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) {
+        if (command.includes("grep -m1 '^dsh web: http'")) {
           alive = true
           return launchResult()
         }
@@ -1442,7 +1451,7 @@ describe('RemoteEngine', () => {
         if (ready !== undefined) return ready
         if (command.includes('__ACTIVE__'))
           return { code: 0, stdout: '__ACTIVE__failed\n__SUB__dead\n__RESTARTS__5\n__LOG__|', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       now: clock.now,
@@ -1474,7 +1483,7 @@ describe('RemoteEngine', () => {
         if (ready !== undefined) return ready
         if (command.includes('__ACTIVE__'))
           return { code: 0, stdout: '__ACTIVE__inactive\n__SUB__dead\n__RESTARTS__0\n__LOG__|', stderr: '' }
-        if (command.includes("grep -m1 '^dsh web: '")) {
+        if (command.includes("grep -m1 '^dsh web: http'")) {
           alive = true
           return launchResult()
         }
@@ -1510,14 +1519,14 @@ describe('RemoteEngine', () => {
     expect(state.error?.message).toContain('自动恢复 3 次')
   })
 
-  it('heartbeat：核实命令 ssh 失败 → 状态未知（不判死、不重启、隧道保留）', async () => {
+  it('heartbeat：核实命令 ssh 失败 → 状态未知（不判死、不重启、运行态保留）', async () => {
     const clock = fakeClock()
     let alive = true
     makeEngine({
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         if (command.includes('__ACTIVE__')) throw new Error('ssh: connect refused')
         return undefined
       },
@@ -1544,209 +1553,12 @@ describe('RemoteEngine', () => {
     expect(fake.calls.length).toBe(callsBefore + 1)
   })
 
-  describe('自动重连（转发中断，事件驱动不依赖面板轮询）', () => {
-    /** 可控转发句柄：连接成功后由测试随时触发「进程意外退出」。 */
-    function controlledForward(): ForwardHandle & { die(): void } {
-      let listener: (() => void) | null = null
-      return {
-        kill() {},
-        onExit(callback) {
-          listener = callback
-        },
-        pid: 4242,
-        die() {
-          listener?.()
-        },
-      }
-    }
-
-    function respondReady(command: string): SshResult | undefined {
-      const ready = deployReady(command)
-      if (ready !== undefined) return ready
-      if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
-      return undefined
-    }
-
-    async function connectToRunning(): Promise<void> {
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-    }
-
-    it('转发意外中断 → 自动重连回 running（op=reconnect，租约重录）', async () => {
-      let die: (() => void) | undefined
-      makeEngine({
-        respond: respondReady,
-        forward: () => {
-          const handle = controlledForward()
-          die = handle.die
-          return handle
-        },
-      })
-      await connectToRunning()
-      die?.()
-      await waitFor(
-        () =>
-          engine.stateOf('dev-box').phase === 'running' &&
-          engine.stateOf('dev-box').op === null &&
-          fake.forwardCalls.length === 2,
-      )
-      const state = engine.stateOf('dev-box')
-      // progress 保留最后一次操作（自动重连），面板失败详情 / hover 据此取词
-      expect(state.progress?.kind).toBe('reconnect')
-      expect(state.progress?.steps.map((step) => step.step)).toContain('forward-lost')
-      expect(state.error).toBeNull()
-      // 死亡时租约被清、重连成功重录——宿主重启的遗留清扫仍指向活进程
-      const leases = JSON.parse(await readFile(join(home, 'dsh-remote', 'forwards.json'), 'utf8')) as Record<
-        string,
-        { pid: number }
-      >
-      expect(leases['dev-box']).toMatchObject({ pid: 4242 })
-    })
-
-    it('自动重连耗尽 → error（progress.kind=reconnect，重试与终态步骤都在时间线上）', async () => {
-      let die: (() => void) | undefined
-      let down = false
-      makeEngine({
-        respond: (command) => {
-          // 探查输出坏掉 node 版本行：ensureDeployed 显式抛「远端未安装 Node」
-          if (down && command.includes('__NODE__'))
-            return { code: 0, stdout: '__NODE__(node: command not found)\n', stderr: '' }
-          return respondReady(command)
-        },
-        forward: () => {
-          const handle = controlledForward()
-          die = handle.die
-          return handle
-        },
-      })
-      await connectToRunning()
-      down = true
-      die?.()
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null,
-      )
-      const state = engine.stateOf('dev-box')
-      expect(state.progress?.kind).toBe('reconnect')
-      const steps = state.progress?.steps.map((step) => step.step) ?? []
-      // 3 次尝试之间 2 次 retry，终态是「尝试耗尽」；错误保留最后一轮的具体原因
-      expect(steps.filter((step) => step === 'retry')).toHaveLength(2)
-      expect(steps.at(-1)).toBe('retry-exhausted')
-      expect(state.error?.message).toContain('远端未安装 Node')
-      // 三次尝试都在部署段失败，从未走到转发段
-      expect(fake.forwardCalls).toHaveLength(1)
-    })
-
-    it('风暴抑制：滑动窗口内第 4 次死亡停手落 error（不再建连）', async () => {
-      const deaths: (() => void)[] = []
-      makeEngine({
-        respond: respondReady,
-        forward: () => {
-          const handle = controlledForward()
-          deaths.push(handle.die)
-          return handle
-        },
-      })
-      await connectToRunning()
-      // 缺省时钟恒定：四次死亡都在同一窗口内——前 3 次各自动重连一次，
-      // 第 4 次触发抑制直接落 error
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        deaths[attempt]?.()
-        const expected = attempt + 2
-        await waitFor(
-          () =>
-            engine.stateOf('dev-box').phase === 'running' &&
-            engine.stateOf('dev-box').op === null &&
-            fake.forwardCalls.length === expected,
-        )
-      }
-      deaths[3]?.()
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null,
-      )
-      expect(engine.stateOf('dev-box').error?.message).toContain('反复中断')
-      expect(fake.forwardCalls).toHaveLength(4)
-    })
-
-    it('死亡间隔超过窗口 → 风暴计数复位，自动重连照常', async () => {
-      const clock = fakeClock()
-      const deaths: (() => void)[] = []
-      makeEngine({
-        respond: respondReady,
-        now: clock.now,
-        forward: () => {
-          const handle = controlledForward()
-          deaths.push(handle.die)
-          return handle
-        },
-      })
-      await connectToRunning()
-      deaths[0]?.()
-      await waitFor(
-        () =>
-          engine.stateOf('dev-box').phase === 'running' &&
-          engine.stateOf('dev-box').op === null &&
-          fake.forwardCalls.length === 2,
-      )
-      // 隧道稳定运行 4 分钟（窗口 3 分钟）后再次中断：计数重新从 1 起算
-      clock.advance(240_000)
-      deaths[1]?.()
-      await waitFor(
-        () =>
-          engine.stateOf('dev-box').phase === 'running' &&
-          engine.stateOf('dev-box').op === null &&
-          fake.forwardCalls.length === 3,
-      )
-    })
-
-    it('手动连接重置风暴计数：停手后用户重连，下次中断仍自动重连', async () => {
-      const deaths: (() => void)[] = []
-      makeEngine({
-        respond: respondReady,
-        forward: () => {
-          const handle = controlledForward()
-          deaths.push(handle.die)
-          return handle
-        },
-      })
-      await connectToRunning()
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        deaths[attempt]?.()
-        const expected = attempt + 2
-        await waitFor(
-          () =>
-            engine.stateOf('dev-box').phase === 'running' &&
-            engine.stateOf('dev-box').op === null &&
-            fake.forwardCalls.length === expected,
-        )
-      }
-      deaths[3]?.()
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null,
-      )
-      // 用户手动重连（计数清零）后，下一次中断继续享受自动重连
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-      deaths[4]?.()
-      await waitFor(
-        () =>
-          engine.stateOf('dev-box').phase === 'running' &&
-          engine.stateOf('dev-box').op === null &&
-          fake.forwardCalls.length === 6,
-      )
-    })
-  })
-
   it('save：运行中改基本信息被拒（同步勾选不经 save，直传 startSync）', async () => {
     makeEngine({
       respond: (command) => {
         const ready = deployReady(command)
         if (ready !== undefined) return ready
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
       skills: [],
@@ -2129,7 +1941,7 @@ describe('RemoteEngine', () => {
             ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
             : { code: 0, stdout: '', stderr: '' }
         }
-        if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
         return undefined
       },
     })
@@ -2278,12 +2090,13 @@ describe('RemoteEngine', () => {
       ],
     })
     await writeStore(home, {
-      version: 2,
+      version: 3,
       connections: [
         {
           id: 'dev-box',
           label: '开发机',
           target: { kind: 'alias', alias: 'dev-box' },
+          access: { bindAddress: null, accessHost: null },
           secret: null,
           rememberSecret: false,
           createdAt: '2027-01-01T00:00:00.000Z',
@@ -2454,7 +2267,7 @@ describe('RemoteEngine', () => {
         respond: (command) => {
           const ready = deployReady(command)
           if (ready !== undefined) return ready
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return respond(command)
         },
       })
@@ -2472,7 +2285,7 @@ describe('RemoteEngine', () => {
           if (command.includes('__NODE__')) {
             return { code: 0, stdout: probeOutput({ dsh: '0.3.0' }), stderr: '' }
           }
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
         // 实例自报与远端磁盘一致（新于本机）：直接接受，drift = local-behind
@@ -2503,7 +2316,7 @@ describe('RemoteEngine', () => {
             // 0.1.7-rc.1 旧于 0.1.7-rc.2（同线 prerelease 逐标识比较）
             return { code: 0, stdout: probeOutput({ dsh: '0.1.7-rc.1' }), stderr: '' }
           }
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
       })
@@ -2523,7 +2336,7 @@ describe('RemoteEngine', () => {
         respond: (command) => {
           const ready = deployReady(command)
           if (ready !== undefined) return ready
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
         instanceVersion: { ok: true, dsh: '0.2.0', plugin: '0.1.0' },
@@ -2545,7 +2358,7 @@ describe('RemoteEngine', () => {
         respond: (command) => {
           const ready = deployReady(command)
           if (ready !== undefined) return ready
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
         instanceVersion: () => ({ ok: true, dsh: reported, plugin: '0.1.0' }),
@@ -2575,7 +2388,7 @@ describe('RemoteEngine', () => {
         respond: (command) => {
           const ready = deployReady(command)
           if (ready !== undefined) return ready
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
       })
@@ -2609,7 +2422,7 @@ describe('RemoteEngine', () => {
               ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
               : { code: 0, stdout: '', stderr: '' }
           }
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
         // 判定次序：连接时自报旧版（一致）→ 升级首查仍是旧进程（不匹配 → stop）
@@ -2701,7 +2514,7 @@ describe('RemoteEngine', () => {
               ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
               : { code: 0, stdout: '', stderr: '' }
           }
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
+          if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
       })
@@ -2749,140 +2562,6 @@ describe('RemoteEngine', () => {
       engine.startRestartRemote('dev-box')
       expect(() => engine.startRestartRemote('dev-box')).toThrow(BusyError)
       await waitFor(() => engine.stateOf('dev-box').op === null)
-    })
-  })
-
-  describe('本地隧道端口（按 id 推导首选口，占用回退临时口）', () => {
-    const PREFERRED = preferredLocalTunnelPort('dev-box')
-
-    /** 即死转发句柄：die() 同步触发 onExit（真实 ssh 绑不上本地口会立即退出；
-     *  测试在健康检查回调里调用，避免依赖事件循环次序）。 */
-    function dyingForward(): ForwardHandle & { die(): void } {
-      let listener: (() => void) | null = null
-      return {
-        kill() {},
-        onExit(callback) {
-          listener = callback
-        },
-        pid: 4242,
-        die() {
-          listener?.()
-        },
-      }
-    }
-
-    function respondReady(command: string): SshResult | undefined {
-      const ready = deployReady(command)
-      if (ready !== undefined) return ready
-      if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
-      return undefined
-    }
-
-    it('首选口空闲 → 隧道与租约都落在推导端口上（跨重连 / 宿主重启稳定）', async () => {
-      makeEngine({ respond: respondReady, probeLocalPort: () => true })
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-      expect(engine.stateOf('dev-box').running).toMatchObject({
-        url: `http://127.0.0.1:${PREFERRED}/?token=tok43`,
-        localPort: PREFERRED,
-      })
-      expect(fake.forwardCalls.map((call) => call.localPort)).toEqual([PREFERRED])
-      // 租约同样记推导端口：宿主重启后的遗留清扫按它核验命令行
-      const leases = JSON.parse(await readFile(join(home, 'dsh-remote', 'forwards.json'), 'utf8')) as Record<
-        string,
-        { localPort: number }
-      >
-      expect(leases['dev-box']).toMatchObject({ localPort: PREFERRED })
-    })
-
-    it('首选口被占 → 回退内核临时端口', async () => {
-      makeEngine({ respond: respondReady })
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-      expect(fake.forwardCalls.map((call) => call.localPort)).toEqual([19999])
-    })
-
-    it('首选口探测后被竞态抢占（转发进程即死）→ 换临时端口重试一次，回 running', async () => {
-      let killFirst: (() => void) | undefined
-      makeEngine({
-        respond: respondReady,
-        probeLocalPort: () => true,
-        forward: (_localPort, attempt) => {
-          const handle = dyingForward()
-          if (attempt === 1) killFirst = handle.die
-          return handle
-        },
-        healthCheck: (attempt) => {
-          if (attempt === 1) killFirst?.()
-          return attempt > 1
-        },
-      })
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-      expect(fake.forwardCalls.map((call) => call.localPort)).toEqual([PREFERRED, 19999])
-      expect(engine.stateOf('dev-box').running).toMatchObject({ localPort: 19999 })
-    })
-
-    it('临时口也绑不上 → 显式报错，不重启远端实例（本地问题重启无益）', async () => {
-      const deaths: (() => void)[] = []
-      makeEngine({
-        respond: respondReady,
-        probeLocalPort: () => true,
-        forward: () => {
-          const handle = dyingForward()
-          deaths.push(handle.die)
-          return handle
-        },
-        healthCheck: (attempt) => {
-          deaths[attempt - 1]?.()
-          return false
-        },
-      })
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null,
-      )
-      expect(engine.stateOf('dev-box').error?.message).toContain('未能绑定')
-      expect(fake.forwardCalls.map((call) => call.localPort)).toEqual([PREFERRED, 19999])
-      expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(false)
-    })
-
-    it('转发活着但健康检查不过 → 不换口，实例侧问题走复用自愈路径', async () => {
-      let startCount = 0
-      makeEngine({
-        respond: (command) => {
-          const ready = deployReady(command)
-          if (ready !== undefined) return ready
-          if (command.includes('is-active')) {
-            startCount += 1
-            return startCount === 1
-              ? { code: 0, stdout: 'reuse:4242\n', stderr: '' }
-              : { code: 0, stdout: '', stderr: '' }
-          }
-          if (command.includes("grep -m1 '^dsh web: '")) return launchResult()
-          return undefined
-        },
-        probeLocalPort: () => true,
-        healthCheck: (attempt) => attempt > 8,
-      })
-      await engine.save(saveRequest())
-      engine.startConnect('dev-box')
-      await waitFor(
-        () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
-      )
-      // 两轮 launch 都用首选口：换口重试只属于「进程已死」形态，不吞自愈
-      expect(fake.forwardCalls.map((call) => call.localPort)).toEqual([PREFERRED, PREFERRED])
-      expect(fake.calls.some((call) => call.command.includes('systemctl --user stop'))).toBe(true)
     })
   })
 })

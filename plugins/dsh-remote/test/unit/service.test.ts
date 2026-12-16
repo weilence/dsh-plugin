@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildHealthCommand,
   buildLaunchCommand,
+  buildAddressProbe,
   buildPollCommand,
   buildPortProbeCommand,
   buildStopCommand,
@@ -19,6 +20,8 @@ const paths: ServicePaths = {
   dshPath: '/usr/local/bin/dsh',
   path: '/home/u/.nvm/versions/node-v22/bin:/usr/local/bin:/usr/bin:/bin',
   port: 3080,
+  host: '192.168.1.5',
+  trustedHost: null,
 }
 
 describe('单元名与日志路径', () => {
@@ -34,7 +37,14 @@ describe('buildUnitContent', () => {
   it('Type=exec + 登录 PATH 注入 + dsh 绝对路径启动', () => {
     expect(content).toContain('Type=exec')
     expect(content).toContain(`Environment="PATH=${paths.path}"`)
-    expect(content).toContain('ExecStart="/usr/local/bin/dsh" --profile web --no-open --port 3080')
+    expect(content).toContain(
+      'ExecStart="/usr/local/bin/dsh" --profile web --no-open --host 192.168.1.5 --port 3080',
+    )
+  })
+
+  it('访问主机名非空时写进 --trusted-host（Host 栅栏的信任名单）', () => {
+    const withHost = buildUnitContent({ ...paths, trustedHost: 'dev.example.com' })
+    expect(withHost).toContain('--host 192.168.1.5 --port 3080 --trusted-host dev.example.com')
   })
 
   it('日志走 append 到固定路径，启动前截断旧就绪行', () => {
@@ -57,9 +67,18 @@ describe('buildUnitContent', () => {
   })
 
   it('值内的 specifier 前缀 % 与引号反斜杠转义', () => {
-    const tricky = buildUnitContent({ home: '/ho me', dshPath: '/op"t/d\\sh', path: '/a%b', port: 3081 })
+    const tricky = buildUnitContent({
+      home: '/ho me',
+      dshPath: '/op"t/d\\sh',
+      path: '/a%b',
+      port: 3081,
+      host: '192.168.1.6',
+      trustedHost: null,
+    })
     expect(tricky).toContain('Environment="PATH=/a%%b"')
-    expect(tricky).toContain('ExecStart="/op\\"t/d\\\\sh" --profile web --no-open --port 3081')
+    expect(tricky).toContain(
+      'ExecStart="/op\\"t/d\\\\sh" --profile web --no-open --host 192.168.1.6 --port 3081',
+    )
     expect(tricky).toContain(`ExecStartPre=/bin/sh -c ': > "/ho me/.dsh/dsh-remote/web.log"'`)
   })
 })
@@ -117,7 +136,7 @@ describe('buildPollCommand', () => {
   it('远端有界循环 grep 就绪行，pid 取 systemd MainPID', () => {
     const command = buildPollCommand(150, 2)
     expect(command).toContain('for i in $(seq 1 150); do')
-    expect(command).toContain(`grep -m1 '^dsh web: ' ~/.dsh/dsh-remote/web.log`)
+    expect(command).toContain(`grep -m1 '^dsh web: http' ~/.dsh/dsh-remote/web.log`)
     expect(command).toContain(
       'echo __PID__"$(systemctl --user show -p MainPID --value dsh-web.service 2>/dev/null || true)"',
     )
@@ -147,6 +166,14 @@ describe('端口选择', () => {
     expect(command).toContain('echo __UNITPORT__')
     expect(command).toContain('~/.config/systemd/user/dsh-web.service')
     expect(command).toContain('head -n 1')
+  })
+})
+
+describe('buildAddressProbe', () => {
+  it('hostname -I 压成单行 __ADDRS__ 标记（随部署探查一并取，不额外建连）', () => {
+    const command = buildAddressProbe()
+    expect(command).toContain('echo __ADDRS__')
+    expect(command).toContain('hostname -I')
   })
 })
 
