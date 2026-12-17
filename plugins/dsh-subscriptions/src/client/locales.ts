@@ -24,6 +24,12 @@ export const zh = {
   'account.signOut': '退出登录',
   'account.refresh': '刷新模型',
   'account.signOutConfirm': '退出后固定到该账号的会话将无法继续对话，直到重新登录。',
+  'account.hiddenModels': '已隐藏 {count} 个模型',
+  'model.hide': '隐藏',
+  'model.unhide': '取消隐藏',
+  'model.hidden': '已隐藏',
+  'model.hideHint': '隐藏后，该模型不会出现在聊天的模型选择中；不影响已选择它的会话。',
+  'model.showAll': '全部显示',
   'listing.catalogUnavailable': 'models.dev 目录不可用，暂用内置目录',
   'listing.catalogEmpty': 'models.dev 目录里没有可用的对话模型，暂用内置目录',
 
@@ -94,6 +100,13 @@ export const en: { [Key in ModelsKey]: string } = {
   'account.signOut': 'Sign out',
   'account.refresh': 'Refresh models',
   'account.signOutConfirm': 'Sessions pinned to this account cannot continue until it is signed in again.',
+  'account.hiddenModels': '{count} hidden models',
+  'model.hide': 'Hide',
+  'model.unhide': 'Unhide',
+  'model.hidden': 'Hidden',
+  'model.hideHint':
+    'Hidden models do not appear in the chat model picker. Conversations already using one keep working.',
+  'model.showAll': 'Show all',
   'listing.catalogUnavailable': 'models.dev catalog unavailable; showing the built-in catalog',
   'listing.catalogEmpty': 'No usable chat models in the models.dev catalog; showing the built-in catalog',
 

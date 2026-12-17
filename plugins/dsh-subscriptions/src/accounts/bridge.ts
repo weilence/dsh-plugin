@@ -114,6 +114,29 @@ export function registerAccountRoutes(
     },
     {
       kind: 'exact',
+      path: `${ACCOUNTS_PATH}/hidden-models`,
+      handler: async (req, res) => {
+        if (!guard(req, host, 'POST', res)) return
+        await handle(res, async () => {
+          const body = await readJsonBody(req)
+          const key = keyOf(body)
+          const models = body['models']
+          if (
+            !Array.isArray(models) ||
+            !models.every((item) => typeof item === 'string' && item.length > 0)
+          ) {
+            throw new HttpError(400, 'models 必须是非空模型 id 的数组')
+          }
+          const revision = body['revision']
+          if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+            throw new HttpError(400, 'revision 必须是非负整数')
+          }
+          return { revision: await (await runtime()).setHiddenModels(key, models, revision) }
+        })
+      },
+    },
+    {
+      kind: 'exact',
       path: `${ACCOUNTS_PATH}/events`,
       handler: async (req, res) => {
         if (!guard(req, host, 'GET', res)) return

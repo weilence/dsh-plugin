@@ -31,18 +31,10 @@ function accountPills(account: AccountWire, t: ModelsT): PillData[] {
       title: account.degraded.detail,
     })
   }
+  if (account.hiddenModels.length > 0) {
+    pills.push({ text: t('account.hiddenModels', { count: account.hiddenModels.length }) })
+  }
   return pills
-}
-
-function tableRowsOf(account: AccountWire): ModelTableRowData[] {
-  return (account.models ?? []).map((model) => ({
-    name: model.name,
-    id: model.id,
-    ctx: model.contextWindow,
-    out: model.maxTokens,
-    input: model.input,
-    reasoning: model.levels.join(' / ') || '—',
-  }))
 }
 
 export interface AccountsContentProps {
@@ -68,45 +60,94 @@ export function AccountsContent(props: AccountsContentProps) {
   // 同一时刻只驱动一个登录尝试：进行中时其余账号的登录类操作禁用。
   const signingIn = state.attempt?.running === true
   const unavailable = state.runtime.ok === false ? state.runtime.reason : undefined
-  const rowOf = (account: AccountWire): ExpandableCardProps => ({
-    open: expanded.has(account.key),
-    onToggle: () => toggle(account.key),
-    title: account.displayName,
-    pills: accountPills(account, t),
-    error: account.error,
-    actions: (
-      <>
-        <Button size="sm" variant="ghost" disabled={signingIn} onClick={() => void store.signIn(account.key)}>
-          {t('account.relogin')}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={signingIn || state.busyKey === account.key}
-          onClick={() => void store.refreshModels(account.key)}
-        >
-          {t('account.refresh')}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className={styles.dangerGhost}
-          disabled={signingIn || state.busyKey === account.key}
-          onClick={() => setSignOutKey(account.key)}
-        >
-          {t('account.signOut')}
-        </Button>
-      </>
-    ),
-    children:
-      account.models === undefined ? (
-        <div className={styles.loading}>{t('account.modelsLoading')}</div>
-      ) : (
-        <div className={local.modelScroll}>
-          <ModelTable rows={tableRowsOf(account)} />
-        </div>
+  const rowOf = (account: AccountWire): ExpandableCardProps => {
+    const hidden = new Set(account.hiddenModels)
+    const hiddenBusy = state.hiddenBusy?.key === account.key
+    const modelsDisabled = signingIn || state.busyKey === account.key || hiddenBusy
+    const rows: ModelTableRowData[] = (account.models ?? []).map((model) => {
+      const isHidden = hidden.has(model.id)
+      const label = isHidden ? t('model.unhide') : t('model.hide')
+      return {
+        name: model.name,
+        id: model.id,
+        ctx: model.contextWindow,
+        out: model.maxTokens,
+        input: model.input,
+        reasoning: model.levels.join(' / ') || '—',
+        ...(isHidden ? { badge: t('model.hidden') } : {}),
+        action: (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={modelsDisabled}
+            aria-label={`${label} ${model.name}`}
+            onClick={() => void store.setModelHidden(account.key, model.id, !isHidden)}
+          >
+            {label}
+          </Button>
+        ),
+      }
+    })
+    return {
+      open: expanded.has(account.key),
+      onToggle: () => toggle(account.key),
+      title: account.displayName,
+      pills: accountPills(account, t),
+      error: account.error,
+      actions: (
+        <>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={signingIn}
+            onClick={() => void store.signIn(account.key)}
+          >
+            {t('account.relogin')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={signingIn || state.busyKey === account.key}
+            onClick={() => void store.refreshModels(account.key)}
+          >
+            {t('account.refresh')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={styles.dangerGhost}
+            disabled={signingIn || state.busyKey === account.key}
+            onClick={() => setSignOutKey(account.key)}
+          >
+            {t('account.signOut')}
+          </Button>
+        </>
       ),
-  })
+      children:
+        account.models === undefined ? (
+          <div className={styles.loading}>{t('account.modelsLoading')}</div>
+        ) : (
+          <>
+            <div className={local.modelTools}>
+              <span className={local.modelHint}>{t('model.hideHint')}</span>
+              {account.hiddenModels.length > 0 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={modelsDisabled}
+                  onClick={() => void store.clearHiddenModels(account.key)}
+                >
+                  {t('model.showAll')}
+                </Button>
+              ) : null}
+            </div>
+            <div className={local.modelScroll}>
+              <ModelTable rows={rows} />
+            </div>
+          </>
+        ),
+    }
+  }
   return (
     <>
       {unavailable !== undefined ? (

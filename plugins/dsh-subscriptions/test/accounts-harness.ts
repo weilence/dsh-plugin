@@ -23,6 +23,8 @@ import type { UiLanguage } from '../src/accounts/names'
 import type { PiAiProvidersModule } from '../src/accounts/pi-ai'
 import { AccountRuntime, accountProvidersOf } from '../src/accounts/runtime'
 import { RECORD_SCOPE } from '../src/accounts/keys'
+import { HiddenModelsStore } from '../src/accounts/hidden-models'
+import type { HiddenModelsRecord, HiddenModelsTable } from '../src/accounts/hidden-models'
 import type { ZcodeGrant } from '../src/zhipu/zcode-login'
 import type { OpenCodeGrant } from '../src/opencode/console-login'
 
@@ -136,7 +138,7 @@ export function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status })
 }
 
-/** 账号运行时依赖的三个宿主服务的内存替身：事件经同一条总线抵达，凭据写入与路由提交都会发事件。 */
+/** 账号运行时依赖的宿主服务的内存替身：事件经同一条总线抵达，凭据写入与路由提交都会发事件。 */
 export function fakeHost() {
   const listeners = new Map<string, Set<Listener>>()
   const emitted: string[] = []
@@ -283,7 +285,25 @@ export function fakeHost() {
   } satisfies Pick<LlmRuntime, 'registerAdapter' | 'listProviders'>
 
   const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }
-  const ctx = { credentials, authorization, llm, logger, on, emit, get: () => undefined }
+  const hiddenModels = new Map<string, HiddenModelsRecord>()
+  const storageDomain = {
+    open: async (spec: { name: string }) => {
+      if (spec.name !== 'dsh_subscriptions') throw new Error(`unexpected storage domain "${spec.name}"`)
+      return {
+        table(name: string) {
+          if (name !== 'hidden_models') throw new Error(`unexpected hidden models table "${name}"`)
+          return {
+            get: (key: string) => hiddenModels.get(key),
+            put: async (key: string, value: HiddenModelsRecord) => {
+              hiddenModels.set(key, value)
+            },
+          }
+        },
+        close: async () => {},
+      }
+    },
+  }
+  const ctx = { credentials, authorization, llm, logger, on, emit, get: () => undefined, storageDomain }
 
   // 宿主 web 服务的注册表替身：按能力记录在册 provider，重复 id 与重复注销都报错。
   const web = (() => {
@@ -322,6 +342,7 @@ export function fakeHost() {
     web,
     logger,
     emitted,
+    hiddenModels,
     /** 本插件适配器实例：路由提交时经 registerAdapter 送达宿主的那个对象。 */
     get registered(): LlmAdapter | undefined {
       return registered
@@ -354,6 +375,7 @@ export function createRuntime(
     language?: UiLanguage
     web?: unknown
     fetch?: typeof fetch
+    hiddenModels?: HiddenModelsStore
   } = {},
 ): AccountRuntime {
   return new AccountRuntime({
@@ -367,5 +389,16 @@ export function createRuntime(
       ? {}
       : { web: options.web as ConstructorParameters<typeof AccountRuntime>[0]['web'] }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    hiddenModels: options.hiddenModels ?? new HiddenModelsStore(memoryHiddenTable()),
   })
+}
+
+export function memoryHiddenTable(): HiddenModelsTable {
+  const rows = new Map<string, HiddenModelsRecord>()
+  return {
+    get: (key) => rows.get(key),
+    put: async (key, value) => {
+      rows.set(key, value)
+    },
+  }
 }

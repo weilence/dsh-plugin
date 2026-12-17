@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { formatTokenCount } from './format'
 import styles from './ModelTable.module.css'
@@ -10,6 +11,8 @@ export interface ModelTableRowData {
   out?: number
   input?: readonly string[]
   reasoning: string
+  /** 追加在该行末尾的操作控件。 */
+  action?: ReactNode
 }
 
 export interface ModelTableProps {
@@ -17,6 +20,7 @@ export interface ModelTableProps {
 }
 
 export function ModelTable(props: ModelTableProps) {
+  const hasAction = props.rows.some((row) => row.action !== undefined)
   return (
     <table className={styles.modelTable}>
       <tbody>
@@ -37,6 +41,7 @@ export function ModelTable(props: ModelTableProps) {
               <span>{row.input === undefined || row.input.length === 0 ? '—' : row.input.join('+')}</span>
               <span>{row.reasoning}</span>
             </td>
+            {hasAction ? <td className={styles.modelAction}>{row.action}</td> : null}
           </tr>
         ))}
       </tbody>

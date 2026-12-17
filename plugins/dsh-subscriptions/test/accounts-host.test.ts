@@ -38,7 +38,7 @@ interface RequestOptions {
   crossSite?: boolean
 }
 
-/** 装配插件：seams=false 时宿主缺少 llm / credentials / authorization，运行时不启动。 */
+/** 装配插件：seams=false 时宿主缺少 llm / credentials / authorization / storageDomain，运行时不启动。 */
 function setup(options: { seams?: boolean } = {}) {
   const host = fakeHost()
   const handlers = new Map<string, Handler>()
@@ -135,6 +135,7 @@ describe('账号 HTTP 面', () => {
       ['GET', USAGE_PATH, { host: 'example.com' }],
       ['POST', ACCOUNTS_PATH, { host: 'example.com' }],
       ['POST', `${ACCOUNTS_PATH}/sign-in`, { crossSite: true, body: { key: 'x' } }],
+      ['POST', `${ACCOUNTS_PATH}/hidden-models`, { crossSite: true, body: {} }],
       ['DELETE', ACCOUNTS_PATH, {}],
       ['POST', `${ACCOUNTS_PATH}/events`, { body: {} }],
       ['GET', LOCALE_PATH, {}],
@@ -167,11 +168,26 @@ describe('账号 HTTP 面', () => {
         body: { error: 'language 必须是语言标签（如 zh、en）' },
       })
     }
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: 'anthropic', models: 'x', revision: 0 },
+      }),
+    ).toMatchObject({ status: 400, body: { error: 'models 必须是非空模型 id 的数组' } })
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: 'anthropic', models: [''], revision: 0 },
+      }),
+    ).toMatchObject({ status: 400, body: { error: 'models 必须是非空模型 id 的数组' } })
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: 'anthropic', models: [], revision: -1 },
+      }),
+    ).toMatchObject({ status: 400, body: { error: 'revision 必须是非负整数' } })
   })
 
   it('宿主缺少依赖服务时各接口给出 503 与原因，不抛未捕获异常', async () => {
     const { request } = setup({ seams: false })
-    const reason = '宿主缺少 llm / credentials / authorization 服务，账号运行时未启动'
+    const reason = '宿主缺少 llm / credentials / authorization / storageDomain 服务，账号运行时未启动'
     expect(await request('GET', ACCOUNTS_PATH)).toMatchObject({ status: 503, body: { error: reason } })
     expect(await request('POST', ACCOUNTS_PATH, { body: { provider: 'github-copilot' } })).toMatchObject({
       status: 503,
@@ -406,6 +422,38 @@ describe('插件装配', () => {
         detail: '账号「anthropic」没有用量适配器',
       },
     })
+  })
+
+  it('隐藏模型接口：用完整隐藏集合与修订号写入，目录随即可见；旧修订号 409，未知账号 404', async () => {
+    const { host, request } = setup()
+    host.putAccount('anthropic', oauthRecord('anthropic'))
+    await ready(request)
+    await vi.waitFor(async () => {
+      const { accounts } = (await request('GET', ACCOUNTS_PATH)).body as AccountsDirectoryWire
+      expect(accounts[0]?.models?.length ?? 0).toBeGreaterThan(0)
+    })
+    const directory = (await request('GET', ACCOUNTS_PATH)).body as AccountsDirectoryWire
+    const account = directory.accounts[0]!
+    const model = account.models![0]!
+    expect(account).toMatchObject({ hiddenModels: [], hiddenRevision: 0 })
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: account.key, models: [model.id], revision: 0 },
+      }),
+    ).toEqual({ status: 200, body: { revision: 1 } })
+    expect(await request('GET', ACCOUNTS_PATH)).toMatchObject({
+      body: { accounts: [{ hiddenModels: [model.id], hiddenRevision: 1 }] },
+    })
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: account.key, models: [], revision: 0 },
+      }),
+    ).toMatchObject({ status: 409 })
+    expect(
+      await request('POST', `${ACCOUNTS_PATH}/hidden-models`, {
+        body: { key: 'nope', models: [], revision: 1 },
+      }),
+    ).toMatchObject({ status: 404 })
   })
 
   it('插件停用注销路由与登录流程', async () => {

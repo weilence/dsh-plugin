@@ -120,6 +120,9 @@ catalogs:
     '@deepseek-ai/dsh-skill':
       specifier: 0.3.0-rc.2
       version: 0.3.0-rc.2
+    '@deepseek-ai/dsh-storage-domain':
+      specifier: 0.3.0-rc.2
+      version: 0.3.0-rc.2
     '@deepseek-ai/dsh-tools':
       specifier: 0.3.0-rc.2
       version: 0.3.0-rc.2
@@ -1080,6 +1083,9 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: 'catalog:'
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))
+      '@deepseek-ai/dsh-storage-domain':
+        specifier: 'catalog:'
+        version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0))
       '@deepseek-ai/dsh-web':
         specifier: 'catalog:'
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0))
@@ -1128,6 +1134,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 3.2.7(@types/node@26.6.3)(lightningcss@1.33.0)(yaml@2.9.1)
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
 
 packages:
 
@@ -4880,7 +4889,7 @@ snapshots:
       eventsource-parser: 3.1.1
       jose: 6.2.12
       pkce-challenge: 5.0.1
-      zod: 4.6.5
+      zod: 4.6.6
 
   '@modelcontextprotocol/client@2.2.0':
     dependencies:
@@ -4894,7 +4903,7 @@ snapshots:
 
   '@modelcontextprotocol/core@2.0.0':
     dependencies:
-      zod: 4.6.5
+      zod: 4.6.6
 
   '@modelcontextprotocol/core@2.2.0':
     dependencies:

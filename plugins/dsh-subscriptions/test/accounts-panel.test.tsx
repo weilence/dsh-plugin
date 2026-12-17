@@ -12,8 +12,19 @@ import type { AccountStore, AccountsState } from '../src/client/store'
 import { makeT } from './i18n'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
-  Button: ({ children, disabled }: { children?: React.ReactNode; disabled?: boolean }) => (
-    <button disabled={disabled}>{children}</button>
+  Button: (props: {
+    children?: React.ReactNode
+    disabled?: boolean
+    onClick?: () => void
+    'aria-label'?: string
+    variant?: string
+    size?: string
+    className?: string
+    icon?: React.ReactNode
+  }) => (
+    <button disabled={props.disabled} onClick={props.onClick} aria-label={props['aria-label']}>
+      {props.children}
+    </button>
   ),
   Input: (props: { value?: string; type?: string; placeholder?: string }) => (
     <input value={props.value} type={props.type} placeholder={props.placeholder} readOnly />
@@ -98,18 +109,30 @@ vi.mock('@dsh-plugins/client-ui', () => ({
       out?: number
       input?: readonly string[]
       reasoning: string
+      badge?: string
+      action?: React.ReactNode
     }[]
   }) => (
     <table>
       <tbody>
         {props.rows.map((row) => (
           <tr key={row.id}>
-            <td>{row.name}</td>
+            <td>
+              {row.badge ? (
+                <>
+                  <span>{row.name}</span>
+                  <span data-badge="">{row.badge}</span>
+                </>
+              ) : (
+                row.name
+              )}
+            </td>
             <td>{row.id}</td>
             <td>{row.ctx}</td>
             <td>{row.out}</td>
             <td>{row.input?.join('+')}</td>
             <td>{row.reasoning}</td>
+            {row.action ? <td>{row.action}</td> : null}
           </tr>
         ))}
       </tbody>
@@ -210,6 +233,8 @@ function account(overrides: Partial<AccountWire> = {}): AccountWire {
     error: undefined,
     models: [MODEL, PLAIN_MODEL],
     degraded: undefined,
+    hiddenModels: [],
+    hiddenRevision: 0,
     ...overrides,
   }
 }
@@ -221,6 +246,7 @@ const READY: AccountsState = {
   accounts: [],
   attempt: null,
   busyKey: null,
+  hiddenBusy: null,
   error: null,
 }
 
@@ -393,7 +419,11 @@ describe('AccountsContent', () => {
     const toggles = () =>
       renderer?.root.findAll((node) => node.type === 'button' && node.props['data-toggle'] === '') ?? []
     const articles = () => renderer?.root.findAllByType('article') ?? []
-    const cells = (row: ReactTestInstance) => row.findAllByType('td').map((cell) => cell.props.children)
+    const cells = (row: ReactTestInstance) =>
+      row
+        .findAllByType('td')
+        .slice(0, 6)
+        .map((cell) => cell.props.children)
     const rows = () => renderer?.root.findAllByType('tr').map(cells) ?? []
 
     it('点击行头展开模型表、再点收起；每个模型的名称 / ID / 容量 / 输入 / 推理档位各占一格', () => {
@@ -449,6 +479,44 @@ describe('AccountsContent', () => {
         'GitHub Copilot (2)',
         'GitHub Copilot',
       ])
+    })
+
+    it('模型表提供隐藏与取消隐藏、已隐藏标签和全部显示；点击即调用 store', () => {
+      const state: AccountsState = {
+        ...READY,
+        accounts: [account({ hiddenModels: ['mai-code-2'], hiddenRevision: 2 })],
+      }
+      const store = {
+        subscribe: () => () => {},
+        getSnapshot: () => state,
+        setModelHidden: vi.fn(async () => {}),
+        clearHiddenModels: vi.fn(async () => {}),
+      } as unknown as AccountStore
+      expect(section(state)).toContain('已隐藏 1 个模型')
+      act(() => {
+        renderer = create(
+          <AccountsContent
+            {...({ t: makeT('zh'), store, addOpen: false, onAddOpenChange: vi.fn() } as AccountsContentProps)}
+          />,
+        )
+      })
+      act(() => toggles()[0]?.props.onClick())
+      const buttons = () => renderer?.root.findAllByType('button') ?? []
+      const button = (label: string) => buttons().find((node) => node.props.children === label)
+      expect(button('隐藏')?.props['aria-label']).toBe('隐藏 GPT-6.2 Sol')
+      expect(button('取消隐藏')?.props['aria-label']).toBe('取消隐藏 MAI Code 2')
+      expect(
+        renderer?.root.findAll((node) => node.props['data-badge'] === '').map((node) => node.props.children),
+      ).toEqual(['已隐藏'])
+      const markup = JSON.stringify(renderer?.toJSON())
+      expect(markup).toContain('隐藏后，该模型不会出现在聊天的模型选择中')
+      expect(markup).toContain('全部显示')
+      act(() => button('取消隐藏')?.props.onClick())
+      expect(store.setModelHidden).toHaveBeenCalledWith('github-copilot', 'mai-code-2', false)
+      act(() => button('隐藏')?.props.onClick())
+      expect(store.setModelHidden).toHaveBeenCalledWith('github-copilot', 'gpt-6.2-sol', true)
+      act(() => button('全部显示')?.props.onClick())
+      expect(store.clearHiddenModels).toHaveBeenCalledWith('github-copilot')
     })
   })
 })

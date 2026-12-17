@@ -12,6 +12,7 @@ export interface AccountsOperations {
   signIn(key: string): Promise<void>
   signOut(key: string): Promise<void>
   refresh(key: string): Promise<void>
+  setHiddenModels(key: string, models: readonly string[], revision: number): Promise<{ revision: number }>
   events(after: number): Promise<{ events: readonly AuthSequencedEvent[]; running: boolean }>
   answer(answer: { value: string } | { declined: true }): Promise<void>
   cancel(): Promise<void>
@@ -33,6 +34,11 @@ export function createOperations(): AccountsOperations {
       client.request(`${ACCOUNTS_PATH}/sign-out`, { method: 'POST', body: JSON.stringify({ key }) }),
     refresh: (key) =>
       client.request(`${ACCOUNTS_PATH}/refresh`, { method: 'POST', body: JSON.stringify({ key }) }),
+    setHiddenModels: (key, models, revision) =>
+      client.request(`${ACCOUNTS_PATH}/hidden-models`, {
+        method: 'POST',
+        body: JSON.stringify({ key, models, revision }),
+      }),
     events: (after) => client.request(withQuery(`${ACCOUNTS_PATH}/events`, { after: String(after) })),
     answer: (answer) =>
       client.request(`${ACCOUNTS_PATH}/answer`, {

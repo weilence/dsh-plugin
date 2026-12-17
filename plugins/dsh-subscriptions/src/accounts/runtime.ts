@@ -30,6 +30,7 @@ import { zcodeLogin } from '../zhipu/zcode-login'
 import { accountCredentialStore, closedAuthContext, envelopeOf, recordKeyFor } from './credential-store'
 import type { AccountEnvelope } from './credential-store'
 import { notifyPiAiEvent, restatePiAiPrompt } from './flows'
+import type { HiddenModelsStore } from './hidden-models'
 import { nextRouteKey, RECORD_SCOPE, routeDisplayName, suffixOf } from './keys'
 import {
   buildAccountModels,
@@ -143,6 +144,7 @@ export interface RuntimeOptions {
   /** 宿主 web 服务：提供时为每个国内智谱账号注册网页搜索 / 阅读 provider。 */
   web?: Context['web']
   fetch?: typeof fetch
+  hiddenModels: HiddenModelsStore
 }
 
 interface PatEntry {
@@ -224,13 +226,14 @@ async function* rejectOnAuthFailure(
   }
 }
 
-/** 官方 PiAiAdapter 之上只加两件事：请求前确保清单已加载；鉴权失败时作废缓存的 PAT。 */
+/** 官方 PiAiAdapter 之上的账号适配：请求前确保清单已加载、鉴权失败作废缓存 PAT、listModels 过滤隐藏模型。 */
 class AccountAdapter extends PiAiAdapter {
   constructor(
     options: PiAiAdapterOptions,
     private readonly hooks: {
       beforeRequest(provider: string): Promise<void>
       onAuthRejected(provider: string): void
+      hiddenModels(provider: string): readonly string[]
     },
   ) {
     super(options)
@@ -238,7 +241,9 @@ class AccountAdapter extends PiAiAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     await this.hooks.beforeRequest(provider)
-    return super.listModels(provider)
+    const models = await super.listModels(provider)
+    const hidden = new Set(this.hooks.hiddenModels(provider))
+    return hidden.size === 0 ? models : models.filter((model) => !hidden.has(model.id))
   }
 
   override async resolveModel(
@@ -271,6 +276,7 @@ class AccountAdapter extends PiAiAdapter {
 export class AccountRuntime {
   private readonly ctx: RuntimeContext
   private readonly piAi: Pick<PiAiProvidersModule, 'builtinModels'>
+  private readonly hiddenModels: HiddenModelsStore
   private readonly modelsDev: () => ModelsDevCatalog | null
   private readonly modelsDevError: () => string | undefined
   private readonly fetcher: typeof fetch
@@ -300,6 +306,7 @@ export class AccountRuntime {
   constructor(options: RuntimeOptions) {
     this.ctx = options.ctx
     this.piAi = options.piAi
+    this.hiddenModels = options.hiddenModels
     this.providers = options.providers
     this.modelsDev = options.modelsDev
     this.modelsDevError = options.modelsDevError ?? (() => undefined)
@@ -355,6 +362,7 @@ export class AccountRuntime {
           this.pats.delete(provider)
           this.tokens.set(provider, { refreshToken: '', accessToken: '', expiresAt: 0 })
         },
+        hiddenModels: (provider) => this.hiddenModels.get(provider).models,
       },
     )
   }
@@ -366,15 +374,20 @@ export class AccountRuntime {
       name: this.nameOf(provider),
       usage: isUsageFamily(provider.id),
     }))
-    const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => ({
-      key: entry.key,
-      provider: entry.provider.id,
-      displayName: this.displayNameOf(entry.key, entry.provider),
-      suffix: this.accountSuffix(entry.key, entry.provider),
-      error: this.conflicts.get(entry.key),
-      models: entry.listing?.models.map(modelWireOf),
-      degraded: entry.listing?.degraded,
-    }))
+    const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => {
+      const hidden = this.hiddenModels.get(entry.key)
+      return {
+        key: entry.key,
+        provider: entry.provider.id,
+        displayName: this.displayNameOf(entry.key, entry.provider),
+        suffix: this.accountSuffix(entry.key, entry.provider),
+        error: this.conflicts.get(entry.key),
+        models: entry.listing?.models.map(modelWireOf),
+        degraded: entry.listing?.degraded,
+        hiddenModels: [...hidden.models],
+        hiddenRevision: hidden.revision,
+      }
+    })
     const attempt = this.attemptKey()
     const target = attempt === undefined ? undefined : this.accountOrTarget(attempt)
     return {
@@ -586,6 +599,23 @@ export class AccountRuntime {
   refreshListing(key: string): Promise<void> {
     if (!this.accounts.has(key)) return Promise.reject(new HttpError(404, `账号「${key}」不存在`))
     return this.loadListing(key)
+  }
+
+  /** 用该账号完整的隐藏集合替换当前选择；只改变模型目录的可见性，不影响解析与请求。 */
+  async setHiddenModels(key: string, models: readonly string[], expectedRevision: number): Promise<number> {
+    const entry = this.accounts.get(key)
+    if (entry === undefined) throw new HttpError(404, `账号「${key}」不存在`)
+    if (new Set(models).size !== models.length) throw new HttpError(400, '隐藏模型列表不能包含重复项')
+    const hidden = new Set(this.hiddenModels.get(key).models)
+    const listed = new Set((entry.listing?.models ?? []).map((model) => model.id))
+    for (const model of models) {
+      if (!hidden.has(model) && !listed.has(model)) {
+        throw new HttpError(400, `模型「${model}」不在账号「${key}」的当前模型清单中`)
+      }
+    }
+    const revision = await this.hiddenModels.set(key, models, expectedRevision)
+    this.ctx.emit('llm/models-updated', key)
+    return revision
   }
 
   private loadListing(key: string): Promise<void> {
@@ -989,11 +1019,16 @@ export class AccountRuntime {
     }
   }
 
-  dispose() {
+  async dispose(): Promise<void> {
     this.cancel()
     for (const dispose of this.flows.values()) dispose()
     this.flows.clear()
     this.webRegistry?.dispose()
     this.registration?.()
+    try {
+      await this.hiddenModels.close()
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-subscriptions: closing hidden models failed: ${errMsg(error)}`)
+    }
   }
 }

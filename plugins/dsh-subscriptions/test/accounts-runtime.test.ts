@@ -145,6 +145,8 @@ describe('AccountRuntime 路由', () => {
       models: [modelWire('github-copilot-m1'), modelWire('github-copilot-m2')],
       // 目录未就绪（测试没有 models.dev）：已映射的 Provider 暂用内置目录。
       degraded: { code: 'catalog_unavailable', detail: undefined },
+      hiddenModels: [],
+      hiddenRevision: 0,
     }
     expect(runtime.directory()).toEqual({
       runtime: { ok: true },
@@ -314,6 +316,61 @@ describe('AccountRuntime 路由', () => {
     runtime.dispose()
     expect(host.flows.size).toBe(0)
     expect(host.llm.listProviders()).toEqual([])
+  })
+
+  it('隐藏模型：listModels 过滤，resolveModel 仍可用；目录带隐藏集与修订号并广播 models-updated', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    await listed(runtime, 'github-copilot')
+    expect((await host.registered!.listModels('github-copilot')).map((model) => model.id)).toEqual([
+      'github-copilot-m1',
+      'github-copilot-m2',
+    ])
+    expect(runtime.directory().accounts[0]).toMatchObject({ hiddenModels: [], hiddenRevision: 0 })
+    const updates = host.emitted.filter((name) => name === 'llm/models-updated').length
+    expect(await runtime.setHiddenModels('github-copilot', ['github-copilot-m1'], 0)).toBe(1)
+    expect((await host.registered!.listModels('github-copilot')).map((model) => model.id)).toEqual([
+      'github-copilot-m2',
+    ])
+    await expect(host.registered!.resolveModel('github-copilot', 'github-copilot-m1')).resolves.toMatchObject(
+      { id: 'github-copilot-m1' },
+    )
+    expect(runtime.directory().accounts[0]).toMatchObject({
+      hiddenModels: ['github-copilot-m1'],
+      hiddenRevision: 1,
+    })
+    expect(host.emitted.filter((name) => name === 'llm/models-updated').length).toBe(updates + 1)
+  })
+
+  it('隐藏按账号独立；未知模型、重复 id、旧修订号与未知账号各自被拒绝且不改状态', async () => {
+    const host = fakeHost()
+    host.putAccount('github-copilot', oauthRecord('github-copilot'))
+    host.putAccount('github-copilot-work', oauthRecord('github-copilot'))
+    const runtime = createRuntime(host, [fakeProvider('github-copilot')])
+    await runtime.sync()
+    await listed(runtime, 'github-copilot')
+    await listed(runtime, 'github-copilot-work')
+    await runtime.setHiddenModels('github-copilot', ['github-copilot-m1'], 0)
+    expect((await host.registered!.listModels('github-copilot-work')).map((model) => model.id)).toEqual([
+      'github-copilot-m1',
+      'github-copilot-m2',
+    ])
+    await expect(runtime.setHiddenModels('github-copilot', ['nope'], 1)).rejects.toMatchObject({
+      status: 400,
+    })
+    await expect(
+      runtime.setHiddenModels('github-copilot', ['github-copilot-m2', 'github-copilot-m2'], 1),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(runtime.setHiddenModels('github-copilot', ['github-copilot-m2'], 0)).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(runtime.setHiddenModels('nope', [], 0)).rejects.toMatchObject({ status: 404 })
+    expect(runtime.directory().accounts[0]).toMatchObject({
+      hiddenModels: ['github-copilot-m1'],
+      hiddenRevision: 1,
+    })
   })
 })
 

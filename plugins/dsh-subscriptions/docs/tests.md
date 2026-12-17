@@ -15,6 +15,7 @@
 
 ## 覆盖（块 → 测试文件）
 
+- 隐藏模型：`test/hidden-models.test.ts`（缺省为空、修订号、串行写入、重新打开同一张表可见、关闭 domain）；`test/accounts-runtime.test.ts`（`listModels` 过滤而 `resolveModel` 仍解析、按账号独立、未知 / 重复 id / 旧修订号 / 未知账号的拒绝、`llm/models-updated`）；`test/accounts-host.test.ts`（HTTP 完整集合写入、旧修订号 409、未知账号 404、形状 400）；`test/accounts-store.test.ts`（提交完整集合与修订号、`hiddenBusy`、失败保留错误下一次清除）；`test/accounts-panel.test.tsx`（隐藏 / 取消隐藏、已隐藏标签、隐藏计数、全部显示）。
 - 智谱登录与 PAT：`test/zcode-login.test.ts`（init / 轮询 / 超时 / 各类失败的协议细节，注入时钟与 sleep）、`test/project-token.test.ts`（定位项目 / 复用与创建 Key / 签发 PAT / 错误映射，假 fetch）；OpenCode 登录与续期：`test/opencode-login.test.ts`（device code 初始化与同源校验 / 轮询与 slow_down / 各类失败的协议细节 / 身份获取 / refresh 换新与 invalid_grant，假 fetch 与注入时钟）。
 - 账号基础：`test/accounts-basics.test.ts`——路由键（键后缀、自动编号、路由名拼装）、Provider 界面语言名（语言标签归并、智谱国内 / 国际两个品牌）、信封解析与 pi-ai 凭据存储适配（含 `jsonImage` 取像与关闭的 auth context）、登录中继（通知 / 问题 / 应答 / 拒绝 / 撤回 / 结算）、清单来源（Provider → models.dev 目录映射、只留文本输出的非 deprecated 对话模型、模型信息 / 协议族 / 端点 / 档位取 models.dev（npm 映射协议族、api 端点与 anthropic `/v1` 归一、Provider 级默认与模型级覆写合并、协议族与 pi-ai 不符时选同族模板、未知 npm 沿用模板协议族）、pi-ai 模板只提供协议实现与兜底、模型列表接口请求与解析）。
 - models.dev 解析：`test/catalog-parse.test.ts`——线上形状 → 类型字段（类型 / 状态 / 推理选项 / 模态 / 容量）与排序。

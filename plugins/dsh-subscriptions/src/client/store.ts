@@ -31,6 +31,8 @@ export interface AccountsState {
   attempt: AccountAttemptState | null
   /** 正在执行一次性操作的账号（退出 / 刷新），避免重复提交。 */
   busyKey: string | null
+  /** 正在提交隐藏模型切换的账号与模型；`model` 为 null 表示「全部显示」。 */
+  hiddenBusy: { key: string; model: string | null } | null
   /** 插件文案用词典 key 表达，Host 原因用 text 原样；渲染期随宿主语言翻译。 */
   error: PanelMessage | null
 }
@@ -42,6 +44,7 @@ const INITIAL: AccountsState = {
   accounts: [],
   attempt: null,
   busyKey: null,
+  hiddenBusy: null,
   error: null,
 }
 
@@ -184,6 +187,40 @@ export class AccountStore {
       this.set({ error: { key: 'notice.refreshFailed', params: { detail: errMsg(error) } } })
     } finally {
       this.set({ busyKey: null })
+    }
+    await this.refresh()
+  }
+
+  /** 立即提交该账号新的完整隐藏集合；成功后的目录由 Host 的 llm/models-updated 与随后的刷新带回。 */
+  async setModelHidden(key: string, model: string, hidden: boolean): Promise<void> {
+    const account = this.snapshot.accounts.find((entry) => entry.key === key)
+    if (account === undefined) return
+    const models = hidden
+      ? account.hiddenModels.includes(model)
+        ? account.hiddenModels
+        : [...account.hiddenModels, model]
+      : account.hiddenModels.filter((entry) => entry !== model)
+    await this.writeHiddenModels(account, models, model)
+  }
+
+  async clearHiddenModels(key: string): Promise<void> {
+    const account = this.snapshot.accounts.find((entry) => entry.key === key)
+    if (account === undefined || account.hiddenModels.length === 0) return
+    await this.writeHiddenModels(account, [], null)
+  }
+
+  private async writeHiddenModels(
+    account: AccountWire,
+    models: readonly string[],
+    model: string | null,
+  ): Promise<void> {
+    this.set({ hiddenBusy: { key: account.key, model }, error: null })
+    try {
+      await this.operations.setHiddenModels(account.key, models, account.hiddenRevision)
+    } catch (error) {
+      this.set({ error: { text: errMsg(error) } })
+    } finally {
+      this.set({ hiddenBusy: null })
     }
     await this.refresh()
   }

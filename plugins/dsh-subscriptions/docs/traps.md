@@ -49,6 +49,7 @@
 - Codex 用量实现耦合 pi-ai 的私有凭据记录格式与 OAuth 刷新契约——升级宿主时须复核。
 - 智谱用量的降级判据是传输类失败：`fetchZhipuQuota` 遇 fetch 抛 TypeError / DOMException（没拿到应答）原样抛出交服务层降级；拿到应答后的失败（JSON.parse 的 SyntaxError、响应超体积、`success:false`）归 `ok:false` 如实上报，不得回退旧数据。
 - 用量服务的缓存判断里失败节流必须优先于成功缓存（有失败记录且节流过期就重试；降级回退的对象是缓存里的旧引用，不得回写、不得刷新成功时刻）——否则失败过后新鲜的成功缓存会短路，网络恢复后最多多等一个成功 TTL（4 分钟）才重试。
+- 隐藏模型只能过滤 `AccountAdapter.listModels` 的返回值，不能从 profile 的 `piProvider.getModels()` 里删——后者同时是 `resolveModel` 与请求使用的模型清单，删掉会让已有会话与已保存的默认模型报模型不存在。写偏好成功后必须发 `llm/models-updated`，否则模型选择器不会重拉目录。
 
 ## 禁止事项
 

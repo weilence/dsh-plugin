@@ -28,6 +28,8 @@ function account(key: string, provider: string, suffix?: string): AccountWire {
     error: undefined,
     models: [],
     degraded: undefined,
+    hiddenModels: [],
+    hiddenRevision: 0,
   }
 }
 
@@ -66,6 +68,7 @@ describe('ProviderUsageChip 可见性', () => {
     ],
     attempt: null,
     busyKey: null,
+    hiddenBusy: null,
     error: null,
   }
 

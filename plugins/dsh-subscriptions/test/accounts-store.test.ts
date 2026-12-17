@@ -23,6 +23,8 @@ const ACCOUNT: AccountWire = {
     },
   ],
   degraded: undefined,
+  hiddenModels: [],
+  hiddenRevision: 0,
 }
 const ATTEMPT = { key: 'github-copilot', provider: 'github-copilot', name: 'GitHub Copilot' }
 const DIRECTORY: AccountsDirectoryWire = {
@@ -48,6 +50,7 @@ function fakeOperations(overrides: Partial<AccountsOperations> = {}): AccountsOp
     signIn: vi.fn(async () => {}),
     signOut: vi.fn(async () => {}),
     refresh: vi.fn(async () => {}),
+    setHiddenModels: vi.fn(async () => ({ revision: 1 })),
     events: vi.fn(async () => ({ events: [], running: false })),
     answer: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
@@ -101,6 +104,7 @@ describe('AccountStore', () => {
       accounts: [ACCOUNT],
       attempt: null,
       busyKey: null,
+      hiddenBusy: null,
       error: null,
     })
     for (const name of [
@@ -264,6 +268,65 @@ describe('AccountStore', () => {
     const { store } = await start(fakeOperations({ startAccount }))
     expect(await store.addAccount('github-copilot')).toBe(false)
     expect(store.getSnapshot().error).toEqual({ text: '已有登录进行中' })
+  })
+
+  it('隐藏模型：提交完整隐藏集合与修订号，成功刷新目录并清 busy；全部显示提交空集', async () => {
+    vi.useFakeTimers()
+    let hidden: string[] = []
+    let revision = 0
+    let release: (() => void) | undefined
+    const calls: Array<{ key: string; models: readonly string[]; revision: number }> = []
+    const directory = vi.fn(async (): Promise<AccountsDirectoryWire> => ({
+      ...DIRECTORY,
+      accounts: [{ ...ACCOUNT, hiddenModels: hidden, hiddenRevision: revision }],
+    }))
+    const setHiddenModels = vi.fn((key: string, models: readonly string[], expected: number) => {
+      calls.push({ key, models, revision: expected })
+      return new Promise<{ revision: number }>((resolve) => {
+        release = () => {
+          hidden = [...models]
+          revision = expected + 1
+          resolve({ revision })
+        }
+      })
+    })
+    const { store } = await start(fakeOperations({ directory, setHiddenModels }))
+    const pending = store.setModelHidden(ACCOUNT.key, 'github-copilot-m1', true)
+    expect(store.getSnapshot().hiddenBusy).toEqual({ key: ACCOUNT.key, model: 'github-copilot-m1' })
+    expect(calls).toEqual([{ key: ACCOUNT.key, models: ['github-copilot-m1'], revision: 0 }])
+    release?.()
+    await pending
+    expect(store.getSnapshot()).toMatchObject({
+      hiddenBusy: null,
+      error: null,
+      accounts: [{ hiddenModels: ['github-copilot-m1'], hiddenRevision: 1 }],
+    })
+    const clearing = store.clearHiddenModels(ACCOUNT.key)
+    expect(store.getSnapshot().hiddenBusy).toEqual({ key: ACCOUNT.key, model: null })
+    expect(calls[1]).toEqual({ key: ACCOUNT.key, models: [], revision: 1 })
+    release?.()
+    await clearing
+    expect(store.getSnapshot()).toMatchObject({
+      hiddenBusy: null,
+      accounts: [{ hiddenModels: [], hiddenRevision: 2 }],
+    })
+  })
+
+  it('隐藏模型失败不改目录并写入常驻错误；下一次操作开始时清掉', async () => {
+    vi.useFakeTimers()
+    const setHiddenModels = vi
+      .fn<AccountsOperations['setHiddenModels']>()
+      .mockRejectedValueOnce(new Error('隐藏模型设置已在其他位置更新（当前修订 2）；请刷新后重试'))
+      .mockResolvedValueOnce({ revision: 1 })
+    const { store } = await start(fakeOperations({ setHiddenModels }))
+    await store.setModelHidden(ACCOUNT.key, 'github-copilot-m1', true)
+    expect(store.getSnapshot()).toMatchObject({
+      hiddenBusy: null,
+      error: { text: '隐藏模型设置已在其他位置更新（当前修订 2）；请刷新后重试' },
+      accounts: [ACCOUNT],
+    })
+    await store.setModelHidden(ACCOUNT.key, 'github-copilot-m1', true)
+    expect(store.getSnapshot()).toMatchObject({ hiddenBusy: null, error: null })
   })
 
   it('退出登录与刷新模型：进行中标记 busyKey，成功发通知，失败原因不被随后的目录刷新清掉', async () => {

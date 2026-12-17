@@ -56,3 +56,10 @@
 .model {
   border-radius: 8px;
 }
+
+.modelAction {
+  width: 1%;
+  padding-left: 0 !important;
+  text-align: right !important;
+  white-space: nowrap;
+}

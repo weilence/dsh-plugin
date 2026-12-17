@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-web'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { registerAccountRoutes } from './accounts/bridge'
+import { HiddenModelsStore, hiddenModelsDomain } from './accounts/hidden-models'
 import { RECORD_SCOPE } from './accounts/keys'
 import type { UiLanguage } from './accounts/names'
 import { loadPiAi } from './accounts/pi-ai'
@@ -42,9 +43,11 @@ function modelsDevReader(mirror: CatalogMirror, onWarn: (message: string) => voi
 }
 
 function apply(ctx: Context) {
-  // 账号运行时依赖 llm / credentials / authorization；任一缺席时接口给出原因，面板只显示不可用。
+  // 账号运行时依赖 llm / credentials / authorization / storageDomain；任一缺席时接口给出原因，面板只显示不可用。
   let runtime: () => Promise<AccountRuntime> = () =>
-    Promise.reject(new HttpError(503, '宿主缺少 llm / credentials / authorization 服务，账号运行时未启动'))
+    Promise.reject(
+      new HttpError(503, '宿主缺少 llm / credentials / authorization / storageDomain 服务，账号运行时未启动'),
+    )
   let readUsage: (key: string, force: boolean) => Promise<ProviderUsage> = () =>
     Promise.reject(new HttpError(503, '账号运行时尚未就绪'))
   let onRecordUpdated: (key: string) => void = () => {}
@@ -85,10 +88,12 @@ function apply(ctx: Context) {
     'dsh-subscriptions: accounts bridge',
   )
 
-  ctx.inject(['llm', 'credentials', 'authorization'], (scoped) => {
-    const ready = loadPiAi().then(
-      (piAi) =>
-        new AccountRuntime({
+  ctx.inject(['llm', 'credentials', 'authorization', 'storageDomain'], (scoped) => {
+    const ready = (async () => {
+      const piAi = await loadPiAi()
+      const domain = await scoped.storageDomain.open(hiddenModelsDomain)
+      try {
+        return new AccountRuntime({
           ctx: scoped,
           piAi,
           providers: accountProvidersOf(piAi.builtinProviders()),
@@ -98,16 +103,20 @@ function apply(ctx: Context) {
           modelsDevError: () => mirror.snapshot().lastError ?? undefined,
           language,
           web: scoped.web,
-        }),
-    )
+          hiddenModels: new HiddenModelsStore(domain.table('hidden_models'), () => domain.close()),
+        })
+      } catch (error) {
+        await domain.close()
+        throw error
+      }
+    })()
     runtime = () => ready
     ctx.effect(
-      () => () => {
-        void ready.then(
+      () => () =>
+        ready.then(
           (instance) => instance.dispose(),
           () => {},
-        )
-      },
+        ),
       'dsh-subscriptions: account runtime',
     )
     scoped.on('credentials/record-updated', (key: CredentialKey) => {

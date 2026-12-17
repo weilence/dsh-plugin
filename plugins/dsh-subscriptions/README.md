@@ -10,6 +10,7 @@ API Key 型 Provider 的手填配置仍由官方「模型」设置页承担。
 
 - **添加账号**：从可登录的 Provider 里选一个，不需要给账号起名；提交后在登录对话框里完成授权——按 Provider 的流程打开浏览器链接或输入设备码，授权链接与设备码可选中复制，需要回答的问题（如粘贴授权码、选择账号）在对话框里完成。智谱账号固定为「在浏览器里登录智谱并完成授权」。
 - **账号行**：展示路由名与模型数；点击行头展开该账号的模型表（名称 / ID、上下文、最大输出、输入模态、可选推理档位）。models.dev 目录不可用时以警示说明暂用内置目录。操作：**重新登录**（换账号或令牌失效）、**刷新模型**、**退出登录**（需确认；固定到该账号的会话在重新登录前无法继续对话）。
+- **隐藏不需要的模型**：展开模型表，对某个模型点「隐藏」；隐藏后它不再出现在聊天的模型选择里（`/model`、子智能体模型选择等读取模型目录的入口同样不显示），不影响已选择它的会话或显式引用。隐藏按账号路由保存，重启、重新登录后仍保留；在表里点「取消隐藏」或「全部显示」即可恢复。同一模型在其他账号上不受影响。
 - **路由与模型**：登录成功后账号成为一条模型路由，模型清单自动注入模型选择器。智谱账号的路由名带登录用户名（「智谱 GLM Coding Plan (用户名)」），没有用户名的账号（Copilot 等 OAuth 账号）用序号区分（「GitHub Copilot (2)」）。退出登录即移除路由，不写任何配置文件。
 - **默认推理档为最高档**：账号模型的推理强度默认取该模型支持的最高档（智谱 glm 全系为 Max、Claude 为 High、GPT 系为 Xhigh/Max），不再是「Default」（宿主语义里 Default = 不带推理请求）。可在模型选择器里按会话改选，显式选择优先于默认。
 - **多账号**：同一 Provider 可以登录多个账号，靠登录身份区分，各自独立登录、独立退出；会话的模型选择器按账号分别列出。添加第二个智谱账号前，先在浏览器里切换智谱的登录态（或用无痕窗口），否则授权的仍是当前账号。
@@ -70,6 +71,7 @@ dsh plugin --profile <name> add @weilence/dsh-subscriptions
 - `@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-llm-pi-ai`（模型路由与 pi-ai Provider 目录）
 - `@deepseek-ai/dsh-web`（`web_search` / `web_fetch` 的 provider 注册面）
 - `@deepseek-ai/dsh-authorization`、`@deepseek-ai/dsh-credentials`（登录流程与凭据存储；任一缺席时面板显示「账号运行时不可用」并给出原因）
+- `@deepseek-ai/dsh-storage-domain`（隐藏模型偏好持久化；标准 profile 的 `dsh-base` 已提供 storage 域服务）
 - `@deepseek-ai/dsh-client-ui-sidebar`（侧栏「订阅账号」入口）、`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-model-selection`、`@deepseek-ai/dsh-api-remotes`、`@deepseek-ai/dsh-client-ui-slots`
 
 标准 DSH web profile 已包含这些组件。本插件不修改官方「模型」设置页；若在那里手填了与账号同名的 Provider（如 `zai-coding-cn`），账号行会提示路由键被占用——删除或改名手填 Provider 后账号自动注册。
