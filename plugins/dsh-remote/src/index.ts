@@ -38,6 +38,7 @@ import {
   callRemoteGateway,
   callInstanceRoute,
   exchangeInstanceCookie,
+  InstanceAuthFailure,
   openRemoteStreamFirst,
 } from './gateway'
 import { UNIT_NAME } from './service'
@@ -328,7 +329,16 @@ function makeEngine(ctx: Context): RemoteEngine {
       try {
         const url = new URL(accessUrl)
         const signal = AbortSignal.timeout(15_000)
-        const cookie = await exchangeInstanceCookie(url, signal)
+        let cookie: string
+        try {
+          cookie = await exchangeInstanceCookie(url, signal)
+        } catch (error) {
+          return {
+            ok: false as const,
+            ...(error instanceof InstanceAuthFailure ? { http: error.status } : {}),
+            error: errMsg(error),
+          }
+        }
         const response = await fetch(new URL(VERSION_PATH, url.origin), {
           redirect: 'manual',
           signal,

@@ -8,6 +8,7 @@ import {
   callInstanceRoute,
   callRemoteGateway,
   exchangeInstanceCookie,
+  InstanceAuthFailure,
   openRemoteStreamFirst,
 } from '../../src/gateway'
 
@@ -67,6 +68,16 @@ describe('exchangeInstanceCookie', () => {
       `HTTP ${status}`,
     )
     expect(calls).toBe(1)
+  })
+
+  it('认证交换失败携带 HTTP 状态，供引擎识别启动 token 轮换', async () => {
+    const target = await remote((_req, res) => {
+      res.writeHead(401, { 'content-type': 'text/plain' })
+      res.end('unauthorized')
+    })
+    await expect(
+      exchangeInstanceCookie(new URL(target.url), AbortSignal.timeout(5_000)),
+    ).rejects.toMatchObject({ name: InstanceAuthFailure.name, status: 401 })
   })
 
   it('认证 Cookie 不能跨 authority 继承', async () => {

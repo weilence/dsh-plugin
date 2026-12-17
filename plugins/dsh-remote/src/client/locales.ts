@@ -223,7 +223,7 @@ export const zh = {
   'sync.unavailable': '本机清单不可用（当前宿主未提供 profileContext），无法选择同步内容。',
   'sync.loadingInventory': '正在读取远端清单并与本机比对…',
   'sync.inventoryError':
-    '远端清单读取失败（{reason}；宿主为旧版时重启宿主可解）：无法逐条比对，以下按「无法比对」展示；确认后将按勾选推送 / 覆盖（只新增 / 覆盖，不删除远端内容）。',
+    '远端清单读取失败（{reason}）：无法逐条比对，以下按「无法比对」展示；确认后将按勾选推送 / 覆盖（只新增 / 覆盖，不删除远端内容）。',
   'sync.unknownReason': '未知原因',
   'sync.registryInstallLabel': '非本地插件安装方式',
   'sync.registryInstall.remote': '远端 npm 下载',
@@ -492,7 +492,7 @@ export const en: { [Key in RemoteKey]: string } = {
     'The local inventory is unavailable (this host provides no profileContext); sync contents cannot be selected.',
   'sync.loadingInventory': 'Reading the remote inventory and comparing with the local one…',
   'sync.inventoryError':
-    'Reading the remote inventory failed ({reason}; restarting an older host may fix it): per-item comparison is unavailable, everything below is shown as "unverifiable"; confirming pushes / overwrites the picked items (add / overwrite only, nothing on the remote is deleted).',
+    'Reading the remote inventory failed ({reason}): per-item comparison is unavailable, everything below is shown as "unverifiable"; confirming pushes / overwrites the picked items (add / overwrite only, nothing on the remote is deleted).',
   'sync.unknownReason': 'unknown reason',
   'sync.registryInstallLabel': 'Install method (non-local plugins)',
   'sync.registryInstall.remote': 'Remote npm download',

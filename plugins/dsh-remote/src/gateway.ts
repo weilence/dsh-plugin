@@ -4,6 +4,18 @@ import type { GatewayAnswer, InstanceRouteAnswer } from './shared'
 /** 远端接口应答的读取上限（网关安装的 pnpm 输出会很大，但安装日志走 SSH 侧）。 */
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
+/** 启动 token 换 Cookie 的认证交换未拿到分类结果（如 HTTP 401）：状态码随错误
+ *  一并交给调用方，引擎据此把「实例进程重启换了 token」与网络错误区分开。 */
+export class InstanceAuthFailure extends Error {
+  constructor(
+    readonly status: number,
+    message = `远端启动 token 换取 Cookie 失败（HTTP ${status}）`,
+  ) {
+    super(message)
+    this.name = 'InstanceAuthFailure'
+  }
+}
+
 async function readResponse(response: Response): Promise<unknown> {
   const declared = Number(response.headers.get('content-length'))
   if (declared > MAX_RESPONSE_BYTES) {
@@ -53,7 +65,7 @@ export async function exchangeInstanceCookie(url: URL, signal: AbortSignal): Pro
   const authentication = await fetch(url, { method: 'GET', redirect: 'manual', signal })
   await authentication.body?.cancel()
   if (authentication.status !== 303 || authentication.headers.get('location') !== './') {
-    throw new Error(`远端启动 token 换取 Cookie 失败（HTTP ${authentication.status}）`)
+    throw new InstanceAuthFailure(authentication.status)
   }
   const name = `dsh-auth-${createHash('sha256').update(url.host).digest('base64url')}`
   const cookies = authentication.headers.getSetCookie().filter((cookie) => cookie.startsWith(`${name}=`))

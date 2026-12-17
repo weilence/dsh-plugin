@@ -122,6 +122,7 @@ interface FakeOptions {
   instance?: (
     path: string,
     payload: { json?: unknown; bytes?: Uint8Array },
+    accessUrl: string,
   ) => {
     status: number
     json: unknown
@@ -175,7 +176,7 @@ function makeDeps(options: FakeOptions = {}) {
     },
     async instanceRoute(_accessUrl, path, payload) {
       instanceCalls.push({ path, payload })
-      if (options.instance !== undefined) return options.instance(path, payload)
+      if (options.instance !== undefined) return options.instance(path, payload, _accessUrl)
       return { status: 200, json: {}, text: '' }
     },
     async callGateway(_accessUrl, method, args) {
@@ -1371,6 +1372,52 @@ describe('RemoteEngine', () => {
     expect(engine.stateOf('dev-box').phase).toBe('running')
   })
 
+  it('heartbeat：启动 token 被拒（/version 401）→ 复用连接流程重读当前 token 并更新访问地址', async () => {
+    const clock = fakeClock()
+    let token = 'tok43'
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'"))
+          return {
+            code: 0,
+            stdout: `dsh web: http://127.0.0.1:4321/?token=${token}\n__PID__4242\n`,
+            stderr: '',
+          }
+        return undefined
+      },
+      now: clock.now,
+      instanceVersion: (attempt) => {
+        if (attempt === 2) {
+          // 心跳这一拍：远端实例进程已重启，旧 token 被拒；连接流程随后读到新 token
+          token = 'tok44'
+          return {
+            ok: false,
+            http: 401,
+            error: '远端启动 token 换取 Cookie 失败（HTTP 401）',
+          }
+        }
+        return { ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    expect(engine.stateOf('dev-box').running?.accessUrl).toContain('token=tok43')
+    clock.advance(10_000)
+    await engine.heartbeat()
+    const state = engine.stateOf('dev-box')
+    expect(state.phase).toBe('running')
+    expect(state.op).toBeNull()
+    expect(state.running?.accessUrl).toContain('token=tok44')
+    expect(state.running?.health).toBeNull()
+    expect(state.progress?.kind).toBe('recover')
+    expect(fake.calls.filter((call) => call.command.includes('__NODE__')).length).toBe(2)
+  })
+
   it('heartbeat：10s 节流 + 连续 2 次失败不核实（判死阈值是 3 次）', async () => {
     const clock = fakeClock()
     let up = true
@@ -2399,6 +2446,55 @@ describe('RemoteEngine', () => {
     expect(engine.stateOf('dev-box').lastSync.prompts).toMatchObject({ pushed: false })
   })
 
+  it('sync prompts：写入前启动 token 失效（/version 401）→ 先重连读新 token，再用新地址调用路由', async () => {
+    const content = '# 全局指令\n'
+    let token = 'tok43'
+    const urls: string[] = []
+    makeEngine({
+      prompt: content,
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'"))
+          return {
+            code: 0,
+            stdout: `dsh web: http://127.0.0.1:4321/?token=${token}\n__PID__4242\n`,
+            stderr: '',
+          }
+        return undefined
+      },
+      instanceVersion: (attempt) => {
+        if (attempt === 2) {
+          token = 'tok44'
+          return {
+            ok: false,
+            http: 401,
+            error: '远端启动 token 换取 Cookie 失败（HTTP 401）',
+          }
+        }
+        return { ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }
+      },
+      instance: (_path, _payload, accessUrl) => {
+        urls.push(accessUrl)
+        return { status: 200, json: {}, text: '' }
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    expect(engine.stateOf('dev-box').running?.accessUrl).toContain('token=tok43')
+    engine.startSync('dev-box', 'prompts', ['AGENTS.md'])
+    await waitFor(() => engine.stateOf('dev-box').op === null)
+    const state = engine.stateOf('dev-box')
+    expect(state.phase).toBe('running')
+    expect(state.error).toBeNull()
+    expect(state.running?.accessUrl).toContain('token=tok44')
+    expect(state.running?.health).toBeNull()
+    expect(urls).toEqual(['http://192.168.1.5:4321/?token=tok44'])
+  })
+
   it('sync prompts：实例未运行 → gateway-failed 指引先连接；本机没有 AGENTS.md → 显式失败', async () => {
     makeEngine({ prompt: null })
     await engine.save(saveRequest())
@@ -2555,6 +2651,98 @@ describe('RemoteEngine', () => {
     expect(inventory.plugins).toBeNull()
     expect(inventory.prompts).toBeNull()
     expect(fake.calls).toEqual([])
+  })
+
+  it('remoteInventory：启动 token 失效（/version 401）→ 空闲时自动重连，再用新地址读取事实', async () => {
+    let token = 'tok43'
+    const urls: string[] = []
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'"))
+          return {
+            code: 0,
+            stdout: `dsh web: http://127.0.0.1:4321/?token=${token}\n__PID__4242\n`,
+            stderr: '',
+          }
+        return undefined
+      },
+      instanceVersion: (attempt) => {
+        if (attempt === 2) {
+          token = 'tok44'
+          return {
+            ok: false,
+            http: 401,
+            error: '远端启动 token 换取 Cookie 失败（HTTP 401）',
+          }
+        }
+        return { ok: true, dsh: '0.1.7-rc.2', plugin: '0.1.0' }
+      },
+      instance: (_path, _payload, accessUrl) => {
+        urls.push(accessUrl)
+        return {
+          status: 200,
+          json: {
+            skills: { 'user-dsh': [], 'user-agents': [] },
+            prompts: { exists: false, digest: null },
+          },
+          text: '',
+        }
+      },
+      gateway: (method) =>
+        method === 'pluginManager/listBundles'
+          ? {
+              ok: true as const,
+              value: [{ name: '@weilence/dsh-remote', enabled: true, version: '0.1.0' }],
+            }
+          : { ok: true as const, value: null },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    expect(engine.stateOf('dev-box').running?.accessUrl).toContain('token=tok43')
+    const inventory = await engine.remoteInventory('dev-box')
+    expect(inventory.skills).toEqual({ 'user-dsh': [], 'user-agents': [] })
+    expect(inventory.prompts).toEqual({ exists: false, digest: null })
+    expect(inventory.plugins).toEqual([{ name: '@weilence/dsh-remote', version: '0.1.0' }])
+    const state = engine.stateOf('dev-box')
+    expect(state.phase).toBe('running')
+    expect(state.op).toBeNull()
+    expect(state.progress?.kind).toBe('recover')
+    expect(state.running?.accessUrl).toContain('token=tok44')
+    expect(urls).toEqual(['http://192.168.1.5:4321/?token=tok44'])
+  })
+
+  it('remoteInventory：插件网关 / MCP 流抛错按该类 null 降级，不升级成全局失败', async () => {
+    makeEngine({
+      respond: (command) => {
+        const ready = deployReady(command)
+        if (ready !== undefined) return ready
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+      gateway: () => {
+        throw new Error('gateway down')
+      },
+      stream: () => {
+        throw new Error('stream down')
+      },
+      instance: () => ({ status: 404, json: null, text: 'not found' }),
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    await expect(engine.remoteInventory('dev-box')).resolves.toEqual({
+      skills: { 'user-dsh': null, 'user-agents': null },
+      mcp: null,
+      plugins: null,
+      prompts: null,
+    })
   })
 
   it('互斥：操作在途时第二个操作被拒（409 语义）', async () => {

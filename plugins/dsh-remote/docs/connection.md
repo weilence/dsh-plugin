@@ -40,7 +40,8 @@
 ## 心跳语义（heartbeat）
 
 - 由 host 的 `GET /state` 搭面板轮询驱动（无后台定时器，面板关掉即停）：只探 running 连接、同一连接不并发、10s 节流。
-- 每拍即「测试链接」的完整查询，全部直连访问地址（不新开 ssh）：`GET /`（401 也算活）+ `GET /dsh-remote/version`（实例自报身份写进 `running.instance` 供面板行实时刷新，问不到保留上次自报）+ 版本漂移重算（见 deploy.md「版本治理」）。
+- 每拍即「测试链接」的完整查询，全部直连访问地址（不新开 ssh）：`GET /`（401 也算活）+ `GET /dsh-remote/version`（实例自报身份写进 `running.instance` 供面板行实时刷新；网络层问不到保留上次自报）+ 版本漂移重算（见 deploy.md「版本治理」）。
+- **启动 token 轮换自动收敛**：`/version` 的认证交换返回 401 说明远端实例进程重启过、旧 `accessUrl` 里的启动 token 已失效（`GET /` 对旧 token 同样回 401，所以仅凭存活探测分辨不出），此时心跳在操作位空闲时起 `recover` 并复用 `runConnect` 全流程重新读取当前 token、更新 `running.accessUrl`；同步入口在操作位内、`POST /remote-inventory` 在空闲时也先做同一认证检查。不另写读日志取 token 的旁路。
 - 连续 3 次失败才建一条 ssh 跑只读的 `buildHealthCommand`（ActiveState / SubState / NRestarts + 日志尾部压平成 `|`，不 start 不 restart——要不要收敛由 engine 决定）分类：`activating/reloading/deactivating` 标 `restarting` 短退避；`active` 标 `unresponsive` 退避 60s 不重启；`inactive/failed` 走 `recover()`（op kind `recover`，重跑 `runConnect` 全流程，成功回 running）；读不到状态 / ssh 失败 / 密码连接缺口令一律标 `unknown` 不动作。
 - 同一轮掉线最多收敛 3 次（连续两轮健康探测才清零计数），超限 `declareDown` 判死（清运行态、error 带 systemd 事实）；结论写进 `running.health`（健康时为 null 不显示）；op 非空即跳过探测。
 

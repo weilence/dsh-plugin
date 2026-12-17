@@ -28,7 +28,7 @@
 - 每次连接幂等落地单元 `~/.config/systemd/user/dsh-web.service`（内容按最新探查重建，经 cmp 比对一致不重写，变化 mv + daemon-reload + restart 生效）→ `loginctl enable-linger` 并验证（每次连接重试自愈管理员关闭 linger 的情况）→ 单元未变且 active 即复用，否则 reset-failed + restart；systemctl / loginctl 缺失、用户总线不可达、linger 开不了任一条件即显式报错（标记行），不做 nohup 回退。单元名固定 `dsh-web.service`、日志路径固定 `~/.dsh/dsh-remote/web.log`，取舍见「已确认决策」。
 - 单元内容：`Type=exec`（systemd ≥ 240，start 在 exec 成功后才返回、MainPID 无竞态）+ 以探查到的 dsh 绝对路径启动 + 登录 PATH 整体注入 + `--host <绑定地址>` + `--port <选定端口>` 显式监听（连接声明了访问主机名时再附 `--trusted-host`）+ `ExecStartPre` 截断日志 + append 输出到固定日志路径 + `Restart=on-failure` / `TimeoutStopSec=15s`。
 - 停启语义：stop 走单元（cgroup 整组收进程，MCP server 一起退，`TimeoutStopSec=15s` 有界收尾）；日志截断两道防线（stop 后 `: > log` + 单元 `ExecStartPre` 每次启动先截断，缘由见「陷阱」）。
-- 远端实例重启后 token 必换（旧 URL 失效），端口不变（钉在单元里），浏览器 Cookie 仍有效、刷新页面即可回到会话；要彻底关闭远端实例，在远端执行 `systemctl --user disable --now dsh-web.service`。
+- 远端实例重启后 token 必换（旧 URL 失效），端口不变（钉在单元里），浏览器 Cookie 仍有效、刷新页面即可回到会话；本机运行态的 `accessUrl` 由心跳 / 同步 / 清单入口检测到认证 401 后复用 `runConnect` 自动刷新（无需重启宿主）。要彻底关闭远端实例，在远端执行 `systemctl --user disable --now dsh-web.service`。
 
 ## 端口策略
 

@@ -1269,20 +1269,43 @@ export class RemoteEngine {
       const current = this.runtimes.get(id)
       if (current === undefined) return
       if (healthy) {
-        current.health.failures = 0
-        current.health.okStreak += 1
-        // 连续健康两轮才认为「这轮掉线过去了」，清零收敛计数——否则「起来就崩」
-        // 的实例会让自动恢复无限重连
-        if (current.health.okStreak >= RECOVERY_RESET_STREAK) current.health.recoveries = 0
-        this.setHealth(current, null)
         // 心跳即「测试链接」的完整查询：端口活着之外，顺路问实例自报身份
         // （token 换 Cookie 后 GET /version），面板行上的 dsh / 插件版本由此实时
-        // 刷新。问不到（token 过期等）保留上次自报，不当作异常。版本漂移同拍
-        // 重算：基准是本机现读版本（本机升级 / 远端被单独改动都能在此显形），
-        // 问不到本机版本时漂移清空（无法判定不驱动动作）。
+        // 刷新。版本漂移同拍重算：基准是本机现读版本（本机升级 / 远端被单独改动
+        // 都能在此显形），问不到本机版本时漂移清空（无法判定不驱动动作）。
         const version = await this.deps.instanceVersion(url)
         const live = this.runtimes.get(id)
-        if (live !== undefined && live.running !== null && live.running.accessUrl === url && version.ok) {
+        if (live === undefined || live.running === null || live.running.accessUrl !== url) return
+        // 启动 token 被拒（401）：远端实例进程重启过，启动 token 已轮换。继续
+        // 用旧 accessUrl 的同步 / 网关调用都会认证失败——复用连接全流程读取当前
+        // token 并更新运行态（旧 token 同时是「打开」按钮的凭据）。
+        // 网络层「问不到」仍保留上次自报，不当作异常。
+        if (!version.ok && version.http === 401) {
+          live.health.failures = 0
+          if (live.op !== null) return
+          if (live.health.recoveries >= RECOVERY_LIMIT) {
+            this.setHealth(live, {
+              state: 'unknown',
+              at: this.deps.now(),
+              detail:
+                '远端实例的启动 token 连续失效：实例进程可能反复重启。请点「重启实例」或重新连接后查看 systemd 状态',
+            })
+            live.health.pausedUntil = this.nowMs() + HEALTH_PAUSE_MS
+            return
+          }
+          live.health.okStreak = 0
+          live.health.recoveries += 1
+          const connection = this.startRecoverOp(id, '启动 token 已失效，重新读取')
+          await this.runConnect(connection)
+          return
+        }
+        live.health.failures = 0
+        live.health.okStreak += 1
+        // 连续健康两轮才认为「这轮掉线过去了」，清零收敛计数——否则「起来就崩」
+        // 的实例会让自动恢复无限重连
+        if (live.health.okStreak >= RECOVERY_RESET_STREAK) live.health.recoveries = 0
+        this.setHealth(live, null)
+        if (version.ok) {
           const localDsh = await this.deps.currentDshVersion()
           const fresh = this.runtimes.get(id)
           if (
@@ -1311,6 +1334,55 @@ export class RemoteEngine {
       const current = this.runtimes.get(id)
       if (current !== undefined) current.health.probing = false
     }
+  }
+
+  /** 起一次自动恢复操作：占住操作位并写入「自动恢复」进度，随后由调用方跑
+   *  runConnect 全流程（连接 / 升级 / 重启 / 自动收敛共用同一流程）。 */
+  private startRecoverOp(id: string, reason: string): StoredConnection {
+    const runtime = this.runtimeOf(id)
+    const connection = this.connectionOf(id)
+    runtime.op = { kind: 'recover' }
+    runtime.progress = { kind: 'recover', steps: [] }
+    runtime.phase = 'deploying'
+    runtime.error = null
+    this.step(id, 'recover', reason)
+    return connection
+  }
+
+  /** 直接调实例的入口（同步 / 远端清单）先核对运行态里的启动 token 是否仍被
+   *  接受：实例进程重启会换 token，旧 accessUrl 会让后续调用全部 401。401 时
+   *  复用连接全流程读取当前 token。调用方已持操作位（同步）传 opOwned = true；
+   *  空闲入口（清单）自建 recover 操作位。非认证失败（网络 / 404）不在这里
+   *  处理——保留各自错误路径。 */
+  private async refreshExpiredAccess(id: string, reason: string, opOwned: boolean): Promise<void> {
+    const runtime = this.runtimeOf(id)
+    const running = runtime.running
+    if (running === null) return
+    let version: InstanceVersion
+    try {
+      version = await this.deps.instanceVersion(running.accessUrl)
+    } catch {
+      return
+    }
+    if (version.ok || version.http !== 401) return
+    const current = this.runtimes.get(id)
+    if (
+      current === undefined ||
+      current.running === null ||
+      current.running.accessUrl !== running.accessUrl
+    ) {
+      return
+    }
+    if (opOwned) {
+      this.step(id, 'access', reason)
+      await this.ensureRunning(this.connectionOf(id))
+      return
+    }
+    if (current.op !== null) return
+    if (current.health.recoveries >= RECOVERY_LIMIT) return
+    current.health.recoveries += 1
+    const connection = this.startRecoverOp(id, reason)
+    await this.runConnect(connection)
   }
 
   /** 探测判死后的核实与处置：systemd 说「正在拉起」就再等一等；说「活着」就
@@ -1382,10 +1454,7 @@ export class RemoteEngine {
       return
     }
     runtime.health.recoveries += 1
-    runtime.op = { kind: 'recover' }
-    runtime.progress = { kind: 'recover', steps: [] }
-    runtime.phase = 'deploying'
-    this.step(id, 'recover', `systemd ${facts.active ?? '未知'}`)
+    this.startRecoverOp(id, `systemd ${facts.active ?? '未知'}`)
     await this.runConnect(connection)
   }
 
@@ -1429,16 +1498,21 @@ export class RemoteEngine {
    *  （enabled）——未激活按 absent（与旧 bundles 口径一致）。通道失败按 null
    *  降级——弹窗「无法比对」，同步侧保守安装。 */
   private async remotePluginFacts(accessUrl: string): Promise<RemotePluginFact[] | null> {
-    const answer = await this.deps.callGateway(accessUrl, 'pluginManager/listBundles', {})
-    if (!answer.ok || !Array.isArray(answer.value)) return null
-    const facts: RemotePluginFact[] = []
-    for (const bundle of answer.value) {
-      if (typeof bundle !== 'object' || bundle === null) continue
-      const info = bundle as { enabled?: unknown; name?: unknown; version?: unknown }
-      if (info.enabled !== true || typeof info.name !== 'string') continue
-      facts.push({ name: info.name, version: typeof info.version === 'string' ? info.version : null })
+    try {
+      const answer = await this.deps.callGateway(accessUrl, 'pluginManager/listBundles', {})
+      if (!answer.ok || !Array.isArray(answer.value)) return null
+      const facts: RemotePluginFact[] = []
+      for (const bundle of answer.value) {
+        if (typeof bundle !== 'object' || bundle === null) continue
+        const info = bundle as { enabled?: unknown; name?: unknown; version?: unknown }
+        if (info.enabled !== true || typeof info.name !== 'string') continue
+        facts.push({ name: info.name, version: typeof info.version === 'string' ? info.version : null })
+      }
+      return facts
+    } catch {
+      // 网关网络层 / 认证失败按整体无法比对降级（不升级成弹窗全局错误）
+      return null
     }
-    return facts
   }
 
   /** 远端 Connectors 行事实：实例运行时经流式网关取 watchServers 首帧（MCP
@@ -1447,10 +1521,14 @@ export class RemoteEngine {
   private async remoteMcpFacts(id: string): Promise<RemoteMcpFact[] | null> {
     const running = this.runtimeOf(id).running
     if (running === null) return null
-    const answer = await this.deps.gatewayStreamFirst(running.accessUrl, 'connectors/watchServers', {})
-    if (!answer.ok) return null
-    const frame = parseRemoteServersFrame(answer.value)
-    return frame === null ? null : frame.servers
+    try {
+      const answer = await this.deps.gatewayStreamFirst(running.accessUrl, 'connectors/watchServers', {})
+      if (!answer.ok) return null
+      const frame = parseRemoteServersFrame(answer.value)
+      return frame === null ? null : frame.servers
+    } catch {
+      return null
+    }
   }
 
   /** POST /remote-inventory：同步弹窗的徽标判定源（远端四类条目的事实）。
@@ -1460,6 +1538,13 @@ export class RemoteEngine {
    *  实例上，实例未运行时四类事实为 null；同步域不走 ssh。 */
   async remoteInventory(id: string): Promise<RemoteInventoryResponse> {
     await this.load()
+    // 实例进程重启会换启动 token；先刷新失效的运行态 URL，避免整包清单都按
+    // 「无法比对」降级。刷新本身失败不阻断：下面仍按类 null 返回。
+    try {
+      await this.refreshExpiredAccess(id, '启动 token 已失效，重新读取', false)
+    } catch {
+      // 认证探测 / 刷新失败按各类不可比对处理
+    }
     const running = this.runtimeOf(id).running
     let skills: Record<'user-dsh' | 'user-agents', RemoteSkillFact[] | null> = {
       'user-dsh': null,
@@ -1511,6 +1596,9 @@ export class RemoteEngine {
     void (async () => {
       const runtime = this.runtimeOf(id)
       try {
+        // 同步写入开始前先确认启动 token 仍有效：远端实例进程重启后旧 token
+        // 会让写入路由全部 401；刷新后保证本操作后续调用用当前 accessUrl。
+        await this.refreshExpiredAccess(id, '启动 token 已失效，重新读取', true)
         if (kind === 'skills') await this.doSkillsSync(id, selected)
         else if (kind === 'mcp') await this.doMcpSync(id, selected)
         else if (kind === 'plugins') await this.doPluginSync(id, selected, registryInstall, approveBuilds)
