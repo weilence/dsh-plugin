@@ -105,7 +105,7 @@ describe('rewindMarkerInput', () => {
   if (!plan.ok) throw new Error('规划失败')
   const input = rewindMarkerInput(plan)
 
-  it('是 user/message 元组，内容为恒定占位且非空', () => {
+  it('是 user/message 元组，内容为固定文案「对话历史已截断」且非空', () => {
     expect(input[0]).toBe('user/message')
     const [, data, intent] = input as unknown as [
       'user/message',
@@ -113,6 +113,7 @@ describe('rewindMarkerInput', () => {
       { surfaceOp: { op: string; startSeq: number; endSeq: number }; sourceEventSeqs: number[] },
     ]
     expect(data.role).toBe('user')
+    expect(REWIND_MARKER_TEXT).toBe('对话历史已截断')
     expect(data.content).toEqual([{ type: 'text', text: REWIND_MARKER_TEXT }])
     expect(data.source.kind).toBe(REWIND_MARKER_SOURCE)
     expect(intent.surfaceOp).toEqual({ op: 'replace', startSeq: 1, endSeq: 3 })

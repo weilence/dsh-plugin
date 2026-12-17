@@ -20,7 +20,7 @@
 - 损坏工件（截断帧 / 不完整尾行）与同 id 多目录一律拒绝改写，绝不猜测修补。
 - 磁盘迁移发布顺序固定「先隐藏旧工件（非规范文件名对官方后端不可见）再发布新工件」，宁可短暂缺失也不产生同 id 双目录。
 - 迁移 / 预设路由共用同一全局存储互斥（`src/index.ts` 的 `exclusive`），新增变更路由必须接入。
-- 回退域一律走官方 `Session.append`（活会话合法追加），**不触碰磁盘工件、不接磁盘互斥**；追加前必须完成「取消运行回合 + `whenIdle` 静默（超时 503 拒绝）」，标记为恒定占位内容的 `user/message` + `surfaceOp.replace` + `sourceEventSeqs`，生产者 `source.kind` 恒为 `dsh-sessions-rewind`，标记不可再作为回退目标。
+- 回退域一律走官方 `Session.append`（活会话合法追加），**不触碰磁盘工件、不接磁盘互斥**；追加前必须完成「取消运行回合 + `whenIdle` 静默（超时 503 拒绝）」，标记为固定文案 `对话历史已截断` 的 `user/message` + `surfaceOp.replace` + `sourceEventSeqs`，生产者 `source.kind` 恒为 `dsh-sessions-rewind`，标记不可再作为回退目标。
 - 菜单条目只发起请求不持有弹窗：迁移 / 预设弹窗统一由 `shell.overlay` 常驻条目分发（`src/client/dialogs.tsx`）；成功横幅由常驻条目持有并关闭弹窗，失败与校验反馈行内常驻于弹窗。
 
 ## 文档索引

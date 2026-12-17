@@ -5,8 +5,9 @@
  * 机制（0.3.0 官方 surface 语义）：会话日志 append-only；回退 = 向活会话追加
  * 一条 `user/message` 标记事件，`surfaceOp: { op: 'replace', startSeq, endSeq }`
  * 遮蔽目标消息及其之后的全部表面节点，`sourceEventSeqs` 携带完整遮蔽清单。
- * 模型上下文与当前对话视图经宿主折叠后只见目标之前的历史；原始日志一个字节不动
- * （搜索 / 导出 / 轨迹仍可见被撤回内容，属宿主设计）。
+ * 模型上下文与当前对话视图经宿主折叠后不再包含目标及之后的内容；标记自身会作为
+ * 一条普通 user 消息留在表面尾部，因此文案只陈述对话历史被截断，不描述文件或
+ * 代码回退。原始日志一个字节不动（搜索 / 导出 / 轨迹仍可见被撤回内容，属宿主设计）。
  */
 import { randomUUID } from 'node:crypto'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
@@ -14,8 +15,9 @@ import type { SessionEventInput, SessionSeq } from '@deepseek-ai/dsh-session'
 
 /** 标记事件的生产者 source.kind：client 侧据此识别本插件的标记。 */
 export const REWIND_MARKER_SOURCE = 'dsh-sessions-rewind'
-/** 标记的模型可见占位内容：恒定且非空（严格 OpenAI 兼容网关拒收空 user 消息）。 */
-export const REWIND_MARKER_TEXT = '(已回退)'
+/** 标记的模型可见文案：恒定且非空（严格 OpenAI 兼容网关拒收空 user 消息）；只说明
+ *  对话历史被截断，不得暗示文件或代码被回退。 */
+export const REWIND_MARKER_TEXT = '对话历史已截断'
 
 /** 规划层读事件的窄结构视图：data 按 unknown 读，只取规划需要的键（recordOf 收窄）。 */
 export interface RewindEventLike {

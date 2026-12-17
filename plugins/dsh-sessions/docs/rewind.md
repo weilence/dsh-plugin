@@ -4,7 +4,7 @@
 
 ## 行为语义
 
-**标记事件**：回退的唯一变更是向活会话追加一条 `user/message`——`surfaceOp: { op: 'replace', startSeq, endSeq }` 遮蔽目标消息及其之后的全部表面节点（闭区间，`startSeq === endSeq` 合法），`sourceEventSeqs` 携带完整遮蔽清单（宿主在追加时校验必须精确命中）。内容为恒定占位 `(已回退)`——不能真空，严格 OpenAI 兼容网关拒收空 user 消息；占位对模型无感（官方 `/compact` 同机制，replace 为公开生产者缝）。标记在生产者 `source.kind: 'dsh-sessions-rewind'` 上可识别，**不可再作为回退目标**；标记派生为自身，停留在表面尾部。
+**标记事件**：回退的唯一变更是向活会话追加一条 `user/message`——`surfaceOp: { op: 'replace', startSeq, endSeq }` 遮蔽目标消息及其之后的全部表面节点（闭区间，`startSeq === endSeq` 合法），`sourceEventSeqs` 携带完整遮蔽清单（宿主在追加时校验必须精确命中）。内容为固定文案 `对话历史已截断`——严格 OpenAI 兼容网关拒收空 user 消息，必须保留非空 user 消息；标记自身会作为一条普通 user 消息留在模型上下文的表面尾部，因此文案只说明对话历史被截断，不暗示文件或代码被回退（replace 为公开生产者缝）。标记在生产者 `source.kind: 'dsh-sessions-rewind'` 上可识别，**不可再作为回退目标**；标记派生为自身，停留在表面尾部。
 
 **生命周期**：↶ 按钮（`conversation.chat.user-actions` 槽位，session 作用域，inject 收到框架解析的 sessionId）→ 确认弹窗（`shell.overlay` 常驻条目）→ `POST /dsh-sessions/rewind { sessionId, messageId }` → host：取消运行回合（`agent.cancel({ kind: 'user' })`，与用户停止同路）→ `whenIdle()` 静默（15s 超时 503 拒绝，不追加）→ 静默后重取事件与表面再规划（回合取消可能追加收尾事件）→ 追加标记 → 返回目标文本 → client：composer 回填（DOM 通道 `[data-composer-input]` 按 `data-conversation-session` 定位；**输入框非空不覆盖**）+ 成功横幅。
 
