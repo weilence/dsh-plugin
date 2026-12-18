@@ -5,16 +5,16 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
-import { readCommitFiles, readGitLog } from './log'
-import { locateGitRepository, scanGitRepositories } from './scan'
+import { readCommitFiles, readGitLog, readWorkingTree } from './log'
+import { scanGitRepositories } from './scan'
 import {
   DEFAULT_LOG_LIMIT,
   FILES_PATH,
   GIT_HEADER,
-  LOCATE_PATH,
   LOG_PATH,
   MAX_LOG_LIMIT,
   REPOS_PATH,
+  STATUS_PATH,
 } from './shared'
 
 export const inject = ['webServer']
@@ -77,15 +77,10 @@ export function apply(ctx: Context): void {
   })
 
   registerBridgeRoute(ctx, {
-    path: LOCATE_PATH,
+    path: STATUS_PATH,
     method: 'POST',
     header: GIT_HEADER,
     ...GUARD,
-    handle: async ({ body }) => ({
-      repoRoot: await locateGitRepository(
-        await existingDirectory(body.cwd, 'cwd'),
-        await existingDirectory(body.dir, 'dir'),
-      ),
-    }),
+    handle: async ({ body }) => readWorkingTree(await existingDirectory(body.repo, 'repo')),
   })
 }

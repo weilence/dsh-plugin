@@ -1,7 +1,7 @@
 export const REPOS_PATH = '/plugins/dsh-git/repos'
 export const LOG_PATH = '/plugins/dsh-git/log'
 export const FILES_PATH = '/plugins/dsh-git/files'
-export const LOCATE_PATH = '/plugins/dsh-git/locate'
+export const STATUS_PATH = '/plugins/dsh-git/status'
 export const GIT_HEADER = 'x-dsh-git'
 
 export const DEFAULT_LOG_LIMIT = 500
@@ -92,14 +92,31 @@ export interface GitCommitFilesRequest {
   hash: string
 }
 
-export interface GitLocateRequest {
-  /** 定位边界（会话工作目录）：祖先链不越出此目录。 */
-  cwd: string
-  /** 待定位的目录（文件树右键目标）。 */
-  dir: string
+/** 工作区文件某一列的状态字母（git 惯用记号，跨语言不翻译）；U 为未合并（冲突）。 */
+export type GitStatusLetter = 'A' | 'M' | 'D' | 'R' | 'C' | 'U'
+
+export interface GitWorkingTreeFile {
+  path: string
+  /** 重命名 / 复制的旧路径。 */
+  oldPath?: string
+  /** 暂存区（index）列的状态；该列无变更为 null。 */
+  staged: GitStatusLetter | null
+  /** 工作树列的状态；该列无变更为 null。 */
+  unstaged: GitStatusLetter | null
+  /** 未跟踪文件（`??`），此时两列均为 null。 */
+  untracked: boolean
 }
 
-export interface GitLocate {
-  /** 最近的仓库根目录；dir 及其祖先（不越出 cwd）都不是仓库时为 null。 */
-  repoRoot: string | null
+export interface GitWorkingTree {
+  /** 上游分支（含 remote 名）；无上游或缺省。 */
+  upstream?: string
+  /** 领先上游的提交数；无上游时缺省。 */
+  ahead?: number
+  /** 落后上游的提交数；无上游时缺省。 */
+  behind?: number
+  files: GitWorkingTreeFile[]
+}
+
+export interface GitWorkingTreeRequest {
+  repo: string
 }

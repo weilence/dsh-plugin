@@ -1,6 +1,14 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { GitCommitFiles, GitCommitInfo, GitFileChange, GitLog } from './shared'
+import type {
+  GitCommitFiles,
+  GitCommitInfo,
+  GitFileChange,
+  GitLog,
+  GitStatusLetter,
+  GitWorkingTree,
+  GitWorkingTreeFile,
+} from './shared'
 
 const exec = promisify(execFile)
 
@@ -209,4 +217,64 @@ export async function readCommitFiles(repo: string, hash: string): Promise<GitCo
     return file
   })
   return { hash, files }
+}
+
+/** wire 字母集；porcelain v2 的 `T`（类型变更）并入 M，`.`（v2 的未修改）/ 空格为 null。 */
+const STATUS_LETTERS: ReadonlySet<string> = new Set(['A', 'M', 'D', 'R', 'C', 'U'])
+
+function statusLetter(char: string | undefined): GitStatusLetter | null {
+  if (char === 'T') return 'M'
+  return char !== undefined && STATUS_LETTERS.has(char) ? (char as GitStatusLetter) : null
+}
+
+/** XY 之后、路径字段之前的 token 数：`1` 6 个（sub、三个 mode、两个哈希）、`2` 7 个（多一个相似度）、`u` 8 个。 */
+const ENTRY_PATH_OFFSET = { '1': 6, '2': 7, u: 8 } as const
+
+/**
+ * 解析 `git status --porcelain=v2 -z --branch --untracked-files=all`：`# ` 头给上游与
+ * 领先 / 落后；`1` 普通变更（X 暂存列、Y 工作树列）、`2` 重命名 / 复制（-z 下路径字段
+ * 后跟一个 NUL 分隔的旧路径字段）、`u` 未合并、`?` 未跟踪。XY 固定占第 3–4 字符，
+ * 不按空格切整条记录——空格是合法的列字母。
+ */
+export function parseStatus(output: string): GitWorkingTree {
+  const result: GitWorkingTree = { files: [] }
+  // 头行以 `# ` 开头且不含 NUL；若实现以换行而非 NUL 终止头行，同一字段里会串多行，按行拆开
+  const units = output.split('\0').flatMap((field) => (field.startsWith('# ') ? field.split('\n') : [field]))
+  for (let index = 0; index < units.length; index += 1) {
+    const unit = units[index]!
+    if (unit.startsWith('# ')) {
+      const [key, ...rest] = unit.slice(2).split(' ')
+      if (key === 'branch.upstream') result.upstream = rest.join(' ')
+      else if (key === 'branch.ab') {
+        const [ahead = '', behind = ''] = rest
+        if (ahead.startsWith('+')) result.ahead = Number(ahead.slice(1))
+        if (behind.startsWith('-')) result.behind = Number(behind.slice(1))
+      }
+      continue
+    }
+    if (unit.startsWith('? ')) {
+      result.files.push({ path: unit.slice(2), staged: null, unstaged: null, untracked: true })
+      continue
+    }
+    const kind = unit.slice(0, 1) as keyof typeof ENTRY_PATH_OFFSET
+    if (!(kind in ENTRY_PATH_OFFSET)) continue
+    const tokens = unit.slice(5).split(' ')
+    const file: GitWorkingTreeFile = {
+      path: tokens.slice(ENTRY_PATH_OFFSET[kind]).join(' '),
+      staged: statusLetter(unit[2]),
+      unstaged: statusLetter(unit[3]),
+      untracked: false,
+    }
+    // -z：`2` 记录的路径字段之后紧跟旧路径字段（独立 NUL 单元）
+    if (kind === '2') file.oldPath = units[index + 1]
+    result.files.push(file)
+    if (kind === '2') index += 1
+  }
+  return result
+}
+
+/** 读取工作区状态：未提交变更（暂存 / 未暂存 / 未跟踪 / 冲突）与相对上游的领先 / 落后。 */
+export async function readWorkingTree(repo: string): Promise<GitWorkingTree> {
+  const output = await runGit(repo, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'])
+  return parseStatus(output)
 }

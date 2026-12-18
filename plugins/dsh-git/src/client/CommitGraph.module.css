@@ -3,6 +3,8 @@
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  /* 作者列按容器宽度显隐：会话视图（宽）显示作者列，右侧栏（窄）退回紧凑行 */
+  container-type: inline-size;
 }
 
 .commits {
@@ -31,6 +33,11 @@
 .commit:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: -2px;
+}
+
+/* 干净的工作区节点不可展开：不扮成可点击的行 */
+.commit[data-working-tree]:not([role='button']) {
+  cursor: default;
 }
 
 /* 行悬停与展开的底色区分（用户已确认）：官方交互色，悬停浅一层、展开深一层；
@@ -71,9 +78,18 @@
 
 .line {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.mergeIcon {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.typeBadge {
+  flex-shrink: 0;
 }
 
 .chips {
@@ -123,8 +139,12 @@
 }
 
 .author {
+  display: none;
+}
+
+.authorName {
   flex-shrink: 0;
-  max-width: 40%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -133,12 +153,142 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+@container (min-width: 560px) {
+  .author {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    width: 140px;
+    min-width: 0;
+  }
+}
+
+/* 作者首字母头像：底色与徽标同族（四个状态色 + 中性），色调序号按邮箱哈希稳定 */
+.avatar {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.avatar[data-tone='0'] {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+.avatar[data-tone='1'] {
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent);
+}
+
+.avatar[data-tone='2'] {
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent);
+}
+
+.avatar[data-tone='3'] {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
+}
+
+.avatar[data-tone='4'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
 .time {
   flex-shrink: 0;
   font-size: 11px;
   line-height: 16px;
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.hash {
+  flex-shrink: 0;
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 日期分隔带：泳道竖线贯穿带身，标签居内容列左缘，其右一条细线撑满 */
+.separator {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  user-select: none;
+}
+
+.separatorLabel {
+  flex-shrink: 0;
+  padding-right: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.separatorRule {
+  flex: 1;
+  height: 0.5px;
+  margin-right: 8px;
+  background: var(--dsw-alias-border-subtle);
+}
+
+.wtTitle {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 600;
+}
+
+.wtMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.wtAhead {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.wtBehind {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.wtUpstream {
+  flex-shrink: 0;
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.noMatch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .detail {
@@ -161,8 +311,21 @@
 .filesBlock {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
+}
+
+.fileGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fileDir {
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .files {
@@ -178,16 +341,31 @@
 
 .file {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   font-size: 11px;
   line-height: 16px;
 }
 
+.fileIcon {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
 .status {
   flex-shrink: 0;
   width: 14px;
+  text-align: center;
+  font-weight: 600;
+  font-family: var(--ds-font-family-code);
+}
+
+/* 工作区文件的两列状态：`M ` / ` M` / `MM` / `A ` / `R ` / `??`，空格保留占位 */
+.statusWt {
+  flex-shrink: 0;
+  width: 18px;
+  white-space: pre;
   text-align: center;
   font-weight: 600;
   font-family: var(--ds-font-family-code);
@@ -207,6 +385,14 @@
 
 .statusRenamed {
   color: #bc8cff;
+}
+
+.statusConflict {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.statusUntracked {
+  color: var(--dsw-alias-label-secondary);
 }
 
 .filePath {
@@ -230,6 +416,23 @@
 
 .fileDeleted {
   color: #ff7b72;
+}
+
+/* 增删比例条：绿 = 新增占比，其余红 = 删除 */
+.ratio {
+  flex-shrink: 0;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 70%, transparent);
+  overflow: hidden;
+}
+
+.ratioAdded {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--dsw-alias-state-success-primary);
 }
 
 .footer {
@@ -275,7 +478,7 @@
 
 .cardHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }

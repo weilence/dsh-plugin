@@ -5,19 +5,42 @@
   height: 100%;
 }
 
-.header {
+/*
+ * 工具行：仓库选择器与引用选择器按内容宽度靠左（超长截断），搜索框占满右侧剩余宽度。
+ * 两个选择器的布局类经 MenuSelect 的 rootClassName 挂在 Menu 的锚点包裹层上——它才是这里的 flex 项；
+ * 挂到按钮上会让 max-width 的百分比相对包裹层求值，按钮被压成自身宽度的 40%、文案整个截掉（实际发生过）。
+ */
+.tools {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
 }
 
-.repoSelect {
-  flex: 1;
-  min-width: 0;
-  /* 超长仓库名在锚点内截断，不撑破头部行（药丸自身样式由 MenuSelect 携带）。 */
-  overflow: hidden;
-  white-space: nowrap;
+.repoSelect,
+.refSelect {
+  flex: 0 1 auto;
+  min-width: 64px;
+  max-width: 40%;
+}
+
+/* 引用筛选生效：锚点以主色淡底标出（未筛选时锚点只是当前分支的身份显示，用选择器默认底色） */
+.refSelectActive {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.search {
+  flex: 1 1 120px;
+  min-width: 96px;
+}
+
+.statusError {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .summary {

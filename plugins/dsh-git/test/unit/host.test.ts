@@ -6,16 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../../src/index'
 import {
   FILES_PATH,
-  LOCATE_PATH,
   LOG_PATH,
   REPOS_PATH,
+  STATUS_PATH,
   type GitCommitFiles,
-  type GitLocate,
   type GitLog,
   type GitRepoScan,
+  type GitWorkingTree,
 } from '../../src/shared'
 
-const log = vi.hoisted(() => ({ readGitLog: vi.fn(), readCommitFiles: vi.fn() }))
+const log = vi.hoisted(() => ({ readGitLog: vi.fn(), readCommitFiles: vi.fn(), readWorkingTree: vi.fn() }))
 vi.mock('../../src/log', () => log)
 
 describe('Git 插件宿主路由', () => {
@@ -75,28 +75,8 @@ describe('Git 插件宿主路由', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('注册扫描、提交图、文件变更与定位四条路由', () => {
-    expect([...handlers.keys()]).toEqual([REPOS_PATH, LOG_PATH, FILES_PATH, LOCATE_PATH])
-  })
-
-  it('定位路由返回最近仓库根；目录与祖先链无仓库时返回 null', async () => {
-    await mkdir(join(root, 'repo', '.git'), { recursive: true })
-    await writeFile(join(root, 'repo', '.git', 'HEAD'), 'ref: refs/heads/main\n')
-    await mkdir(join(root, 'repo', 'src'), { recursive: true })
-
-    const hit = await request({ cwd: root, dir: join(root, 'repo', 'src') }, {}, 'POST', LOCATE_PATH)
-    expect(hit.status).toBe(200)
-    expect(hit.body).toEqual({ repoRoot: join(root, 'repo') } satisfies GitLocate)
-
-    await mkdir(join(root, 'plain', 'inner'), { recursive: true })
-    const miss = await request({ cwd: root, dir: join(root, 'plain', 'inner') }, {}, 'POST', LOCATE_PATH)
-    expect(miss.status).toBe(200)
-    expect(miss.body).toEqual({ repoRoot: null } satisfies GitLocate)
-
-    expect((await request({ cwd: root }, {}, 'POST', LOCATE_PATH)).status).toBe(400)
-    expect((await request({ cwd: root, dir: join(root, 'missing') }, {}, 'POST', LOCATE_PATH)).status).toBe(
-      400,
-    )
+  it('注册扫描、提交图、文件变更与工作区状态四条路由', () => {
+    expect([...handlers.keys()]).toEqual([REPOS_PATH, LOG_PATH, FILES_PATH, STATUS_PATH])
   })
 
   it('扫描路由返回目录下仓库', async () => {
@@ -154,6 +134,22 @@ describe('Git 插件宿主路由', () => {
     expect(
       (await request({ repo: join(root, 'missing'), hash: 'a1b2c3d' }, {}, 'POST', FILES_PATH)).status,
     ).toBe(400)
+  })
+
+  it('工作区状态路由校验目录后透传读取', async () => {
+    const done: GitWorkingTree = {
+      upstream: 'origin/main',
+      ahead: 1,
+      behind: 0,
+      files: [{ path: 'a.ts', staged: null, unstaged: 'M', untracked: false }],
+    }
+    log.readWorkingTree.mockResolvedValue(done)
+    const { status, body } = await request({ repo: root }, {}, 'POST', STATUS_PATH)
+    expect(status).toBe(200)
+    expect(body).toEqual(done)
+    expect(log.readWorkingTree).toHaveBeenCalledWith(root)
+
+    expect((await request({ repo: join(root, 'missing') }, {}, 'POST', STATUS_PATH)).status).toBe(400)
   })
 
   it('拒绝跨站、错误协议标记和方法', async () => {
