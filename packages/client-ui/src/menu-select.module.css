@@ -2,6 +2,9 @@
 .selector {
   display: inline-flex;
   align-items: center;
+  /* 锚点永不超过 Menu 的锚点包裹层，并可缩到 0 让文案截断（布局约束由 rootClassName 挂包裹层）。 */
+  min-width: 0;
+  max-width: 100%;
   /* space-between 在自然宽度下与官方的左排一致（无余白），调用方加
      min-width 后箭头才贴右缘。 */
   justify-content: space-between;
@@ -32,6 +35,21 @@
 
 .selector[aria-invalid='true'] {
   box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary);
+}
+
+.selectorText {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 文案独立成块才能在调用方限宽时截断出省略号（匿名 flex 项不吃 text-overflow）。 */
+.selectorLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chevron {
