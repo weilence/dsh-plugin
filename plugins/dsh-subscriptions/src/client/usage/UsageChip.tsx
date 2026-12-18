@@ -25,7 +25,7 @@ import {
   useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { toneStyles } from '@dsh-plugins/client-ui/tone'
-import { formatReset, intlLocale, providerName, windowName } from './locales'
+import { formatResetTime, intlLocale, providerName, windowName } from './locales'
 import type { ModelsT, NS } from '../locales'
 import { createOperations } from '../operations'
 import type { AccountStore } from '../store'
@@ -108,17 +108,26 @@ function useUsage(key: string) {
   return { result, refreshing, refresh: () => void request(true) }
 }
 
-function remainingPct(usedPct: number | null) {
-  return usedPct === null ? null : Math.max(0, Math.min(100, 100 - usedPct))
-}
-
-function remainingTone(value: number | null) {
+function usedTone(value: number | null) {
   if (value === null) return undefined
-  return value <= 10 ? toneStyles.err : value <= 30 ? toneStyles.warn : toneStyles.ok
+  return value >= 90 ? toneStyles.err : value >= 70 ? toneStyles.warn : toneStyles.ok
 }
 
 function formatPct(value: number | null) {
   return value === null ? '—' : Math.round(value * 10) / 10 + '%'
+}
+
+export function primaryUsageWindow(windows: readonly UsageWindow[]): UsageWindow | undefined {
+  let shortest: UsageWindow | undefined
+  let shortestMins = Infinity
+  for (const window of windows) {
+    if (window.label.kind !== 'window' || window.label.windowMins === null) continue
+    if (window.label.windowMins < shortestMins) {
+      shortest = window
+      shortestMins = window.label.windowMins
+    }
+  }
+  return shortest ?? (windows.length === 1 ? windows[0] : undefined)
 }
 
 function formatQueriedAt(ms: number, active: string) {
@@ -154,34 +163,42 @@ export function footerNote(result: ProviderUsage | null, t: ModelsT, active: str
   return t('usage.currentProviderOnly')
 }
 
-function WindowGrid({ windows, t, active }: { windows: readonly UsageWindow[]; t: ModelsT; active: string }) {
+function WindowGrid({ windows, t }: { windows: readonly UsageWindow[]; t: ModelsT }) {
+  const columns = Math.min(Math.max(windows.length, 1), 3)
   return (
-    <div className={panel.windows}>
+    <div className={panel.windows} data-columns={columns}>
       {windows.map((window) => {
-        const left = remainingPct(window.usedPct)
-        const color = remainingTone(left)
+        const color = usedTone(window.usedPct)
         const name = windowName(window.label, t)
-        const reset = formatReset(window.resetMs, active)
-        const pct = window.unlimited ? t('usage.unlimited') : formatPct(left)
+        const reset = formatResetTime(window.resetMs)
+        const pct = window.unlimited ? t('usage.unlimited') : formatPct(window.usedPct)
         return (
           <div key={window.id} className={panel.window}>
             <div className={panel.windowName} title={name}>
               {name}
             </div>
-            <div className={panel.windowValue} title={reset}>
-              <span className={color}>{pct}</span> {reset}
+            <div className={panel.windowFigures}>
+              <div
+                className={[panel.windowPct, color].filter(Boolean).join(' ')}
+                title={t('usage.usedOf', { name, pct })}
+              >
+                {pct}
+              </div>
+              <div className={panel.windowReset} title={t('usage.resetAt', { time: reset })}>
+                {reset}
+              </div>
+            </div>
+            <div className={panel.bar}>
+              <div
+                className={[panel.fill, color].filter(Boolean).join(' ')}
+                style={{ width: (window.unlimited ? 100 : (window.usedPct ?? 0)) + '%' }}
+              />
             </div>
             {window.remaining != null && window.entitlement != null ? (
               <div className={panel.windowValue}>
                 {t('usage.remainingQuota', { remaining: window.remaining, entitlement: window.entitlement })}
               </div>
             ) : null}
-            <div className={panel.bar}>
-              <div
-                className={[panel.fill, color].filter(Boolean).join(' ')}
-                style={{ width: (window.unlimited ? 100 : (left ?? 0)) + '%' }}
-              />
-            </div>
           </div>
         )
       })}
@@ -189,16 +206,8 @@ function WindowGrid({ windows, t, active }: { windows: readonly UsageWindow[]; t
   )
 }
 
-export function UsageDetails({
-  result,
-  t,
-  active,
-}: {
-  result: ProviderUsage | null
-  t: ModelsT
-  active: string
-}) {
-  if (result?.kind === 'quota') return <WindowGrid windows={result.windows} t={t} active={active} />
+export function UsageDetails({ result, t }: { result: ProviderUsage | null; t: ModelsT }) {
+  if (result?.kind === 'quota') return <WindowGrid windows={result.windows} t={t} />
   return (
     <dl className={panel.details}>
       <dt>{result === null ? t('usage.status') : t('usage.reason')}</dt>
@@ -207,36 +216,22 @@ export function UsageDetails({
   )
 }
 
-function UsageSummary({
-  label,
-  result,
-  t,
-  active,
-}: {
-  label: string
-  result: ProviderUsage | null
-  t: ModelsT
-  active: string
-}) {
-  if (result?.kind === 'unavailable')
-    return <span className={toneStyles.err}>{t('usage.unavailable', { name: label })}</span>
-  if (result?.kind === 'quota')
-    return (
-      <>
-        {label}
-        {result.windows.map((window) => {
-          const left = remainingPct(window.usedPct)
-          const name = windowName(window.label, t)
-          const pct = window.unlimited ? t('usage.unlimited') : formatPct(left)
-          return (
-            <span key={window.id} className={pill.sep} title={t('usage.remainingOf', { name, pct })}>
-              {name} <span className={remainingTone(left)}>{pct}</span>
-            </span>
-          )
-        })}
-      </>
-    )
-  return <>{t('usage.title', { name: label })}…</>
+function UsageRing({ value }: { value: number | null }) {
+  const pct = value === null ? 0 : Math.max(0, Math.min(100, value))
+  return (
+    <svg className={pill.ring} viewBox="0 0 18 18" aria-hidden>
+      <circle className={pill.ringTrack} cx="9" cy="9" r="7" />
+      <circle
+        className={pill.ringFill}
+        cx="9"
+        cy="9"
+        r="7"
+        pathLength={100}
+        strokeDasharray={`${pct} ${100 - pct}`}
+        transform="rotate(-90 9 9)"
+      />
+    </svg>
+  )
 }
 
 function UsagePill({
@@ -256,9 +251,6 @@ function UsagePill({
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLSpanElement>(null)
   const surface = useRef<HTMLDivElement>(null)
-  // 浮层定位走官方 rc.3 的 CSS anchor positioning（同座席的模型选择触发器同款）：
-  // trigger 声明 anchor-name，body portal 的面板经 position-anchor 锚定，放不下时
-  // safe 对齐回退到视口边距——不再有 JS 定位 hook（useAnchoredPosition 已随 rc.1 移除）。
   // 唯一锚名经内联 style 同时下发到 trigger 与 portal 面板（portal 在 body 下不继承）。
   const id = useId()
   const anchorStyle: CSSProperties & Record<'--dsh-usage-anchor', string> = {
@@ -273,21 +265,27 @@ function UsagePill({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [open])
+  const main = result?.kind === 'quota' ? primaryUsageWindow(result.windows) : undefined
+  const used = main?.usedPct ?? null
+  const tone = usedTone(used)
+  const value = main?.unlimited ? 100 : used
+  const display = main?.unlimited ? '∞' : formatPct(used)
   const content = (
-    <>
-      <IconGaugeOutlineRegular />
-      <span className={pill.label}>
-        <UsageSummary label={label} result={result} t={t} active={active} />
-      </span>
-    </>
+    <span className={[pill.content, tone].filter(Boolean).join(' ')}>
+      <UsageRing value={value} />
+      <span className={pill.number}>{display}</span>
+    </span>
   )
   return (
     <span ref={anchor} className={pill.anchor} style={anchorStyle}>
       {result === null ? (
-        <Pill aria-label={t('usage.titleLoading', { name: label })}>{content}</Pill>
+        <Pill className={pill.trigger} aria-label={t('usage.titleLoading', { name: label })}>
+          {content}
+        </Pill>
       ) : (
         // 展开态不加 active 填充，与模型选择触发器一致：静止无填充，悬停才有 hover 底色。
         <Pill
+          className={pill.trigger}
           type="button"
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -313,7 +311,7 @@ function UsagePill({
               </span>
             </div>
             <div className={panel.titleRule} aria-hidden />
-            <UsageDetails result={result} t={t} active={active} />
+            <UsageDetails result={result} t={t} />
             <div className={panel.footerRule} aria-hidden />
             <div className={panel.footer}>
               <Button
@@ -358,7 +356,6 @@ export function ProviderUsageChip({ sessionId, directories, locale, store, t }: 
   // 没有用量适配器的 Provider（如 OpenCode Go）直接不显示胶囊，不请求用量接口。
   const provider = accounts.providers.find((entry) => entry.id === account.provider)
   if (provider?.usage !== true) return null
-  // 胶囊空间有限：用量用 Provider 短名，多账号时带路由名里的后缀。
   const family = providerName(account.provider, active)
   const label = account.suffix === undefined ? family : `${family} · ${account.suffix}`
   return <UsagePill key={route} accountKey={route} label={label} locale={locale} t={t} />

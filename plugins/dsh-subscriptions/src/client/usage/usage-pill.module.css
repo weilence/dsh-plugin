@@ -4,21 +4,32 @@
   min-width: 0;
   display: inline-flex;
 }
-.anchor svg {
+.anchor .trigger {
+  border-radius: var(--dsw-radius-sm);
+}
+.content {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ring {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
-.label {
-  font-weight: 500;
-  text-overflow: ellipsis;
-  min-width: 0;
-  overflow: hidden;
+.ringTrack,
+.ringFill {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
 }
-.sep {
-  color: var(--dsw-alias-separator-primary);
-  margin: 0 6px;
+.ringTrack {
+  opacity: 0.2;
 }
-.pct {
+.ringFill {
+  stroke-linecap: round;
+}
+.number {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }

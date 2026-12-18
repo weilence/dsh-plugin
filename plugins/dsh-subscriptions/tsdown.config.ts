@@ -4,7 +4,7 @@ export default defineDshPluginConfig({
   id: '@weilence/dsh-subscriptions',
   client: {
     entry: 'src/client/index.ts',
-    // dayjs（相对时间）随 client bundle 内联；必须声明在 devDependencies——
+    // dayjs（重置时刻）随 client bundle 内联；必须声明在 devDependencies——
     // tsdown 默认外置 dependencies，外置的 require 进不了宿主模块表，启动即失败。
     bundle: ['dayjs'],
     // UI 原语库（dsh-client-ui-primitives）等 seed 表基座已由工厂隐式外置。

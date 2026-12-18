@@ -1,18 +1,18 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { UsageDetails, footerNote } from '../src/client/usage/UsageChip'
-import { formatReset, providerName } from '../src/client/usage/locales'
+import { UsageDetails, footerNote, primaryUsageWindow } from '../src/client/usage/UsageChip'
+import { formatResetTime, providerName } from '../src/client/usage/locales'
 import type { ProviderUsage, UsageFailureCode, UsageFamily, UsageWindow } from '../src/usage/types'
 import { makeT } from './i18n'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({}))
 
 function html(result: ProviderUsage | null, active: 'zh' | 'en' = 'zh') {
-  return renderToStaticMarkup(createElement(UsageDetails, { result, t: makeT(active), active }))
+  return renderToStaticMarkup(createElement(UsageDetails, { result, t: makeT(active) }))
 }
 
-const quota = (family: UsageFamily, windows: UsageWindow[]): ProviderUsage => ({
+const quota = (family: UsageFamily, windows: UsageWindow[]): Extract<ProviderUsage, { kind: 'quota' }> => ({
   kind: 'quota',
   key: `key-${family}`,
   family,
@@ -33,16 +33,58 @@ const ZHIPU_QUOTA = quota('zai-coding-cn', [
   { id: 'tools', label: { kind: 'toolCalls' }, usedPct: 90, resetMs: null },
 ])
 
+describe('胶囊主指标取最短周期窗口', () => {
+  it('按 windowMins 取最小窗口（与返回顺序无关），单窗口订阅取唯一窗口', () => {
+    expect(primaryUsageWindow([...ZHIPU_QUOTA.windows].reverse())?.id).toBe('5h')
+    expect(
+      primaryUsageWindow([
+        { id: 'first', label: { kind: 'window', windowMins: 300 }, usedPct: 10, resetMs: null },
+        { id: 'second', label: { kind: 'window', windowMins: 300 }, usedPct: 20, resetMs: null },
+      ])?.id,
+    ).toBe('first')
+    expect(
+      primaryUsageWindow([{ id: 'premium', label: { kind: 'premiumRequests' }, usedPct: 30, resetMs: null }])
+        ?.id,
+    ).toBe('premium')
+  })
+
+  it('多个无周期窗口判不出最短周期时不猜', () => {
+    expect(
+      primaryUsageWindow([
+        { id: 'a', label: { kind: 'text', text: 'A' }, usedPct: 10, resetMs: null },
+        { id: 'b', label: { kind: 'text', text: 'B' }, usedPct: 20, resetMs: null },
+      ]),
+    ).toBeUndefined()
+    expect(primaryUsageWindow([])).toBeUndefined()
+  })
+})
+
 describe('按账号显示真实用量语义', () => {
-  it('智谱与 Codex 的已用百分比换算剩余，不把未知值当零', () => {
-    expect(html(ZHIPU_QUOTA)).toContain('75%')
+  it('窗口列数按实际窗口数取 1–3，超过 3 个仍每行 3 列', () => {
+    const window = (id: string): UsageWindow => ({
+      id,
+      label: { kind: 'window', windowMins: 300 },
+      usedPct: 10,
+      resetMs: null,
+    })
+    expect(html(quota('github-copilot', [window('one')]))).toContain('data-columns="1"')
+    expect(html(quota('openai-codex', [window('a'), window('b')]))).toContain('data-columns="2"')
+    expect(html(ZHIPU_QUOTA)).toContain('data-columns="3"')
+    expect(html(quota('openai-codex', [window('a'), window('b'), window('c'), window('d')]))).toContain(
+      'data-columns="3"',
+    )
+  })
+
+  it('窗口显示已用百分比，不把未知值当零', () => {
+    expect(html(ZHIPU_QUOTA)).toContain('25%')
+    expect(html(ZHIPU_QUOTA)).not.toContain('75%')
     expect(
       html(
         quota('openai-codex', [
           { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 90, resetMs: null },
         ]),
       ),
-    ).toContain('10%')
+    ).toContain('90%')
     expect(
       html(
         quota('zai-coding-cn', [
@@ -52,7 +94,7 @@ describe('按账号显示真实用量语义', () => {
     ).not.toContain('100%')
   })
 
-  it('Codex 达到限额时不再提示，仅以各窗口 0% 表达已达限额', () => {
+  it('Codex 达到限额时以 100% 已用展示，不再提示', () => {
     const content = html(
       quota('openai-codex', [
         { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 100, resetMs: null },
@@ -61,8 +103,8 @@ describe('按账号显示真实用量语义', () => {
     )
     expect(content).toContain('5 小时')
     expect(content).toContain('每周')
-    expect(content).toContain('>0%</span>')
-    expect(content).toContain('37%')
+    expect(content).toContain('>100%</div>')
+    expect(content).toContain('63%')
     expect(content).not.toContain('已达限额')
     expect(content).not.toContain('默认限额')
   })
@@ -86,17 +128,6 @@ describe('按账号显示真实用量语义', () => {
     expect(providerName('example', 'en')).toBe('example')
   })
 
-  it('英文重置时间用紧凑时长，窄列放得下', () => {
-    const reset = (ms: number) =>
-      html(
-        quota('zai-coding-cn', [
-          { id: 'w', label: { kind: 'window', windowMins: 300 }, usedPct: 0, resetMs: ms },
-        ]),
-        'en',
-      )
-    expect(reset(Date.now() + 3 * 3_600_000)).toContain('resets in 3h')
-  })
-
   it('Copilot 展示套餐剩余额度，不再显示账单历史记录', () => {
     const content = html(
       quota('github-copilot', [
@@ -111,7 +142,8 @@ describe('按账号显示真实用量语义', () => {
       ]),
     )
     expect(content).toContain('高级请求')
-    expect(content).toContain('70%')
+    expect(content).toContain('30%')
+    expect(content).not.toContain('70%')
     expect(content).toContain('剩余 210 / 300')
     expect(content).not.toContain('计费')
     const en = html(
@@ -158,21 +190,15 @@ describe('按账号显示真实用量语义', () => {
     )
   })
 
-  it('重置时间跟随宿主语言：中文走 dayjs zh-cn，英文走紧凑时长，过期与缺失显示 —', () => {
-    const now = new Date(2026, 9, 1, 9).getTime()
-    expect(formatReset(now + 60_000, 'zh', now)).toBe('1 分钟内重置')
-    expect(formatReset(now + 3 * 3_600_000, 'zh', now)).toBe('3 小时内重置')
-    expect(formatReset(now + 6 * 86_400_000, 'zh', now)).toBe('6 天内重置')
-    expect(formatReset(now + 40 * 86_400_000, 'zh', now)).toBe('1 个月内重置')
-    expect(formatReset(now - 60_000, 'zh', now)).toBe('—')
-    expect(formatReset(null, 'zh', now)).toBe('—')
-    expect(formatReset(now + 45_000, 'en', now)).toBe('resets in 45s')
-    expect(formatReset(now + 90 * 60_000, 'en', now)).toBe('resets in 2h')
-    expect(formatReset(now + 3 * 3_600_000, 'en', now)).toBe('resets in 3h')
-    expect(formatReset(now + 6 * 86_400_000, 'en', now)).toBe('resets in 6d')
-    expect(formatReset(now + 17 * 86_400_000, 'en', now)).toBe('resets in 2w')
-    expect(formatReset(now + 40 * 86_400_000, 'en', now)).toBe('resets in 1mo')
-    expect(formatReset(now - 60_000, 'en', now)).toBe('—')
+  it('重置时间 24 小时内显示时刻，24 小时外只显示月日（不带年份），过期与缺失显示 —', () => {
+    const now = new Date(2026, 9, 1, 9, 15).getTime()
+    expect(formatResetTime(now + 3 * 3_600_000, now)).toBe('12:15')
+    expect(formatResetTime(new Date(2026, 9, 2, 8, 0).getTime(), now)).toBe('08:00')
+    expect(formatResetTime(now + 24 * 3_600_000, now)).toBe('10-02')
+    expect(formatResetTime(new Date(2026, 11, 19, 15, 30).getTime(), now)).toBe('12-19')
+    expect(formatResetTime(new Date(2027, 0, 2, 8, 5).getTime(), now)).toBe('01-02')
+    expect(formatResetTime(now - 60_000, now)).toBe('—')
+    expect(formatResetTime(null, now)).toBe('—')
   })
 
   it('缺凭据时按原因码翻译摘要并保留原始详情，未知详情原样展示', () => {
