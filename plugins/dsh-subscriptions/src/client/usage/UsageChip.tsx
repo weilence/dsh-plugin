@@ -108,9 +108,13 @@ function useUsage(key: string) {
   return { result, refreshing, refresh: () => void request(true) }
 }
 
-function usedTone(value: number | null) {
+function remainingPct(usedPct: number | null) {
+  return usedPct === null ? null : Math.max(0, Math.min(100, 100 - usedPct))
+}
+
+function remainingTone(value: number | null) {
   if (value === null) return undefined
-  return value >= 90 ? toneStyles.err : value >= 70 ? toneStyles.warn : toneStyles.ok
+  return value <= 10 ? toneStyles.err : value <= 30 ? toneStyles.warn : toneStyles.ok
 }
 
 function formatPct(value: number | null) {
@@ -168,10 +172,11 @@ function WindowGrid({ windows, t }: { windows: readonly UsageWindow[]; t: Models
   return (
     <div className={panel.windows} data-columns={columns}>
       {windows.map((window) => {
-        const color = usedTone(window.usedPct)
+        const remaining = remainingPct(window.usedPct)
+        const color = remainingTone(remaining)
         const name = windowName(window.label, t)
         const reset = formatResetTime(window.resetMs)
-        const pct = window.unlimited ? t('usage.unlimited') : formatPct(window.usedPct)
+        const pct = window.unlimited ? t('usage.unlimited') : formatPct(remaining)
         return (
           <div key={window.id} className={panel.window}>
             <div className={panel.windowName} title={name}>
@@ -180,7 +185,7 @@ function WindowGrid({ windows, t }: { windows: readonly UsageWindow[]; t: Models
             <div className={panel.windowFigures}>
               <div
                 className={[panel.windowPct, color].filter(Boolean).join(' ')}
-                title={t('usage.usedOf', { name, pct })}
+                title={t('usage.remainingOf', { name, pct })}
               >
                 {pct}
               </div>
@@ -191,7 +196,7 @@ function WindowGrid({ windows, t }: { windows: readonly UsageWindow[]; t: Models
             <div className={panel.bar}>
               <div
                 className={[panel.fill, color].filter(Boolean).join(' ')}
-                style={{ width: (window.unlimited ? 100 : (window.usedPct ?? 0)) + '%' }}
+                style={{ width: (window.unlimited ? 100 : (remaining ?? 0)) + '%' }}
               />
             </div>
             {window.remaining != null && window.entitlement != null ? (
@@ -266,10 +271,10 @@ function UsagePill({
     return () => document.removeEventListener('keydown', onKey)
   }, [open])
   const main = result?.kind === 'quota' ? primaryUsageWindow(result.windows) : undefined
-  const used = main?.usedPct ?? null
-  const tone = usedTone(used)
-  const value = main?.unlimited ? 100 : used
-  const display = main?.unlimited ? '∞' : formatPct(used)
+  const remaining = remainingPct(main?.usedPct ?? null)
+  const tone = remainingTone(remaining)
+  const value = main?.unlimited ? 100 : remaining
+  const display = main?.unlimited ? '∞' : formatPct(remaining)
   const content = (
     <span className={[pill.content, tone].filter(Boolean).join(' ')}>
       <UsageRing value={value} />

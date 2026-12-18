@@ -75,16 +75,16 @@ describe('按账号显示真实用量语义', () => {
     )
   })
 
-  it('窗口显示已用百分比，不把未知值当零', () => {
-    expect(html(ZHIPU_QUOTA)).toContain('25%')
-    expect(html(ZHIPU_QUOTA)).not.toContain('75%')
+  it('窗口显示剩余百分比，不把未知值当零', () => {
+    expect(html(ZHIPU_QUOTA)).toContain('75%')
+    expect(html(ZHIPU_QUOTA)).not.toContain('25%')
     expect(
       html(
         quota('openai-codex', [
           { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 90, resetMs: null },
         ]),
       ),
-    ).toContain('90%')
+    ).toContain('10%')
     expect(
       html(
         quota('zai-coding-cn', [
@@ -94,7 +94,7 @@ describe('按账号显示真实用量语义', () => {
     ).not.toContain('100%')
   })
 
-  it('Codex 达到限额时以 100% 已用展示，不再提示', () => {
+  it('Codex 达到限额时不再提示，仅以各窗口 0% 表达已达限额', () => {
     const content = html(
       quota('openai-codex', [
         { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 100, resetMs: null },
@@ -103,8 +103,8 @@ describe('按账号显示真实用量语义', () => {
     )
     expect(content).toContain('5 小时')
     expect(content).toContain('每周')
-    expect(content).toContain('>100%</div>')
-    expect(content).toContain('63%')
+    expect(content).toContain('>0%</div>')
+    expect(content).toContain('37%')
     expect(content).not.toContain('已达限额')
     expect(content).not.toContain('默认限额')
   })
@@ -142,8 +142,8 @@ describe('按账号显示真实用量语义', () => {
       ]),
     )
     expect(content).toContain('高级请求')
-    expect(content).toContain('30%')
-    expect(content).not.toContain('70%')
+    expect(content).toContain('70%')
+    expect(content).not.toContain('30%')
     expect(content).toContain('剩余 210 / 300')
     expect(content).not.toContain('计费')
     const en = html(
