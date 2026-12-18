@@ -333,7 +333,7 @@ export interface EngineDeps {
   readPrompt(): Promise<string | null>
   /** 本机 dsh 运行时版本的现读值（部署对齐目标 + 版本漂移基准）；读不到为
    *  null = 连接部署段直接失败（禁止回退安装 latest）。与 /version 自报的
-   *  进程启动快照是两个口径：getDshRuntimeVersion 每次调用读盘，宿主磁盘不
+   *  进程启动快照是两个口径：readHostDshVersion 每次调用读盘，宿主磁盘不
    *  经本插件改动，现读能让「本机已升级、宿主未重启」立刻成为升级远端的依据；
    *  远端实例进程的磁盘会被部署段升级，其自报必须用快照（见 host index.ts）。 */
   currentDshVersion(): Promise<string | null>
@@ -717,10 +717,10 @@ export class RemoteEngine {
   /** 连接的部署段：环境探针 + 绑定地址决策 + dsh 版本对齐 + 本插件安装；
    *  已装齐时立即完成。
    *  失败原样抛给 runConnect 的 catch 统一 fail（error 阶段）。
-   *  十一项只读事实（node/npm/pnpm/dsh 版本、插件 package.json、profile 登记、
+   *  十二项只读事实（node/npm/pnpm 版本、pnpm 全局 bin 目录、dsh 版本、插件 package.json、profile 登记、
    *  HOME / dsh 路径 / 登录 PATH 三项服务事实、网卡地址、既有单元端口）经一条
    *  标记行命令一次拿全——探查彼此无依赖，Windows（无连接复用）下必经建连
-   *  从十一次缩成一次。
+   *  从十二次缩成一次。
    *  端口只在单元里没有有效值时才探测（多一次建连，仅首连 / 旧单元迁移时发生）。
    *  wantVersion 由 runConnect 传入（本机现读目标，与实例版本判定共用同一值）。
    *  dsh 对齐是方向感知的：远端旧于目标才安装升级；远端新于目标**不降级**
@@ -740,6 +740,9 @@ export class RemoteEngine {
       'echo __NODE__"$(node -v 2>&1)"',
       'echo __NPM__"$(npm -v 2>&1)"',
       'echo __PNPM__"$(pnpm -v 2>&1)"',
+      // pnpm 全局 bin 目录：判定当前 dsh 是否由 pnpm 管理，升级必须打到同一份
+      // 安装（npm -g 会装到 npm 的 prefix，被 PATH 上更靠前的 pnpm 副本遮住）。
+      'echo __PNPMBIN__"$(pnpm bin -g 2>/dev/null)"',
       'echo __DSH__"$(dsh -V 2>&1)"',
       `echo __PLUGIN__"$(cat ${remoteModulePkg} 2>/dev/null | tr -d '\\n\\r')"`,
       `(grep -q ${shQuote(REMOTE_PLUGIN_NAME)} ${remoteProfilePkg} && echo __REG__1) || echo __REG__0`,
@@ -794,9 +797,14 @@ export class RemoteEngine {
       // 较新版本，降级会让下次 systemd 重启把实例拉回旧版本线
       this.step(id, 'dsh-newer', `远端 dsh ${remoteDshRaw} 新于本机 ${wantVersion}，跳过降级`)
     } else if (remoteDshRaw !== wantVersion) {
+      const pnpmBin = (markedValues(probe.stdout).get('PNPMBIN') ?? '').trim().replace(/\/+$/, '')
+      const pnpmManaged = pnpmBin !== '' && (servicePaths?.dshPath ?? '').startsWith(`${pnpmBin}/`)
+      const installCommand = pnpmManaged
+        ? `pnpm add -g ${shQuote(`@deepseek-ai/dsh@${wantVersion}`)}`
+        : `npm install -g ${shQuote(`@deepseek-ai/dsh@${wantVersion}`)}`
       const install = await this.deps.exec(
         target,
-        `npm install -g ${shQuote(`@deepseek-ai/dsh@${wantVersion}`)} && echo __DSHBIN__"$(command -v dsh 2>/dev/null)"`,
+        `${installCommand} && echo __DSHBIN__"$(command -v dsh 2>/dev/null)" && echo __DSHV__"$(dsh -V 2>&1)"`,
         {
           timeoutMs: OP_TIMEOUT_MS,
         },
@@ -809,10 +817,33 @@ export class RemoteEngine {
           mergedOutput(install.stdout, install.stderr),
         )
       }
-      // 装完后补齐的 dsh 路径覆盖探查值（探查时未装为空）
-      const afterInstall = parseServiceProbe(install.stdout)
-      if (afterInstall !== null) servicePaths = afterInstall
-      effectiveDsh = wantVersion
+      // 安装命令退出码 0 不等于当前 PATH 上的 dsh 已换版本：必须读回 dsh -V，
+      // 否则 pnpm 副本遮住 npm 新装副本时会把旧版本实例当成功升级继续启动。
+      const after = markedValues(install.stdout)
+      const settledDsh = (after.get('DSHV') ?? '').trim()
+      const settledBin = (after.get('DSHBIN') ?? '').trim()
+      this.step(id, 'verify-dsh', settledDsh === '' ? '未读到 dsh -V 输出' : settledDsh)
+      if (settledDsh !== wantVersion) {
+        throw new SshFailure(
+          'remote-cmd-failed',
+          settledDsh === ''
+            ? `远端安装 @deepseek-ai/dsh@${wantVersion} 后读不到 dsh -V 输出（当前 dsh：${settledBin === '' ? '未解析到' : settledBin}）`
+            : `远端安装 @deepseek-ai/dsh@${wantVersion} 后 dsh -V 仍为 ${settledDsh}（当前 dsh：${settledBin === '' ? '未解析到' : settledBin}）：PATH 上可能有另一份 dsh 安装`,
+          mergedOutput(install.stdout, install.stderr),
+        )
+      }
+      // 装完后补齐 dsh 路径（探查时未装为空）；HOME / PATH 仍取原探针事实。
+      if (settledBin !== '') {
+        if (servicePaths !== null) {
+          servicePaths = { ...servicePaths, dshPath: settledBin }
+        } else {
+          const facts = markedValues(probe.stdout)
+          const home = facts.get('HOME') ?? ''
+          const path = facts.get('PATH') ?? ''
+          if (home !== '' && path !== '') servicePaths = { home, dshPath: settledBin, path }
+        }
+      }
+      effectiveDsh = settledDsh
     }
 
     // 远端默认只装本插件——tgz 推送安装（无 scope 包名 dsh-remote 在 npm 已被第三方
@@ -994,7 +1025,7 @@ export class RemoteEngine {
     if (targetVersion === null) {
       throw new SshFailure(
         'unknown',
-        '本机 dsh 运行时版本探测失败（@deepseek-ai/dsh-app-boot 不可达）：远端不回退安装 latest，已中止装配',
+        '本机 dsh 运行时版本探测失败（无法从宿主入口解析 @deepseek-ai/dsh-app-boot 的版本）：远端不回退安装 latest，已中止装配',
       )
     }
 

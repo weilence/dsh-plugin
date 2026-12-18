@@ -5,6 +5,7 @@
 ## 结构
 
 - `src/index.ts`：部署相关路由 `GET /dsh-remote/version`（实例运行身份自报）、`POST /dsh-remote/upgrade`（与 connect 同构的契约：未知 id 404 / 缺 id 400 / 缺口令 409 / op 在途 409）与 `POST /dsh-remote/restart`（手动重启实例，同一收尾形态）；部署的本机侧准备动作在此接线（`localDshVersion` / `currentDshVersion` / `localPluginVersion` 探测、`packPlugin` / `packPackage` 经 `pnpm pack` 打包、`pushFile` 把**部署段**的 tgz 二进制经 ssh stdin 落盘——部署段是同步域之外保留 ssh 的传输通道，插件同步的 payload 上传已切实例路由）。
+- `src/hostversion.ts`：本机 dsh 运行时版本探测——从宿主入口（`process.argv[1]`）解析宿主实际加载的 `@deepseek-ai/dsh-app-boot` 包并读其 `package.json`；不得从插件自己的 `import('@deepseek-ai/dsh-app-boot')` 取版本（workspace link 时先命中的是 devDependency 旧副本，见「陷阱」）。
 - `src/engine.ts`：`runConnect` 的部署段（探查 → dsh 对齐 → 自装 → systemd → 就绪等待）与实例版本判定；`startUpgradeRemote`（op kind `upgrade`）。
 - `src/service.ts`：systemd 托管装配层——单元内容与启动 / 停止 / 轮询 / 端口探测 / 端口读取 / 网卡地址探查 / 存活核实七条远端命令的确定性构建（单测直接断言文本）；失败经标记行（`__NOSYSTEMD__` / `__LINGERFAIL__` / `__NOBUS__` / `__STARTFAIL__` / `__STOPFAIL__`）分类报错。
 - `src/launch.ts`：远端启动行 `dsh web: <url>` 的宽松解析（端口 + token）与访问 URL 组装（`buildAccessUrl`，IPv6 加方括号）。
@@ -18,8 +19,8 @@
 ## 部署段（runConnect 前半）
 
 - 连接、心跳自动恢复、手动「升级远端」共用同一 `runConnect` 全流程，部署段幂等；已装齐时部署段立即完成。
-- 步骤一·只读事实探查：十项（node / npm / pnpm / dsh 版本、本插件 package.json、profile 登记、HOME / dsh 路径 / 登录 PATH 三项服务事实、`hostname -I` 网卡地址）经一条标记行命令一次拿全（`__KEY__<值>` 单行协议，多行 JSON 由 `tr` 压平）——探查彼此无依赖，合并成一条命令对全平台生效（Windows 省建连、macOS/Linux 省往返）；远端 pnpm 缺失时显式失败并提示在远端手动安装，不做 corepack 自动启用。
-- 步骤二·远端 dsh 版本对齐：对齐目标是**现读**的本机已装版本（`currentDshVersion`，双口径见「版本治理」）——远端旧于目标才 `npm install -g @deepseek-ai/dsh@<目标版本>` 升级，远端新于目标不降级；探测失败直接中止部署（禁 npm latest，见「陷阱」）。
+- 步骤一·只读事实探查：十二项（node / npm / pnpm 版本、pnpm 全局 bin 目录、dsh 版本、本插件 package.json、profile 登记、HOME / dsh 路径 / 登录 PATH 三项服务事实、`hostname -I` 网卡地址、既有单元端口）经一条标记行命令一次拿全（`__KEY__<值>` 单行协议，多行 JSON 由 `tr` 压平）——探查彼此无依赖，合并成一条命令对全平台生效（Windows 省建连、macOS/Linux 省往返）；远端 pnpm 缺失时显式失败并提示在远端手动安装，不做 corepack 自动启用。
+- 步骤二·远端 dsh 版本对齐：对齐目标是**现读**的本机已装版本（`currentDshVersion`，双口径见「版本治理」）——远端旧于目标才升级：当前 dsh 由 pnpm 全局管理（`dsh` 路径在 `pnpm bin -g` 下）用 `pnpm add -g @deepseek-ai/dsh@<目标版本>`，其余用 `npm install -g @deepseek-ai/dsh@<目标版本>`；安装后读回 `dsh -V`，不等于目标就以真实版本与当前 dsh 路径显式报错，绝不把安装退出码 0 当作装成。远端新于目标不降级；探测失败直接中止部署（禁 npm latest，见「陷阱」）。
 - 步骤三·本插件自装（不走 registry——无 scope 的包名 `dsh-remote` 被 npm 第三方包占用）：对比远端 `node_modules/@weilence/dsh-remote` 的 version 与 profile 登记及本机版本，全部一致则跳过；否则 `packPlugin` 经 `pnpm pack` 打 tgz（发布语义：files 白名单 + prepack 即 tsdown 构建 + catalog:/workspace: 依赖落成具体 range；产物名 `<扁平化包名>-<version>-<tgz sha256 前 8 位>.tgz`）→ `pushFile` 落盘 `~/.dsh/dsh-remote/payload/` → `dsh plugin add` 安装 → 安装完成后读回远端 package.json 的 version 防假阳性（缘由见「陷阱」）。
 - `running.machine`（node / npm / dsh）是部署段探查的定格——与表单「测试」同一组查询，重连刷新；远端较新跳过降级时 machine.dsh 记远端实际版本。
 
@@ -48,7 +49,7 @@
 
 ## 版本治理（双口径与 drift）
 
-- 本机 dsh 版本有两个口径：**快照** `localDshVersion`（模块加载定格）与**现读** `currentDshVersion`（`getDshRuntimeVersion` 每次调用读盘）；插件版本快照 `localPluginVersion` 同样模块加载定格；两口径各自的用途与不可混用缘由见「陷阱」。
+- 本机 dsh 版本有两个口径：**快照** `localDshVersion`（模块加载定格）与**现读** `currentDshVersion`（`readHostDshVersion` 每次调用解析宿主 app-boot 包并读其 `package.json`）；插件版本快照 `localPluginVersion` 同样模块加载定格；两口径各自的用途与不可混用缘由见「陷阱」。
 - `GET /dsh-remote/version` 上报实例运行身份（dsh + 插件版本，模块加载时定格的快照）——连接判定的比对目标，也是远端实例上同一份代码的自报通道；`instanceVersion` 经访问地址 token 换 Cookie 后请求（复用 `gateway.ts` 的 `exchangeInstanceCookie`）。
 - 实例版本判定：单元 active 且内容未变即复用候选——访问地址上问 `/dsh-remote/version` 与本机**现读目标**比对，dsh 相等或新于目标且插件一致才接受（秒连，token 不变）；远端较新时不降级、种下 `drift='local-behind'`；dsh 旧于目标 / 插件不一致 / 旧插件 404 / 复用实例无响应时 `stopInstance`（systemctl stop）收敛一轮回环（重启后加载刚升级的磁盘），重启后仍不匹配按原样报错。
 - 运行中连接的版本漂移由心跳重算（`running.drift`，semver 比较用 shared 的 `compareDshVersion` / `dshDrift`，任一侧解析不了 = null 不驱动动作）：remote-behind = 远端可升级 → 「远端可升级」徽标 + 「升级远端」动作（见 panel.md）；local-behind = 本机版本落后 → 常驻提示，不阻断任何操作；实时结论不粘性，追平即清空。
@@ -60,7 +61,8 @@
 
 ## 陷阱（部署与版本）
 
-- 本机 dsh 版本探测必须经运行时 import `@deepseek-ai/dsh-app-boot`（peer 声明保持外置，动态 import + catch 软失败）：宿主把平台包经运行时解析供给插件，静态 node_modules 目录探测在宿主形态下落空。探测失败时**禁止回退安装 npm latest**——latest 标签可能落后于 next 线（实测发生过），装出旧 dsh 后 `dsh plugin add` 会被 engines 版本检查拒绝（allow-version 提示即此），宁可中止部署。
+- 本机 dsh 版本探测必须从宿主入口（`process.argv[1]`）解析宿主实际加载的 `@deepseek-ai/dsh-app-boot` 包并读其 `package.json`，不能 `import('@deepseek-ai/dsh-app-boot')` 后调 `getDshRuntimeVersion()`：workspace link 安装的插件有自己的 `node_modules`，Node 会先命中 catalog 在 devDependencies 里钉住的旧副本，而 `getDshRuntimeVersion` 只读它自己那份 package.json（实测宿主 0.3.0-rc.4 时被解析成 0.3.0-rc.2，部署目标与漂移基准一起错成 rc.2，连接跳过升级且升级按钮不出现）。探测失败时**禁止回退安装 npm latest**——latest 标签可能落后于 next 线（实测发生过），装出旧 dsh 后 `dsh plugin add` 会被 engines 版本检查拒绝（allow-version 提示即此），宁可中止部署。
+- `npm install -g` 与 PATH 上实际解析到的 `dsh` 可能不是同一份安装：pnpm 全局安装的 dsh 位于 `pnpm bin -g` 目录，若它排在 npm 全局 bin 前，npm 新装的版本会被旧 pnpm 副本遮住，`dsh -V` 仍是旧版本。部署段按 `pnpm bin -g` 判定管理方式（`__DSHBIN__` 在它之下用 `pnpm add -g`，否则 `npm install -g`），安装后必须读回 `dsh -V` 校验并显式报出当前 dsh 路径；否则会把旧实例当成功升级继续启动。
 - `dsh plugin add` 退出码 0 不代表安装成功：装完本插件后必须读回远端 package.json 的 version 防假阳性——旧实现只查 `dsh -V`，实测掩盖过未安装的情况。
 - **插件打包只走 `pnpm pack --config.ignore-scripts=true`，禁止回退自拼 tar**：catalog:/workspace: 依赖 spec 由它落成具体 range——自拼 tar 会把字面 `catalog:` 带进 tgz，远端 pnpm 解析不了（`ERR_PNPM_SPEC_NOT_SUPPORTED_BY_ANY_RESOLVER`，实际发生过）。ignore-scripts 让打包成为纯传输动作、不执行包内任何脚本：同步 / 部署传输的是本机当前已构建的产物，不隐式重构建——link 安装下重建会重写本机运行中插件的产物文件，触发宿主 HMR 重载、砸掉打开中的面板页面（实际发生过）；同步第三方插件时也不在其包目录里执行任意脚本。用 `--config.<key>=<value>` 的 settings 传递形式而不是 `--ignore-scripts` 旗标：后者不少 pnpm 版本的 pack 不认（实测 pnpm 11.28 直接报 Unknown option），settings 形式跨版本稳定。发版不受影响：CI 的 `npm stage publish` 靠 package.json `prepack` 兜底现建产物，是发布语义的正统岗位。产物目录随包而异（本仓库 tsdown 统一 `lib`），打包前校验「包根有 package.json 且存在任意 JS 产物」，缺失显式报错提示先构建——不静默打出缺产物的坏包。产物名不解析 pnpm 输出，改为读全新空目录里唯一落地的 tgz。宿主进程解析不到 pnpm 时显式报错（GUI 启动不继承 shell rc 的 PATH），不静默换实现——两套打包行为会让产物不确定。
 - Windows 下 pnpm 解析是显式的：`resolveWindowsPnpm` 按 PATH × 固定扩展名先找绝对路径（`shell: true` 下命令缺失不会 ENOENT，而是 cmd 报本地化错误、可读的显式报错永远走不到），`.exe` 不经 shell 直接 spawn（参数不加引号）、`.cmd` 才走 shell 加引号。cmd.exe 的本地化失败文本按控制台 OEM 代码页写管道（zh-CN 是 GBK，按 UTF-8 解即乱码），失败摘要必须经 `decodeLocalOutput` 解码——UTF-8 优先、解码含 U+FFFD 才按 chcp 代码页回退 ICU 解码器（代码页经 chcp 现查一次进程内缓存；936→gbk、950→big5、932→shift_jis、125x→windows-125x……，65001 与未知码页不回退），仅 win32 生效（实际发生过：宿主 PATH 无 pnpm 时面板显示「不是内部或外部命令」的乱码）。
@@ -68,7 +70,7 @@
 - payload 目录的 tgz 不是纯传输介质：`pnpm add <tgz>` 把 `file:<tgz>` 写进 dependencies 后长期引用，后续任何 add/install 都会重读全部 file: 依赖——装完就删会让依赖悬空，下一个无关插件的 add 以 `[ENOENT]` + 退出码 254 失败（实际发生过：清理删了刚装的 tgz）。清理只能删同包其他版本的文件（版本段锚定数字，不误删相似名包）。
 - **端口必须由本插件选定并写进单元，不能交回 `--port 0`**：OS 随机分配意味着每次重启换端口——systemd `Restart=on-failure` 把实例拉到新端口上，浏览器 Cookie 的 authority（绑定 host:port）随之失效，远端明明自愈用户却要重新登录；端口写进单元后，重启（自动拉起 / 版本收敛 / 手动 restart）落回同一地址与端口，访问地址与会话自然续用。**复用连接时严禁重新探测端口**：实例自己正监听着 3080，探测必然「占用」而换端口 → 单元内容变 → restart——所以端口只从单元读（`__UNITPORT__`），探测只发生在单元没有有效端口时。
 - **就绪窗口必须覆盖完整冷启动**：MCP server 串行启动且各自现场下载依赖，npm / uv 各约 2 分钟，实测两个 MCP ≈ 4 分钟，旧值 180s 让必走冷启动的路径（版本不符杀旧重启、实例崩溃后重连）必然超时；Windows 无连接复用时原先每 2s 一条 grep 意味着最多 150 次建连。就算本地提前断开，远端循环有界自灭不泄漏进程。
-- 实例版本判定的事实源是**进程自报的启动时刻快照，不是磁盘当前版本**：`getDshRuntimeVersion()` 与插件 package.json 都是运行时读磁盘，而部署段在判定之前就把磁盘升级了——运行时读取会报出「新版本」而进程跑着旧代码，升级判定被完全骗过（假阴性）。快照必须在模块加载（= 进程启动）时定格：`localDshVersion`（顶层 await import）与 `localPluginVersion`（顶层 IIFE 读 package.json）都是模块级常量，远端实例与宿主复用同一份代码、同一语义；将来若把更多事实纳入判定（对齐面扩大），同样必须快照化，禁止在 `/dsh-remote/version` 处理器里现读磁盘。
+- 实例版本判定的事实源是**进程自报的启动时刻快照，不是磁盘当前版本**：`readHostDshVersion()` 与插件 package.json 都是运行时读磁盘，而部署段在判定之前就把磁盘升级了——运行时读取会报出「新版本」而进程跑着旧代码，升级判定被完全骗过（假阴性）。快照必须在模块加载（= 进程启动）时定格：`localDshVersion`（顶层读宿主 app-boot 版本）与 `localPluginVersion`（顶层 IIFE 读 package.json）都是模块级常量，远端实例与宿主复用同一份代码、同一语义；将来若把更多事实纳入判定（对齐面扩大），同样必须快照化，禁止在 `/dsh-remote/version` 处理器里现读磁盘。
 - **两个口径不可混用**：/version 自报与实例身份判定永远用快照；部署对齐目标与心跳漂移基准永远用宿主侧现读（`currentDshVersion`）——宿主磁盘不经本插件改动、无「部署段污染自身磁盘」的假阴性路径，而远端实例进程的磁盘恰恰会被部署段升级。若把现读口径误用到远端实例的 /version 上，升级判定立刻回到被污染的假阴性；若把快照口径用作对齐目标，「本机升级了、宿主没重启」的漂移永远不可见（连接还会把远端拉回旧快照版本）。
 - systemd 托管下的停启语义：正常停启走单元，无需 pid 身份核验——systemd 按单元定位进程，不存在 pid 复用误杀；旧 nohup 形态的 `<id>.pid` 迁移清理已随该形态淘汰一并删除，远端遗留的旧 pid 文件是无人读写的死文件。日志截断两道防线的缘由：stop 后 `: > log` + 单元 `ExecStartPre` 每次启动（含 Restart= 自动拉起）先截断——旧就绪行不清掉，下次 poll 秒命中死实例的旧 token。
 - systemd 用户服务的环境差异：用户管理器的默认 PATH 极简（nvm node、uv/npx 全不在）——单元必须整体注入探查到的登录 PATH；ssh 非交互会话的 `XDG_RUNTIME_DIR` 通常由 pam_systemd 注入但不可依赖，命令前置 `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}` 兜底；linger 刚开启时用户管理器可能未起完，`daemon-reload` 有界重试（10 次 × 1s）覆盖该窗口；单元文件内容随每次连接按最新探查重建（dsh 升级换路径 / 用户改 PATH 都经 cmp 检出后 restart 生效）——不要缓存「已写过单元」的判定。

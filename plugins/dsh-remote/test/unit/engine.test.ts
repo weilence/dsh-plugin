@@ -43,9 +43,9 @@ const hex = (char: string): string => char.repeat(64)
 
 /** 部署段直通脚本：远端已装齐且版本一致（与 makeDeps 缺省版本对齐）——
  *  连接测试不关心装配细节时前置它，让流程直达启动段。九项事实一次探查返回。 */
-function deployReady(command: string): SshResult | undefined {
+function deployReady(command: string, dsh?: string): SshResult | undefined {
   if (command.includes('__NODE__')) {
-    return { code: 0, stdout: probeOutput(), stderr: '' }
+    return { code: 0, stdout: probeOutput(dsh === undefined ? {} : { dsh }), stderr: '' }
   }
   return undefined
 }
@@ -529,6 +529,9 @@ describe('RemoteEngine', () => {
         if (command.includes('__NODE__')) {
           return { code: 0, stdout: probeOutput({ dsh: '0.1.0' }), stderr: '' }
         }
+        if (command.startsWith('npm install -g')) {
+          return { code: 0, stdout: '__DSHBIN__/usr/local/bin/dsh\n__DSHV__0.1.7-rc.2\n', stderr: '' }
+        }
         if (command.includes('dsh plugin --profile') && command.includes(' add ')) {
           return {
             code: 0,
@@ -549,9 +552,90 @@ describe('RemoteEngine', () => {
       fake.calls.some(
         (call) =>
           call.command ===
-          'npm install -g \'@deepseek-ai/dsh@0.1.7-rc.2\' && echo __DSHBIN__"$(command -v dsh 2>/dev/null)"',
+          'npm install -g \'@deepseek-ai/dsh@0.1.7-rc.2\' && echo __DSHBIN__"$(command -v dsh 2>/dev/null)" && echo __DSHV__"$(dsh -V 2>&1)"',
       ),
     ).toBe(true)
+  })
+
+  it('connect 部署段：远端 dsh 由 pnpm 全局安装 → pnpm add -g 升级并读回 dsh -V', async () => {
+    const pnpmBin = '/home/u/.local/share/pnpm/bin'
+    const pnpmDsh = `${pnpmBin}/dsh`
+    makeEngine({
+      respond: (command) => {
+        if (command.includes('__NODE__')) {
+          return {
+            code: 0,
+            stdout: `${probeOutput({ dsh: '0.1.7-rc.1', dshBin: pnpmDsh })}__PNPMBIN__${pnpmBin}\n`,
+            stderr: '',
+          }
+        }
+        if (command.includes("pnpm add -g '@deepseek-ai/dsh@0.1.7-rc.2'")) {
+          return { code: 0, stdout: `__DSHBIN__${pnpmDsh}\n__DSHV__0.1.7-rc.2\n`, stderr: '' }
+        }
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    expect(
+      fake.calls.some((call) => call.command.startsWith("pnpm add -g '@deepseek-ai/dsh@0.1.7-rc.2'")),
+    ).toBe(true)
+    expect(fake.calls.some((call) => call.command.includes('npm install -g'))).toBe(false)
+    expect(engine.stateOf('dev-box').running?.machine.dsh).toBe('0.1.7-rc.2')
+  })
+
+  it('connect 部署段：安装命令成功但 dsh -V 仍是旧版本 → 显式报错、不进入启动段', async () => {
+    makeEngine({
+      respond: (command) => {
+        if (command.includes('__NODE__')) {
+          return { code: 0, stdout: probeOutput({ dsh: '0.1.0' }), stderr: '' }
+        }
+        if (command.startsWith('npm install -g')) {
+          return { code: 0, stdout: '__DSHBIN__/usr/local/bin/dsh\n__DSHV__0.1.0\n', stderr: '' }
+        }
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(() => engine.stateOf('dev-box').phase === 'error' && engine.stateOf('dev-box').op === null)
+    const state = engine.stateOf('dev-box')
+    expect(state.error).toMatchObject({ kind: 'remote-cmd-failed' })
+    expect(state.error?.message).toContain('dsh -V 仍为 0.1.0')
+    expect(state.error?.message).toContain('/usr/local/bin/dsh')
+    expect(state.error?.message).toContain('PATH 上可能有另一份 dsh 安装')
+    expect(fake.calls.some((call) => call.command.includes("grep -m1 '^dsh web: http'"))).toBe(false)
+  })
+
+  it('connect 部署段：远端原本未装 dsh → 安装后用读回的 dsh 路径生成单元', async () => {
+    makeEngine({
+      respond: (command) => {
+        if (command.includes('__NODE__')) {
+          return {
+            code: 0,
+            stdout: probeOutput({ dsh: 'bash: line 1: dsh: command not found', dshBin: '' }),
+            stderr: '',
+          }
+        }
+        if (command.startsWith('npm install -g')) {
+          return { code: 0, stdout: '__DSHBIN__/usr/local/bin/dsh\n__DSHV__0.1.7-rc.2\n', stderr: '' }
+        }
+        if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
+        return undefined
+      },
+    })
+    await engine.save(saveRequest())
+    engine.startConnect('dev-box')
+    await waitFor(
+      () => engine.stateOf('dev-box').phase === 'running' && engine.stateOf('dev-box').op === null,
+    )
+    const unit = fake.calls.find((call) => typeof call.stdin === 'string' && call.stdin.includes('[Unit]'))
+    expect(unit?.stdin).toContain('ExecStart="/usr/local/bin/dsh" --profile web')
   })
 
   it('connect 部署段：本机版本探测失败（null）→ 直接失败，不回退安装 latest', async () => {
@@ -1101,7 +1185,7 @@ describe('RemoteEngine', () => {
     makeEngine({
       localDshVersion: '0.2.0',
       respond: (command) => {
-        const ready = deployReady(command)
+        const ready = deployReady(command, '0.2.0')
         if (ready !== undefined) return ready
         if (command.includes('is-active')) {
           startCount += 1
@@ -1186,7 +1270,7 @@ describe('RemoteEngine', () => {
     makeEngine({
       localDshVersion: '0.2.0',
       respond: (command) => {
-        const ready = deployReady(command)
+        const ready = deployReady(command, '0.2.0')
         if (ready !== undefined) return ready
         if (command.includes('is-active')) {
           startCount += 1
@@ -2820,6 +2904,9 @@ describe('RemoteEngine', () => {
             // 0.1.7-rc.1 旧于 0.1.7-rc.2（同线 prerelease 逐标识比较）
             return { code: 0, stdout: probeOutput({ dsh: '0.1.7-rc.1' }), stderr: '' }
           }
+          if (command.startsWith('npm install -g')) {
+            return { code: 0, stdout: '__DSHBIN__/usr/local/bin/dsh\n__DSHV__0.1.7-rc.2\n', stderr: '' }
+          }
           if (command.includes("grep -m1 '^dsh web: http'")) return launchResult()
           return undefined
         },
@@ -2918,6 +3005,9 @@ describe('RemoteEngine', () => {
         respond: (command) => {
           const ready = deployReady(command)
           if (ready !== undefined) return ready
+          if (command.startsWith('npm install -g')) {
+            return { code: 0, stdout: '__DSHBIN__/usr/local/bin/dsh\n__DSHV__0.2.0\n', stderr: '' }
+          }
           if (command.includes('is-active')) {
             startCount += 1
             // 前两次 launch（连接 / 升级首查）单元 active 未变 → 复用候选；

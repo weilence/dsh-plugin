@@ -45,6 +45,7 @@ import { UNIT_NAME } from './service'
 import { readSshConfig } from './sshconfig'
 import { createSshTransport, SshFailure, mergedOutput, summarizeOutput, type SshTarget } from './ssh'
 import { decodeLocalOutput, resolveWindowsPnpm, windowsConsoleCodepage } from './localproc'
+import { readHostDshVersion } from './hostversion'
 import {
   CONNECT_PATH,
   DELETE_PATH,
@@ -92,22 +93,18 @@ async function probeTool(command: string, args: string[]): Promise<boolean> {
 // - 快照（/version 自报 + 远端实例身份判定）：模块加载时定格。远端实例进程里
 //   运行时读磁盘会被连接的部署段升级污染——报出「新版本」而进程跑着旧代码；
 //   模块加载即进程启动，此刻磁盘 = 加载的代码。取不到回 null。
-// - 现读（currentDshVersion，部署对齐目标 + 版本漂移基准）：getDshRuntimeVersion
-//   每次调用读盘，宿主磁盘不经本插件改动、无污染路径——本机升级 dsh 而宿主未
-//   重启时，现读让「远端可升级」立刻成立。读不到回 null，部署段据此中止——
+// - 现读（currentDshVersion，部署对齐目标 + 版本漂移基准）：readHostDshVersion
+//   每次调用从宿主入口解析 app-boot 包并现读盘，宿主磁盘不经本插件改动、无污染
+//   路径——本机升级 dsh 而宿主未重启时，现读让「远端可升级」立刻成立。读不到回
+//   null，部署段据此中止——
 //   不回退安装 latest 的论证见 engine ensureDeployed。
-const dshAppBoot: typeof import('@deepseek-ai/dsh-app-boot') | null =
-  await import('@deepseek-ai/dsh-app-boot').catch(() => null)
-
-const localDshVersion: string | null = dshAppBoot?.getDshRuntimeVersion() ?? null
+// 必须从宿主入口解析宿主那份 app-boot：本插件自己的 node_modules 可能是
+// workspace link 带来的旧 devDependency 副本（缘由见 hostversion.ts）。
+const hostEntry = process.argv[1]
+const localDshVersion: string | null = readHostDshVersion(hostEntry)
 
 async function currentDshVersion(): Promise<string | null> {
-  if (dshAppBoot === null) return null
-  try {
-    return dshAppBoot.getDshRuntimeVersion()
-  } catch {
-    return null
-  }
+  return readHostDshVersion(hostEntry)
 }
 
 /** 构建产物 lib/index.js 所在包根（lib 的上一级）。 */
