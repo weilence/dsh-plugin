@@ -61,8 +61,8 @@ export interface LaneDot {
   cx: number
   cy: number
   r: number
-  /** 填充色键；background 为底色盘——盖住穿过节点的线，随行底色走。 */
-  fill: LaneColor | 'background'
+  /** 填充色键；background 为不透明底色盘（盖住穿过节点的线），tint 为行高亮色调（叠在底色盘上与行底色一致）。 */
+  fill: LaneColor | 'background' | 'tint'
   /** 描边色键；none 为无描边。 */
   stroke: LaneColor | 'none'
   strokeWidth: number
@@ -256,7 +256,7 @@ export const parentCount = (row: GraphRow): number => (row.commit === null ? 1 :
  * 节点下半段加粗，指示泳道继续穿过子行）；次父连线从提交点水平伸出到该泳道左缘、再以 1/4 椭圆弧
  * 落到泳道中心的行底；重复出现的本提交泳道以圆弧并入提交点；换道的穿越线画圆角折线。
  * 节点：提交实心点；HEAD 实心点外加细环；合并提交小一号的实心点加外环；工作区 / 传出 / 传入是
- * 空心环（后两者虚线描边）。环与底色盘合为一枚 fill 走底色的描边圆，盖住穿过节点的线。
+ * 空心环（后两者虚线描边）。环形节点是不透明底色盘 + 描边环两枚圆：底色盘盖住穿过节点的线。
  */
 export function describeRow(row: GraphRow, expanded = false): RowShape {
   const { input: t, output: i, key } = row
@@ -315,16 +315,19 @@ export function describeRow(row: GraphRow, expanded = false): RowShape {
   const cx = x(r)
   // 节点取接入它那一段的颜色：有上半段用输入泳道的色（传入节点接 remote 色的泳道），没有则用下半段的
   const color = n !== -1 ? t[n]!.color : bottom
-  /** 底色盘与描边环合一的圆：fill 走底色、stroke 走泳道色。 */
-  const ring = (radius: number, dash?: string): LaneDot => ({
-    cx,
-    cy: MID,
-    r: radius,
-    fill: 'background',
-    stroke: color,
-    strokeWidth: THIN_STROKE,
-    ...(dash === undefined ? {} : { dash }),
-  })
+  /** 环形节点：一枚不透明底色盘盖住穿过节点的线，一枚描边环——fill 走行高亮色调，叠在底色盘上与行底色一致。 */
+  const ring = (radius: number, dash?: string): LaneDot[] => [
+    { cx, cy: MID, r: radius, fill: 'background', stroke: 'none', strokeWidth: 0 },
+    {
+      cx,
+      cy: MID,
+      r: radius,
+      fill: 'tint',
+      stroke: color,
+      strokeWidth: THIN_STROKE,
+      ...(dash === undefined ? {} : { dash }),
+    },
+  ]
   const dot = (radius: number): LaneDot => ({
     cx,
     cy: MID,
@@ -336,17 +339,17 @@ export function describeRow(row: GraphRow, expanded = false): RowShape {
   let dots: LaneDot[]
   switch (row.kind) {
     case 'head':
-      dots = [ring(DOT_RADIUS + 2), dot(DOT_RADIUS)]
+      dots = [...ring(DOT_RADIUS + 2), dot(DOT_RADIUS)]
       break
     case 'incoming':
     case 'outgoing':
-      dots = [ring(DOT_RADIUS + 0.5, VIRTUAL_DASH)]
+      dots = ring(DOT_RADIUS + 0.5, VIRTUAL_DASH)
       break
     case 'working-tree':
-      dots = [ring(DOT_RADIUS + 0.5)]
+      dots = ring(DOT_RADIUS + 0.5)
       break
     default:
-      dots = parents > 1 ? [ring(DOT_RADIUS + 1.5), dot(DOT_RADIUS - 1.5)] : [dot(DOT_RADIUS)]
+      dots = parents > 1 ? [...ring(DOT_RADIUS + 1.5), dot(DOT_RADIUS - 1.5)] : [dot(DOT_RADIUS)]
   }
   return { width: graphWidth(Math.max(t.length, i.length)), height: ROW_HEIGHT, paths, dots }
 }

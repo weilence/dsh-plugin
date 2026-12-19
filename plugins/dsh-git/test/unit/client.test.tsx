@@ -489,6 +489,54 @@ describe('Git 仓库标签体', () => {
     expect(filePaths(tree)).toHaveLength(4)
   })
 
+  it('展开读取不闪「读取中」：按下即预取；数据未到时行先高亮，说明行 200ms 后才出现，读到即换成文件行', async () => {
+    vi.useFakeTimers()
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const base = stubFetch()
+    let hold = false
+    const fetchMock = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === FILES_PATH && hold) await pending
+      return base(path, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    let tree!: ReactTestRenderer
+    await act(async () => {
+      tree = renderBody('/workspace')
+    })
+    const head = nodeOf(tree, 'head')
+    hold = true
+    // 按下即预取：还没松开，文件清单已在请求（松开后展开不再重复请求）
+    await act(async () => {
+      head.props.onMouseDown({ button: 0 })
+    })
+    expect(bodies(fetchMock, FILES_PATH)).toEqual([{ repo: '/workspace/alpha', hash: HEAD_HASH }])
+    expect(head.props['aria-expanded']).toBe(false)
+    // 展开：行立刻高亮，但说明行不出现；200ms 后仍未读到才出现
+    await act(async () => {
+      head.props.onClick({})
+    })
+    expect(head.props['aria-expanded']).toBe(true)
+    expect(texts(tree)).not.toContain(t('log.filesLoading'))
+    await act(async () => {
+      vi.advanceTimersByTime(199)
+    })
+    expect(texts(tree)).not.toContain(t('log.filesLoading'))
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(texts(tree)).toContain(t('log.filesLoading'))
+    expect(bodies(fetchMock, FILES_PATH)).toHaveLength(1)
+    // 读到即换成文件行
+    await act(async () => {
+      release()
+    })
+    expect(texts(tree)).not.toContain(t('log.filesLoading'))
+    expect(filePaths(tree)).toHaveLength(4)
+  })
+
   it('切换仓库下拉即改读对应仓库的提交', async () => {
     const fetchMock = stubFetch()
     vi.stubGlobal('fetch', fetchMock)

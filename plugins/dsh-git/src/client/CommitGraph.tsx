@@ -74,10 +74,13 @@ import {
 } from './graph'
 import type { FileLayout } from './fileLayout'
 import type { GitT } from './locales'
+import { useAfterMount } from './useAfterMount'
 import css from './CommitGraph.module.css'
 
 /** 树状文件清单每级目录的缩进（像素）。 */
 const TREE_INDENT = 12
+/** 展开节点后「读取中」说明行延迟出现的时间（毫秒）：本机 git 几十毫秒就读完，立刻画提示会闪一下。 */
+const LOADING_HINT_DELAY_MS = 200
 
 /** 悬停卡片的 portal 目标：卡片是视口级 fixed 覆盖面，必须挂在 body——留在面板
  *  树内会被 dock 泳道单元的 z-10 层叠上下文封顶，宿主在侧栏左缘的隐形拖拽把手
@@ -307,11 +310,13 @@ interface DeleteTarget {
 const refKind = (key: RefKey): 'branch' | 'remote' | 'tag' =>
   key.slice(0, key.indexOf('/')) as 'branch' | 'remote' | 'tag'
 
-/** 节点圆的类名：fill 与 stroke 各挂自己的色类——底色盘（fill）盖住穿过节点的线，描边（stroke）取泳道色。 */
+/** 节点圆的类名：.dot 挂悬停 / 展开放大；fill 与 stroke 各挂自己的类——底色盘 / 行高亮色调（fill）与泳道色描边互不干扰。 */
 function dotClass(dot: LaneDot): string {
-  const fill = dot.fill === 'background' ? css.dotBackground : LANE_CLASS[dot.fill]
+  const fill =
+    dot.fill === 'background' ? css.dotBackground : dot.fill === 'tint' ? css.dotTint : LANE_CLASS[dot.fill]
   const stroke = dot.stroke === 'none' ? null : LANE_CLASS[dot.stroke]
-  return stroke === null || stroke === fill ? fill : `${fill} ${stroke}`
+  const paint = stroke === null || stroke === fill ? fill : `${fill} ${stroke}`
+  return `${css.dot} ${paint}`
 }
 
 /** 泳道 SVG：几何来自 describeRow / describePlaceholder 纯函数。 */
@@ -785,6 +790,10 @@ export function CommitGraph({
                 onClick={(event) => {
                   if (canExpand(row)) toggle(row)
                 }}
+                onMouseDown={(event) => {
+                  // 按下即预取：按下到松开的一百来毫秒够本机 git 读完，展开时多半已有数据
+                  if (event.button === 0 && commit !== null) ensureFiles(commit.hash)
+                }}
                 onContextMenu={
                   commit === null ? undefined : (event) => openMenu(event, { kind: 'node', commit })
                 }
@@ -877,9 +886,7 @@ export function CommitGraph({
               </li>
               {open &&
                 (view === undefined || view.phase === 'loading' ? (
-                  <NoteLine indent={indent} placeholder={placeholder} role="status">
-                    {t('log.filesLoading')}
-                  </NoteLine>
+                  <LoadingLine indent={indent} placeholder={placeholder} t={t} />
                 ) : view.phase === 'failed' ? (
                   <NoteLine indent={indent} placeholder={placeholder} role="alert">
                     {view.error}
@@ -1019,6 +1026,15 @@ function NoteLine({
       </span>
     </li>
   )
+}
+
+/** 展开节点的「读取中」说明行：挂载超过 LOADING_HINT_DELAY_MS 才出现——等待期间行已高亮，点击的反馈不缺。 */
+function LoadingLine({ indent, placeholder, t }: { indent: number; placeholder: RowShape; t: GitT }) {
+  return useAfterMount(LOADING_HINT_DELAY_MS) ? (
+    <NoteLine indent={indent} placeholder={placeholder} role="status">
+      {t('log.filesLoading')}
+    </NoteLine>
+  ) : null
 }
 
 /** 子行：泳道占位在左、内容缩进到图宽；文件行悬停给增删统计（二进制给说明）。 */

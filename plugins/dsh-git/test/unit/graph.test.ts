@@ -17,6 +17,7 @@ import {
   VIRTUAL_DASH,
   WORKING_TREE_KEY,
   type GraphRow,
+  type LaneColor,
 } from '../../src/client/graph'
 
 function commit(
@@ -199,6 +200,19 @@ describe('提交图泳道布局（VS Code 输入 / 输出泳道模型）', () =>
 
 describe('行几何', () => {
   const MID = ROW_HEIGHT / 2
+  /** 环形节点的两枚圆：不透明底色盘（盖住穿过节点的线）+ 行高亮色调的描边环。 */
+  const ringDots = (r: number, stroke: LaneColor, dash?: string) => [
+    { cx: LANE_PITCH, cy: MID, r, fill: 'background', stroke: 'none', strokeWidth: 0 },
+    {
+      cx: LANE_PITCH,
+      cy: MID,
+      r,
+      fill: 'tint',
+      stroke,
+      strokeWidth: THIN_STROKE,
+      ...(dash === undefined ? {} : { dash }),
+    },
+  ]
 
   it('线性行：工作区节点只有下半段竖线与实线空心环；HEAD 行上下两段、实心点加外环；展开时下半段加粗', () => {
     const rows = layoutSwimlanes([commit('c3', ['c2']), commit('c2', [])], {
@@ -212,23 +226,15 @@ describe('行几何', () => {
     expect(shape.paths).toEqual([
       { d: `M ${LANE_PITCH} ${MID} V ${ROW_HEIGHT}`, color: 0, width: THIN_STROKE },
     ])
-    expect(shape.dots).toEqual([
-      {
-        cx: LANE_PITCH,
-        cy: MID,
-        r: DOT_RADIUS + 0.5,
-        fill: 'background',
-        stroke: 0,
-        strokeWidth: THIN_STROKE,
-      },
-    ])
+    expect(shape.dots).toEqual(ringDots(DOT_RADIUS + 0.5, 0))
     const head = describeRow(rows[1]!)
     expect(head.paths).toEqual([
       { d: `M ${LANE_PITCH} 0 V ${MID}`, color: 0, width: THIN_STROKE },
       { d: `M ${LANE_PITCH} ${MID} V ${ROW_HEIGHT}`, color: 0, width: THIN_STROKE },
     ])
     expect(head.dots.map((dot) => [dot.r, dot.fill, dot.stroke])).toEqual([
-      [DOT_RADIUS + 2, 'background', 0],
+      [DOT_RADIUS + 2, 'background', 'none'],
+      [DOT_RADIUS + 2, 'tint', 0],
       [DOT_RADIUS, 0, 'none'],
     ])
     const expanded = describeRow(rows[1]!, true)
@@ -254,7 +260,8 @@ describe('行几何', () => {
       { d: `M ${LANE_PITCH} ${MID} V ${ROW_HEIGHT}`, color: 0, width: THIN_STROKE },
     ])
     expect(merge.dots.map((dot) => [dot.r, dot.fill, dot.stroke])).toEqual([
-      [DOT_RADIUS + 1.5, 'background', 0],
+      [DOT_RADIUS + 1.5, 'background', 'none'],
+      [DOT_RADIUS + 1.5, 'tint', 0],
       [DOT_RADIUS - 1.5, 0, 'none'],
     ])
     const base = describeRow(rows[2]!)
@@ -303,17 +310,7 @@ describe('行几何', () => {
       showOutgoing: true,
       ahead: 1,
     })
-    expect(describeRow(rows[0]!).dots).toEqual([
-      {
-        cx: LANE_PITCH,
-        cy: MID,
-        r: DOT_RADIUS + 0.5,
-        fill: 'background',
-        stroke: 0,
-        strokeWidth: THIN_STROKE,
-        dash: VIRTUAL_DASH,
-      },
-    ])
+    expect(describeRow(rows[0]!).dots).toEqual(ringDots(DOT_RADIUS + 0.5, 0, VIRTUAL_DASH))
     const incoming = layoutSwimlanes(
       [
         commit('x', ['r1']),
@@ -323,17 +320,7 @@ describe('行几何', () => {
       ],
       { ...plain, head: 'c3', upstream: 'origin/main', showIncoming: true, behind: 1 },
     )
-    expect(describeRow(incoming[1]!).dots).toEqual([
-      {
-        cx: LANE_PITCH,
-        cy: MID,
-        r: DOT_RADIUS + 0.5,
-        fill: 'background',
-        stroke: 'remote',
-        strokeWidth: THIN_STROKE,
-        dash: VIRTUAL_DASH,
-      },
-    ])
+    expect(describeRow(incoming[1]!).dots).toEqual(ringDots(DOT_RADIUS + 0.5, 'remote', VIRTUAL_DASH))
   })
 
   it('子行占位：节点输出泳道的竖线穿过，节点所在泳道加粗', () => {

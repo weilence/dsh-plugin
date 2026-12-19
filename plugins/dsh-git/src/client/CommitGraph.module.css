@@ -103,17 +103,47 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* 环形节点（HEAD / 虚线节点 / 合并）的底色盘盖住穿过节点的线：随行底色走——面板底、悬停、展开三态 */
+/* 环形节点下的底色盘盖住穿过节点的线：恒为面板底色、不透明，不随行高亮变体走——
+ * 悬停 / 展开的高亮色是半透明色，跟着变会让线从环里透出来 */
 .dotBackground {
   fill: var(--dsw-alias-bg-base);
 }
 
-.node:hover .dotBackground {
+.dotTint {
+  fill: transparent;
+}
+
+/* 描边环的 fill：悬停 / 展开时填行底色的增量色，叠在底色盘上与行底色合成一致 */
+.node:hover .dotTint {
   fill: var(--dsw-alias-interactive-bg-hover);
 }
 
-.node[aria-expanded='true'] .dotBackground {
+.node[aria-expanded='true'] .dotTint {
   fill: var(--dsw-alias-interactive-bg-active);
+}
+
+/* 节点圆：行悬停 / 展开时整体放大——底色盘、描边环、实心点一起缩放，仍同心；以自身圆心为缩放原点 */
+.dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 120ms ease-out,
+    fill 120ms ease-out;
+}
+
+.node:hover .dot,
+.node[aria-expanded='true'] .dot {
+  transform: scale(1.2);
+}
+
+/* 虚拟节点（工作区 / 传出 / 传入）悬停 / 展开时，空心环内填泳道色淡底——细环单靠放大不够明显 */
+.node:is(:hover, [aria-expanded='true']):is(
+    [data-kind='working-tree'],
+    [data-kind='outgoing'],
+    [data-kind='incoming']
+  )
+  .dotTint {
+  fill: color-mix(in srgb, currentColor 22%, var(--dsw-alias-interactive-bg-hover));
 }
 
 .label {
