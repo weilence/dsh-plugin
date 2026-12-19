@@ -1,14 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { GitCommitInfo } from '../../src/shared'
+import type { GitCommitInfo, GitRefs } from '../../src/shared'
 import {
   AUTHOR_TONE_COUNT,
   authorInitials,
   authorTone,
   buildFileTree,
-  commitTone,
-  commitType,
   compareFilePaths,
-  filterCommits,
+  groupBadges,
   refOptions,
 } from '../../src/client/commits'
 
@@ -28,23 +26,58 @@ function commit(overrides: Partial<GitCommitInfo> = {}): GitCommitInfo {
   }
 }
 
-describe('提交类型徽标', () => {
-  it('解析 conventional 前缀，大小写与 scope / 破坏标记不敏感；非规范主题不猜', () => {
-    expect(commitType('feat: 新增面板')).toBe('feat')
-    expect(commitType('FIX(git)!: 修复解析')).toBe('fix')
-    expect(commitType('refactor(client): 收窄 props')).toBe('refactor')
-    expect(commitType('feature: 不是规范类型')).toBeNull()
-    expect(commitType('add feature')).toBeNull()
-    expect(commitType('feat(x):冒号后无空格')).toBeNull()
+describe('引用徽标', () => {
+  const full = commit({
+    branches: ['dev', 'main'],
+    headBranch: 'main',
+    remotes: ['origin/main', 'origin/dev'],
+    tags: ['v1', 'v2'],
   })
 
-  it('tone 映射：feat 蓝、fix 绿、perf 琥珀、revert 红，其余中性', () => {
-    expect(commitTone('feat')).toBe('info')
-    expect(commitTone('fix')).toBe('success')
-    expect(commitTone('perf')).toBe('warning')
-    expect(commitTone('revert')).toBe('danger')
-    expect(commitTone('docs')).toBe('neutral')
-    expect(commitTone('chore')).toBe('neutral')
+  it('第一个着色引用（HEAD 分支）出完整徽标；上游分支单独成组；无色调引用按图标分组计数，默认不显示', () => {
+    expect(groupBadges(full, 'origin/main', 'filter')).toEqual([
+      { icon: 'branch', tone: 'head', name: 'main', count: 1 },
+      { icon: 'remote', tone: 'remote', name: undefined, count: 1 },
+    ])
+    expect(groupBadges(full, 'origin/main', 'all')).toEqual([
+      { icon: 'branch', tone: 'head', name: 'main', count: 1 },
+      { icon: 'remote', tone: 'remote', name: undefined, count: 1 },
+      { icon: 'branch', tone: undefined, name: undefined, count: 1 },
+      { icon: 'remote', tone: undefined, name: undefined, count: 1 },
+      { icon: 'tag', tone: undefined, name: undefined, count: 2 },
+    ])
+    expect(groupBadges(full, 'origin/main', 'off')).toEqual([])
+  })
+
+  it('没有着色引用时不设完整徽标；没有上游时远端引用也无色调', () => {
+    expect(groupBadges(commit({ branches: ['dev'], tags: ['v1'] }), undefined, 'all')).toEqual([
+      { icon: 'branch', tone: undefined, name: undefined, count: 1 },
+      { icon: 'tag', tone: undefined, name: undefined, count: 1 },
+    ])
+    expect(groupBadges(commit({ branches: ['dev'], tags: ['v1'] }), undefined, 'filter')).toEqual([])
+    expect(groupBadges(commit({ branches: ['main'], headBranch: 'main' }), undefined, 'filter')).toEqual([
+      { icon: 'branch', tone: 'head', name: 'main', count: 1 },
+    ])
+  })
+})
+
+describe('引用筛选选项', () => {
+  it('本地分支（HEAD 置顶）→ 远端 → 标签，保持 host 给出的字母序', () => {
+    const refs: GitRefs = {
+      branches: ['dev', 'main'],
+      remotes: ['origin/dev', 'origin/main'],
+      tags: ['v1', 'v2'],
+    }
+    expect(refOptions(refs, 'main')).toEqual([
+      { id: 'branch/main', label: 'main' },
+      { id: 'branch/dev', label: 'dev' },
+      { id: 'remote/origin/dev', label: 'origin/dev' },
+      { id: 'remote/origin/main', label: 'origin/main' },
+      { id: 'tag/v1', label: 'v1' },
+      { id: 'tag/v2', label: 'v2' },
+    ])
+    expect(refOptions(refs, undefined)[0]).toEqual({ id: 'branch/dev', label: 'dev' })
+    expect(refOptions({ branches: [], remotes: [], tags: [] }, 'main')).toEqual([])
   })
 })
 
@@ -94,51 +127,6 @@ describe('文件排序', () => {
     // 空清单 → 空树；无目录的路径直接是根级文件
     expect(buildFileTree([])).toEqual([])
     expect(shape(buildFileTree([{ path: 'a.txt' }]))).toEqual(['f:a.txt'])
-  })
-})
-
-describe('引用筛选', () => {
-  const commits = [
-    commit({ hash: 'a' + '0'.repeat(39), subject: 'feat: one', branches: ['dev'], tags: ['v2'] }),
-    commit({
-      hash: 'b' + '0'.repeat(39),
-      subject: 'fix: two',
-      branches: ['main'],
-      remotes: ['origin/dev'],
-      tags: ['v1'],
-    }),
-    commit({
-      hash: 'c' + '0'.repeat(39),
-      subject: 'chore: three',
-      authorName: 'Han Meimei',
-      authorEmail: 'han@example.com',
-    }),
-  ]
-
-  it('选项去重：本地分支（HEAD 置顶）→ 远端 → 标签，各按字母序', () => {
-    expect(refOptions(commits, 'main')).toEqual([
-      { id: 'branch/main', label: 'main' },
-      { id: 'branch/dev', label: 'dev' },
-      { id: 'remote/origin/dev', label: 'origin/dev' },
-      { id: 'tag/v1', label: 'v1' },
-      { id: 'tag/v2', label: 'v2' },
-    ])
-    expect(refOptions(commits, undefined)[0]).toEqual({ id: 'branch/dev', label: 'dev' })
-  })
-
-  it('搜索匹配主题 / 作者 / 哈希（不区分大小写），引用按命名空间匹配，两者取交集', () => {
-    expect(filterCommits(commits, { query: 'FIX', ref: null }).map((c) => c.subject)).toEqual(['fix: two'])
-    expect(filterCommits(commits, { query: 'meimei', ref: null }).map((c) => c.subject)).toEqual([
-      'chore: three',
-    ])
-    expect(filterCommits(commits, { query: 'B000', ref: null }).map((c) => c.subject)).toEqual(['fix: two'])
-    expect(filterCommits(commits, { query: '  ', ref: null })).toHaveLength(3)
-    expect(filterCommits(commits, { query: '', ref: 'branch/dev' }).map((c) => c.subject)).toEqual([
-      'feat: one',
-    ])
-    expect(filterCommits(commits, { query: '', ref: 'tag/v1' }).map((c) => c.subject)).toEqual(['fix: two'])
-    expect(filterCommits(commits, { query: 'fix', ref: 'tag/v1' })).toHaveLength(1)
-    expect(filterCommits(commits, { query: 'feat', ref: 'tag/v1' })).toHaveLength(0)
   })
 })
 

@@ -3,12 +3,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+// Type-only：shell.overlay 槽位契约（PropsRuntime 的 SlotMap 声明合并）。
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import { ResidentNoticeSlotEntry } from '@dsh-plugins/client-ui'
 import { ConfigSection } from './client/ConfigSection'
 import { GuideArtworkGit } from './client/GuideArtworkGit'
+import { notices } from './client/notices'
 import { getPlacement, subscribePlacement } from './client/placement'
 import { ReposBody, type ReposBodyInjected } from './client/ReposBody'
 import { en, NS, zh } from './client/locales'
@@ -129,6 +133,18 @@ export function apply(ctx: Context): void {
         locale: NS,
       },
       ConfigSection,
+    ),
+  )
+  // 写操作（检出 / 建分支 / 建标签 / 摘取 / 删除）的一次性反馈：面板内不渲染 Toast，
+  // 由 shell.overlay 常驻显示点订阅播放，标签卸载后横幅仍能播完
+  ctx.slots.inject('shell.overlay', () =>
+    ctx.slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'dsh-git.notices',
+        inject: () => ({ relay: notices }),
+      },
+      ResidentNoticeSlotEntry,
     ),
   )
 }

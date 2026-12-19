@@ -1,25 +1,21 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import type {
-  GitCommitFiles,
-  GitCommitInfo,
-  GitFileChange,
-  GitLog,
-  GitStatusLetter,
-  GitWorkingTree,
-  GitWorkingTreeFile,
+import {
+  refToRevision,
+  type GitCommitFiles,
+  type GitCommitInfo,
+  type GitFileChange,
+  type GitLog,
+  type GitRefs,
+  type GitStatusLetter,
+  type GitSyncRequest,
+  type GitWorkingTree,
+  type GitWorkingTreeFile,
+  type RefKey,
 } from './shared'
-
-const exec = promisify(execFile)
+import { NoCommitsError, runGit } from './git'
 
 // 字段/记录分隔符用 C0 控制字符，subject 与正文里的可见字符（含换行）不会与之冲突
 const LOG_FORMAT = '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e'
 const REF_FORMAT = '--format=%(HEAD)%00%(refname)%00%(objectname)'
-const GIT_TIMEOUT_MS = 10_000
-const MAX_BUFFER = 8 * 1024 * 1024
-
-/** 空仓库：git log 在没有任何提交时以非零退出，语义上是空结果而非错误。 */
-class NoCommitsError extends Error {}
 
 interface RefLine {
   short: string
@@ -34,33 +30,6 @@ const REF_NAMESPACES = {
   remote: 'refs/remotes/',
   tag: 'refs/tags/',
 } as const
-
-// 只读查询不加索引锁，避免无谓的 .git/index 写入
-function gitEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
-}
-
-function firstLine(text: string): string {
-  return text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? text.trim()
-}
-
-async function runGit(repo: string, args: readonly string[]): Promise<string> {
-  try {
-    const { stdout } = await exec('git', ['-C', repo, ...args], {
-      encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: MAX_BUFFER,
-      env: gitEnv(),
-    })
-    return stdout
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'ENOENT') throw new Error('git 不可用：PATH 中未找到 git 可执行文件')
-    const stderr = (error as { stderr?: string } | null)?.stderr ?? ''
-    if (stderr.includes('does not have any commits yet')) throw new NoCommitsError()
-    throw new Error(firstLine(stderr) || (error instanceof Error ? error.message : String(error)))
-  }
-}
 
 function parseLog(output: string) {
   const commits: {
@@ -89,8 +58,9 @@ function parseLog(output: string) {
   return commits
 }
 
-function parseRefs(output: string): Map<string, RefLine[]> {
+function parseRefs(output: string): { byHash: Map<string, RefLine[]>; refs: GitRefs } {
   const byHash = new Map<string, RefLine[]>()
+  const refs: GitRefs = { branches: [], remotes: [], tags: [] }
   for (const raw of output.split(/\r?\n/)) {
     const line = raw.trim()
     if (line.length === 0) continue
@@ -108,31 +78,82 @@ function parseRefs(output: string): Map<string, RefLine[]> {
     const bucket = byHash.get(hash)
     if (bucket === undefined) byHash.set(hash, [ref])
     else bucket.push(ref)
+    if (kind === 'branch') refs.branches.push(short)
+    else if (kind === 'remote') refs.remotes.push(short)
+    else refs.tags.push(short)
   }
-  return byHash
+  return { byHash, refs }
+}
+
+/** HEAD 指向的提交：空仓库（ unborn 分支）没有 HEAD 提交，返回 null；git 缺失原样抛出。 */
+async function resolveHead(repo: string): Promise<string | null> {
+  try {
+    const output = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    return output.trim() || null
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('git 不可用')) throw error
+    return null
+  }
+}
+
+/** 提交图的读取窗口：skip / limit 分页，query 匹配信息或作者，ref 限定为该引用的祖先链。 */
+export interface GitLogQuery {
+  skip?: number
+  limit?: number
+  query?: string
+  ref?: RefKey | null
 }
 
 /**
- * 读取仓库的提交图：git log 给拓扑序的提交与父链接，for-each-ref 给精确分类的
- * 分支 / 远端 / 标签及 HEAD 标记，两者在提交哈希上合并。
+ * 读取仓库的提交图一页：git log 给拓扑序的提交与父链接，for-each-ref 给精确分类的
+ * 分支 / 远端 / 标签及 HEAD 标记，两者在提交哈希上合并；refs 与 head 随每页返回，与分页无关。
+ * 搜索词以固定字符串匹配提交信息（主题 / 正文）或作者、不区分大小写——git 把 `--grep` 与
+ * `--author` 限定为「同时满足」（实证），「信息或作者」要两路各查一次按哈希去重合并
+ * （VS Code 同款）：两路各自分页，作者匹配在前。
  */
-export async function readGitLog(repo: string, limit: number): Promise<GitLog> {
-  let logOutput: string
+export async function readGitLog(repo: string, query: GitLogQuery = {}): Promise<GitLog> {
+  const skip = query.skip ?? 0
+  const limit = query.limit ?? 50
+  const search = query.query?.trim() ?? ''
+  const paging = [`--skip=${skip}`, '-n', String(limit + 1)]
+  const scope = query.ref ? [refToRevision(query.ref)] : ['--all']
+  const matches = search.length === 0 ? [undefined] : [`--author=${search}`, `--grep=${search}`]
+  let pages: string[]
   let refOutput: string
+  let head: string | null
   try {
-    ;[logOutput, refOutput] = await Promise.all([
-      runGit(repo, ['log', '--topo-order', '--all', '-n', String(limit + 1), LOG_FORMAT]),
+    ;[pages, refOutput, head] = await Promise.all([
+      Promise.all(
+        matches.map((match) =>
+          runGit(repo, [
+            'log',
+            '--topo-order',
+            ...scope,
+            ...paging,
+            LOG_FORMAT,
+            ...(match === undefined ? [] : ['--fixed-strings', '--regexp-ignore-case', match]),
+          ]),
+        ),
+      ),
       runGit(repo, ['for-each-ref', REF_FORMAT, 'refs/heads', 'refs/remotes', 'refs/tags']),
+      resolveHead(repo),
     ])
   } catch (error) {
-    if (error instanceof NoCommitsError) return { commits: [], truncated: false }
+    if (error instanceof NoCommitsError)
+      return { commits: [], hasMore: false, head: null, refs: { branches: [], remotes: [], tags: [] } }
     throw error
   }
-  const parsed = parseLog(logOutput)
-  const refs = parseRefs(refOutput)
+  // 多路合并：按哈希去重（先出现者保留顺序）
+  const seen = new Set<string>()
+  const parsed = pages.flatMap(parseLog).filter((commit) => {
+    if (seen.has(commit.hash)) return false
+    seen.add(commit.hash)
+    return true
+  })
+  const { byHash, refs } = parseRefs(refOutput)
   const commits: GitCommitInfo[] = parsed.slice(0, limit).map((commit) => {
     const decorated: GitCommitInfo = { ...commit, branches: [], remotes: [], tags: [] }
-    for (const ref of refs.get(commit.hash) ?? []) {
+    for (const ref of byHash.get(commit.hash) ?? []) {
       if (ref.kind === 'branch') decorated.branches.push(ref.short)
       else if (ref.kind === 'remote') decorated.remotes.push(ref.short)
       else decorated.tags.push(ref.short)
@@ -140,13 +161,13 @@ export async function readGitLog(repo: string, limit: number): Promise<GitLog> {
     }
     return decorated
   })
-  return { commits, truncated: parsed.length > limit }
+  return { commits, hasMore: parsed.length > limit, head, refs }
 }
 
 const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.*)$/
 
-/** 解析 `git show --numstat -z`：每条记录一个 NUL 字段（`增\t删\t路径`），重命名
- *  记录路径为空、后跟旧路径与新路径两个 NUL 字段（实证顺序：old 在前）。 */
+/** 解析 `git show --numstat -z` / `git diff --numstat -z`：每条记录一个 NUL 字段（`增\t删\t路径`），
+ *  重命名记录路径为空、后跟旧路径与新路径两个 NUL 字段（实证顺序：old 在前）。 */
 function parseNumstat(output: string): Map<string, { added?: number; deleted?: number; oldPath?: string }> {
   const byPath = new Map<string, { added?: number; deleted?: number; oldPath?: string }>()
   const fields = output.split('\0')
@@ -167,8 +188,8 @@ function parseNumstat(output: string): Map<string, { added?: number; deleted?: n
   return byPath
 }
 
-/** 解析 `git show --raw -z`：`:<mode> <mode> <sha> <sha> <状态>` 头 + 路径字段；R/C
- *  状态后跟旧路径与新路径（old 在前）。状态字母折并：T 并入 modified，C 并入 renamed。 */
+/** 解析 `git show --raw -z` / `git diff --raw -z`：`:<mode> <mode> <sha> <sha> <状态>` 头 + 路径字段；
+ *  R/C 状态后跟旧路径与新路径（old 在前）。状态字母折并：T 并入 modified，C 并入 renamed。 */
 function parseRawStatus(output: string): Map<string, GitFileChange['status']> {
   const byPath = new Map<string, GitFileChange['status']>()
   const fields = output.split('\0')
@@ -198,25 +219,55 @@ function parseRawStatus(output: string): Map<string, GitFileChange['status']> {
   return byPath
 }
 
-/**
- * 读取单个提交的文件变更：numstat 给行数（二进制为 `-`），raw 给状态字母，按新路径
- * 合并；`--first-parent` 使合并提交展示相对第一父提交的变更（即合入的内容）。
- */
-export async function readCommitFiles(repo: string, hash: string): Promise<GitCommitFiles> {
-  const [numstatOutput, rawOutput] = await Promise.all([
-    runGit(repo, ['show', '--first-parent', '--numstat', '-z', '--format=', hash]),
-    runGit(repo, ['show', '--first-parent', '--raw', '-z', '--format=', hash]),
-  ])
+/** numstat + raw 两路输出按新路径合并成文件变更清单。 */
+function mergeFiles(numstatOutput: string, rawOutput: string): GitFileChange[] {
   const counts = parseNumstat(numstatOutput)
   const statuses = parseRawStatus(rawOutput)
-  const files: GitFileChange[] = [...counts.entries()].map(([path, count]) => {
+  return [...counts.entries()].map(([path, count]) => {
     const file: GitFileChange = { path, status: statuses.get(path) ?? 'modified' }
     if (count.added !== undefined) file.added = count.added
     if (count.deleted !== undefined) file.deleted = count.deleted
     if (count.oldPath !== undefined) file.oldPath = count.oldPath
     return file
   })
-  return { hash, files }
+}
+
+/**
+ * 读取一个提交相对基准的文件变更：numstat 给行数（二进制为 `-`），raw 给状态字母。
+ * 基准缺省时相对第一父提交（`--first-parent`，合并提交即合入内容；根提交相对空树）。
+ */
+export async function readCommitFiles(repo: string, hash: string, base?: string): Promise<GitCommitFiles> {
+  // 基准缺省：show 某提交（相对第一父提交）；给了基准：两提交之间的 diff
+  const command = (format: string): string[] =>
+    base === undefined
+      ? ['show', '--first-parent', format, '-z', '--format=', hash]
+      : ['diff', format, '-z', base, hash]
+  const [numstatOutput, rawOutput] = await Promise.all([
+    runGit(repo, command('--numstat')),
+    runGit(repo, command('--raw')),
+  ])
+  const files = mergeFiles(numstatOutput, rawOutput)
+  return base === undefined ? { hash, files } : { hash, base, files }
+}
+
+/** 传入 / 传出的差异清单：本地 HEAD 与上游分支的合并基为基准，各自相对合并基的变更。 */
+export async function readSyncChanges(
+  repo: string,
+  request: Omit<GitSyncRequest, 'repo'>,
+): Promise<GitCommitFiles> {
+  // 不加 --quiet：上游分支不存在时让 git 的 stderr（needed a single revision）原样带出
+  const [local, remote] = await Promise.all([
+    runGit(repo, ['rev-parse', '--verify', 'HEAD']),
+    runGit(repo, ['rev-parse', '--verify', request.upstream]),
+  ])
+  if (local.trim().length === 0 || remote.trim().length === 0) throw new Error('无法解析本地 HEAD 或上游分支')
+  const base = (await runGit(repo, ['merge-base', local.trim(), remote.trim()])).trim()
+  const hash = request.direction === 'incoming' ? remote.trim() : local.trim()
+  const [numstatOutput, rawOutput] = await Promise.all([
+    runGit(repo, ['diff', '--numstat', '-z', base, hash]),
+    runGit(repo, ['diff', '--raw', '-z', base, hash]),
+  ])
+  return { hash, base, files: mergeFiles(numstatOutput, rawOutput) }
 }
 
 /** wire 字母集；porcelain v2 的 `T`（类型变更）并入 M，`.`（v2 的未修改）/ 空格为 null。 */

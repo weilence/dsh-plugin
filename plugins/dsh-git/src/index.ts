@@ -5,16 +5,19 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
-import { readCommitFiles, readGitLog, readWorkingTree } from './log'
+import { InvalidRefNameError, isHash, isRefKey, runGitAction } from './actions'
+import { readCommitFiles, readGitLog, readSyncChanges, readWorkingTree } from './log'
 import { scanGitRepositories } from './scan'
 import {
-  DEFAULT_LOG_LIMIT,
+  ACTION_PATH,
   FILES_PATH,
   GIT_HEADER,
   LOG_PATH,
-  MAX_LOG_LIMIT,
+  MAX_PAGE_SIZE,
   REPOS_PATH,
   STATUS_PATH,
+  SYNC_PATH,
+  type GitAction,
 } from './shared'
 
 export const inject = ['webServer']
@@ -39,11 +42,57 @@ async function existingDirectory(value: unknown, field: string): Promise<string>
   return dir
 }
 
-function logLimit(value: unknown): number {
-  if (value === undefined) return DEFAULT_LOG_LIMIT
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_LOG_LIMIT)
-    throw new HttpError(400, `limit 必须是 1 到 ${MAX_LOG_LIMIT} 的整数`)
+function optionalCount(value: unknown, field: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)
+    throw new HttpError(400, `${field} 必须是 ${min} 到 ${max} 的整数`)
   return value
+}
+
+function optionalText(value: unknown, field: string, max: number): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > max)
+    throw new HttpError(400, `${field} 必须是不超过 ${max} 字符的文本`)
+  return value
+}
+
+function optionalRef(value: unknown, field: string) {
+  if (value === undefined) return undefined
+  if (!isRefKey(value)) throw new HttpError(400, `缺少有效的 ${field}`)
+  return value
+}
+
+function hashField(value: unknown, field: string): string {
+  if (!isHash(value)) throw new HttpError(400, `缺少有效的 ${field}`)
+  return value
+}
+
+function nameField(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 200 || value.startsWith('-'))
+    throw new HttpError(400, '缺少有效的 name')
+  return value
+}
+
+/** 写操作的参数按类型逐一校验；名称的引用规则交给 git check-ref-format（见 actions.ts）。 */
+function parseAction(value: unknown): GitAction {
+  if (typeof value !== 'object' || value === null) throw new HttpError(400, '缺少有效的 action')
+  const action = value as Record<string, unknown>
+  switch (action.type) {
+    case 'checkoutDetached':
+    case 'cherryPick':
+      return { type: action.type, hash: hashField(action.hash, 'hash') }
+    case 'checkoutRef':
+      return { type: action.type, ref: optionalRef(action.ref, 'ref')! }
+    case 'createBranch':
+    case 'createTag':
+      return { type: action.type, name: nameField(action.name), hash: hashField(action.hash, 'hash') }
+    case 'deleteRef': {
+      if (typeof action.force !== 'boolean') throw new HttpError(400, '缺少有效的 force')
+      return { type: action.type, ref: optionalRef(action.ref, 'ref')!, force: action.force }
+    }
+    default:
+      throw new HttpError(400, '未知的 action 类型')
+  }
 }
 
 export function apply(ctx: Context): void {
@@ -60,7 +109,13 @@ export function apply(ctx: Context): void {
     method: 'POST',
     header: GIT_HEADER,
     ...GUARD,
-    handle: async ({ body }) => readGitLog(await existingDirectory(body.repo, 'repo'), logLimit(body.limit)),
+    handle: async ({ body }) =>
+      readGitLog(await existingDirectory(body.repo, 'repo'), {
+        skip: optionalCount(body.skip, 'skip', 0, 1_000_000),
+        limit: optionalCount(body.limit, 'limit', 1, MAX_PAGE_SIZE),
+        query: optionalText(body.query, 'query', 200),
+        ref: optionalRef(body.ref, 'ref'),
+      }),
   })
 
   registerBridgeRoute(ctx, {
@@ -70,9 +125,25 @@ export function apply(ctx: Context): void {
     ...GUARD,
     handle: async ({ body }) => {
       const repo = await existingDirectory(body.repo, 'repo')
-      if (typeof body.hash !== 'string' || !/^[0-9a-f]{4,40}$/i.test(body.hash))
-        throw new HttpError(400, '缺少有效的 hash')
-      return readCommitFiles(repo, body.hash)
+      const hash = hashField(body.hash, 'hash')
+      if (body.base === undefined) return readCommitFiles(repo, hash)
+      return readCommitFiles(repo, hash, hashField(body.base, 'base'))
+    },
+  })
+
+  registerBridgeRoute(ctx, {
+    path: SYNC_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => {
+      const repo = await existingDirectory(body.repo, 'repo')
+      const direction = body.direction
+      if (direction !== 'incoming' && direction !== 'outgoing')
+        throw new HttpError(400, '缺少有效的 direction')
+      if (typeof body.upstream !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(body.upstream))
+        throw new HttpError(400, '缺少有效的 upstream')
+      return readSyncChanges(repo, { direction, upstream: body.upstream })
     },
   })
 
@@ -82,5 +153,24 @@ export function apply(ctx: Context): void {
     header: GIT_HEADER,
     ...GUARD,
     handle: async ({ body }) => readWorkingTree(await existingDirectory(body.repo, 'repo')),
+  })
+
+  registerBridgeRoute(ctx, {
+    path: ACTION_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => {
+      const repo = await existingDirectory(body.repo, 'repo')
+      const action = parseAction(body.action)
+      try {
+        await runGitAction(repo, action)
+      } catch (error) {
+        // 名称不合引用规则是客户端可修正的输入错误，其余 git 失败原样 500 带 stderr 首行
+        if (error instanceof InvalidRefNameError) throw new HttpError(400, error.message)
+        throw error
+      }
+      return { ok: true }
+    },
   })
 }

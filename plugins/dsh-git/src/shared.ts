@@ -1,11 +1,14 @@
 export const REPOS_PATH = '/plugins/dsh-git/repos'
 export const LOG_PATH = '/plugins/dsh-git/log'
 export const FILES_PATH = '/plugins/dsh-git/files'
+export const SYNC_PATH = '/plugins/dsh-git/sync'
 export const STATUS_PATH = '/plugins/dsh-git/status'
+export const ACTION_PATH = '/plugins/dsh-git/action'
 export const GIT_HEADER = 'x-dsh-git'
 
-export const DEFAULT_LOG_LIMIT = 500
-export const MAX_LOG_LIMIT = 1000
+/** 提交图分页：每页条数默认 50（VS Code 同款），单次请求上限 1000。 */
+export const DEFAULT_PAGE_SIZE = 50
+export const MAX_PAGE_SIZE = 1000
 
 /** 仓库形态：.git 目录（standard）、.git 文件指向外部 git 目录（linked，worktree / 子模块）、裸仓库（bare）。 */
 export type GitRepoKind = 'standard' | 'linked' | 'bare'
@@ -59,15 +62,46 @@ export interface GitCommitInfo {
   tags: string[]
 }
 
+/** 仓库的全部引用（for-each-ref，按 refname 排序）：引用筛选的选项来源，与分页无关。 */
+export interface GitRefs {
+  branches: string[]
+  remotes: string[]
+  tags: string[]
+}
+
+/** 引用键：带命名空间前缀，分支与标签同名时不混淆；host 侧映射为完整 refname。 */
+export type RefKey = `branch/${string}` | `remote/${string}` | `tag/${string}`
+
+/** 引用键对应的完整 refname（git 修订名）。 */
+export function refToRevision(key: RefKey): string {
+  const kind = key.slice(0, key.indexOf('/'))
+  const name = key.slice(key.indexOf('/') + 1)
+  return kind === 'branch'
+    ? `refs/heads/${name}`
+    : kind === 'remote'
+      ? `refs/remotes/${name}`
+      : `refs/tags/${name}`
+}
+
 export interface GitLog {
   commits: GitCommitInfo[]
-  /** 超出 limit 的提交未包含。 */
-  truncated: boolean
+  /** 本次窗口之外还有提交（分页未到底）。 */
+  hasMore: boolean
+  /** HEAD 指向的提交（完整哈希）；空仓库为 null。 */
+  head: string | null
+  refs: GitRefs
 }
 
 export interface GitLogRequest {
   repo: string
+  /** 跳过的提交数（已加载的条数）。 */
+  skip?: number
+  /** 最多返回的提交数。 */
   limit?: number
+  /** 搜索词：匹配提交信息（主题 / 正文）或作者，不区分大小写；空白等同无搜索。 */
+  query?: string
+  /** 引用筛选：只看该引用的祖先链；缺省看全部引用。 */
+  ref?: RefKey
 }
 
 export interface GitFileChange {
@@ -84,15 +118,48 @@ export interface GitFileChange {
 
 export interface GitCommitFiles {
   hash: string
+  /** 对比基准（传入 / 传出节点的合并基）；普通提交缺省（相对第一父提交）。 */
+  base?: string
   files: GitFileChange[]
 }
 
 export interface GitCommitFilesRequest {
   repo: string
   hash: string
+  /** 对比基准提交；缺省按第一父提交（合并提交即合入内容）。 */
+  base?: string
 }
 
-/** 工作区文件某一列的状态字母（git 惯用记号，跨语言不翻译）；U 为未合并（冲突）。 */
+/** 传入 / 传出：本地 HEAD 与上游分支之间的差异文件清单（相对合并基）。 */
+export interface GitSyncRequest {
+  repo: string
+  /** incoming = 上游有而本地没有的变更；outgoing = 本地有而上游没有的变更。 */
+  direction: 'incoming' | 'outgoing'
+  /** 上游分支（含 remote 名，如 origin/main）。 */
+  upstream: string
+}
+
+/** 写操作（右键菜单）：全部 spawn git，名称经 check-ref-format 校验。 */
+export type GitAction =
+  /** 分离 HEAD 检出到某提交。 */
+  | { type: 'checkoutDetached'; hash: string }
+  /** 检出引用：本地分支切换过去，远端 / 标签分离检出。 */
+  | { type: 'checkoutRef'; ref: RefKey }
+  /** 在某提交上创建分支并切换过去（VS Code 同款）。 */
+  | { type: 'createBranch'; name: string; hash: string }
+  /** 在某提交上创建标签。 */
+  | { type: 'createTag'; name: string; hash: string }
+  /** 把某提交摘取到当前分支。 */
+  | { type: 'cherryPick'; hash: string }
+  /** 删除引用：本地分支 / 远端跟踪分支 / 标签；force 对未合并分支也删。 */
+  | { type: 'deleteRef'; ref: RefKey; force: boolean }
+
+export interface GitActionRequest {
+  repo: string
+  action: GitAction
+}
+
+/** 状态字母（git 惯用记号，跨语言不翻译）；U 为未合并（冲突）。 */
 export type GitStatusLetter = 'A' | 'M' | 'D' | 'R' | 'C' | 'U'
 
 export interface GitWorkingTreeFile {

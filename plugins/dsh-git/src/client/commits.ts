@@ -1,52 +1,5 @@
-/** 提交列表的纯函数：类型徽标、搜索与引用筛选、作者色调、文件树。 */
-
-import type { GitCommitInfo } from '../shared'
-import type { TagTone } from '@deepseek-ai/dsh-client-ui-primitives/client'
-
-export const COMMIT_TYPES = [
-  'feat',
-  'fix',
-  'docs',
-  'style',
-  'refactor',
-  'perf',
-  'test',
-  'build',
-  'ci',
-  'chore',
-  'revert',
-] as const
-
-export type CommitType = (typeof COMMIT_TYPES)[number]
-
-const TYPE_PATTERN = /^(\w+)(\([^)]*\))?!?:\s/
-
-/** conventional commits 前缀的类型；非规范主题返回 null，不猜。 */
-export function commitType(subject: string): CommitType | null {
-  const type = TYPE_PATTERN.exec(subject)?.[1]?.toLowerCase()
-  return type !== undefined && (COMMIT_TYPES as readonly string[]).includes(type)
-    ? (type as CommitType)
-    : null
-}
-
-/** 类型徽标的官方 Tag tone：新功能蓝、修复绿、性能琥珀、回退红，其余中性。 */
-export function commitTone(type: CommitType): TagTone {
-  switch (type) {
-    case 'feat':
-      return 'info'
-    case 'fix':
-      return 'success'
-    case 'perf':
-      return 'warning'
-    case 'revert':
-      return 'danger'
-    default:
-      return 'neutral'
-  }
-}
-
-/** 引用筛选键：带命名空间前缀，分支与标签同名时不混淆。 */
-export type RefKey = `branch/${string}` | `remote/${string}` | `tag/${string}`
+/** 提交列表的纯函数：引用徽标（VS Code 同款）、引用筛选选项、作者头像、文件树。 */
+import type { GitCommitInfo, GitRefs, RefKey } from '../shared'
 
 /** 引用键去掉命名空间前缀后的名字。 */
 export function refName(key: RefKey): string {
@@ -58,50 +11,82 @@ export interface RefOption {
   label: string
 }
 
-/** 从已加载提交推导引用筛选选项：本地分支（HEAD 分支置顶）、远端、标签各按字母序。 */
-export function refOptions(commits: readonly GitCommitInfo[], headBranch: string | undefined): RefOption[] {
-  const branches = new Set<string>()
-  const remotes = new Set<string>()
-  const tags = new Set<string>()
-  for (const commit of commits) {
-    for (const branch of commit.branches) branches.add(branch)
-    for (const remote of commit.remotes) remotes.add(remote)
-    for (const tag of commit.tags) tags.add(tag)
-  }
-  const sorted = (values: Set<string>): string[] => [...values].sort((a, b) => a.localeCompare(b))
-  const branchList = sorted(branches)
-  if (headBranch !== undefined && branchList.includes(headBranch)) {
-    branchList.splice(branchList.indexOf(headBranch), 1)
-    branchList.unshift(headBranch)
+/** 引用筛选选项：本地分支（HEAD 分支置顶）→ 远端 → 标签，各按字母序（host 已按 refname 排序）。 */
+export function refOptions(refs: GitRefs, headBranch: string | undefined): RefOption[] {
+  const branches = [...refs.branches]
+  if (headBranch !== undefined && branches.includes(headBranch)) {
+    branches.splice(branches.indexOf(headBranch), 1)
+    branches.unshift(headBranch)
   }
   return [
-    ...branchList.map((branch) => ({ id: `branch/${branch}` as RefKey, label: branch })),
-    ...sorted(remotes).map((remote) => ({ id: `remote/${remote}` as RefKey, label: remote })),
-    ...sorted(tags).map((tag) => ({ id: `tag/${tag}` as RefKey, label: tag })),
+    ...branches.map((branch) => ({ id: `branch/${branch}` as RefKey, label: branch })),
+    ...refs.remotes.map((remote) => ({ id: `remote/${remote}` as RefKey, label: remote })),
+    ...refs.tags.map((tag) => ({ id: `tag/${tag}` as RefKey, label: tag })),
   ]
 }
 
-export interface CommitFilter {
-  query: string
-  ref: RefKey | null
+/** 引用徽标的显示模式（VS Code scm.graph.badges 同款）：全部 / 仅着色（默认）/ 关闭。 */
+export type BadgeMode = 'all' | 'filter' | 'off'
+
+export type BadgeIcon = 'branch' | 'remote' | 'tag'
+/** 徽标色调：HEAD 分支 head、上游分支 remote；其余无色调（只在「全部」模式显示）。 */
+export type BadgeTone = 'head' | 'remote'
+
+export interface RefBadge {
+  icon: BadgeIcon
+  tone: BadgeTone | undefined
+  /** 完整徽标显示的引用名；分组计数徽标为 undefined。 */
+  name: string | undefined
+  /** 同组引用数；完整徽标恒为 1。 */
+  count: number
 }
 
-/** 搜索（主题 / 作者 / 哈希，不区分大小写）与引用筛选的交集。 */
-export function filterCommits(commits: readonly GitCommitInfo[], filter: CommitFilter): GitCommitInfo[] {
-  const query = filter.query.trim().toLowerCase()
-  return commits.filter((commit) => {
-    if (filter.ref !== null) {
-      const kind = filter.ref.slice(0, filter.ref.indexOf('/'))
-      const refs = kind === 'branch' ? commit.branches : kind === 'remote' ? commit.remotes : commit.tags
-      if (!refs.includes(refName(filter.ref))) return false
-    }
-    if (query.length === 0) return true
-    return (
-      commit.subject.toLowerCase().includes(query) ||
-      commit.authorName.toLowerCase().includes(query) ||
-      commit.hash.toLowerCase().includes(query)
-    )
-  })
+/** 提交上的引用按优先级排序：HEAD 分支 → 上游分支 → 其余（本地 / 远端 / 标签）。 */
+function commitRefs(commit: GitCommitInfo, upstream: string | undefined) {
+  const toneOf = (kind: BadgeIcon, name: string): BadgeTone | undefined =>
+    kind === 'branch' && name === commit.headBranch
+      ? 'head'
+      : kind === 'remote' && name === upstream
+        ? 'remote'
+        : undefined
+  const rank = { head: 0, remote: 1 } as const
+  return [
+    ...commit.branches.map((name) => ({ kind: 'branch' as const, name, tone: toneOf('branch', name) })),
+    ...commit.remotes.map((name) => ({ kind: 'remote' as const, name, tone: toneOf('remote', name) })),
+    ...commit.tags.map((name) => ({ kind: 'tag' as const, name, tone: toneOf('tag', name) })),
+  ].sort(
+    (one, other) =>
+      (one.tone === undefined ? 2 : rank[one.tone]) - (other.tone === undefined ? 2 : rank[other.tone]),
+  )
+}
+
+/**
+ * 引用徽标（VS Code 同款）：第一个着色引用出完整徽标（图标 + 名字），其余按色调 + 图标分组为
+ * 「计数 + 图标」徽标；无色调的引用只在「全部」模式显示。
+ */
+export function groupBadges(
+  commit: GitCommitInfo,
+  upstream: string | undefined,
+  mode: BadgeMode,
+): RefBadge[] {
+  if (mode === 'off') return []
+  const refs = commitRefs(commit, upstream)
+  const badges: RefBadge[] = []
+  let rest = refs
+  if (refs[0]?.tone !== undefined) {
+    const [first, ...others] = refs
+    badges.push({ icon: first!.kind, tone: first!.tone, name: first!.name, count: 1 })
+    rest = others
+  }
+  const groups = new Map<string, RefBadge>()
+  for (const ref of rest) {
+    if (ref.tone === undefined && mode !== 'all') continue
+    const key = `${ref.tone ?? ''}:${ref.kind}`
+    const group = groups.get(key)
+    if (group === undefined) groups.set(key, { icon: ref.kind, tone: ref.tone, name: undefined, count: 1 })
+    else group.count += 1
+  }
+  return [...badges, ...groups.values()]
 }
 
 export const AUTHOR_TONE_COUNT = 5

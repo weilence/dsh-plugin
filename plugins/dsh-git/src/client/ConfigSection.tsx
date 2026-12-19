@@ -1,4 +1,4 @@
-/** 插件详情页配置面板（plugins.bundle.config 槽位，keyed 包名）：显示位置、文件清单展示与悬停弹出延时。
+/** 插件详情页配置面板（plugins.bundle.config 槽位，keyed 包名）：显示位置、文件清单展示、提交图偏好与悬停弹出延时。
  *  详情页头部已带插件名与描述，Panel 整体无头部。显示位置用官方 Switch、文件清单用共享 kit 的
  *  MenuSelect，均即时生效（对齐官方偏好行口径）；两处显示位置至少保留一处——仅剩一处的开关禁用
  *  并以 title 说明原因。延时字段用官方 SettingsValueField——说明与错误同槽互斥、与默认值不同时右上
@@ -8,8 +8,15 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { SettingsValueField, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { MenuSelect, Panel } from '@dsh-plugins/client-ui'
+import type { BadgeMode } from './commits'
 import type { NS } from './locales'
 import { getFileLayout, setFileLayout, subscribeFileLayout, type FileLayout } from './fileLayout'
+import {
+  getGraphSettings,
+  PAGE_SIZE_CHOICES,
+  setGraphSettings,
+  subscribeGraphSettings,
+} from './graphSettings'
 import {
   DEFAULT_HOVER_DELAY_MS,
   MAX_HOVER_DELAY_MS,
@@ -26,6 +33,7 @@ export type ConfigSectionProps = PropsRuntime<'plugins.bundle.config'> & PropsLo
 export function ConfigSection({ t }: ConfigSectionProps) {
   const placement = useSyncExternalStore(subscribePlacement, getPlacement, getPlacement)
   const fileLayout = useSyncExternalStore(subscribeFileLayout, getFileLayout, getFileLayout)
+  const settings = useSyncExternalStore(subscribeGraphSettings, getGraphSettings, getGraphSettings)
   const hoverDelayMs = useSyncExternalStore(subscribeHoverDelay, getHoverDelay, getHoverDelay)
   // 草稿：输入不即时落库，保存才写入；store 变化（保存收敛、别处修改）时跟随
   const [draft, setDraft] = useState(() => String(getHoverDelay()))
@@ -94,6 +102,68 @@ export function ConfigSection({ t }: ConfigSectionProps) {
               { value: 'tree', label: t('config.fileLayoutTree') },
             ]}
             onChange={setFileLayout}
+          />
+        </div>
+      </div>
+      <div className={styles.group}>
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <div className={styles.rowLabel}>{t('config.badges')}</div>
+            <p id="dsh-git-badges-hint" className={styles.rowHint}>
+              {t('config.badgesHint')}
+            </p>
+          </div>
+          <MenuSelect<BadgeMode>
+            label={t('config.badges')}
+            value={settings.badges}
+            options={[
+              { value: 'all', label: t('config.badgesAll') },
+              { value: 'filter', label: t('config.badgesFilter') },
+              { value: 'off', label: t('config.badgesOff') },
+            ]}
+            onChange={(badges) => setGraphSettings({ ...settings, badges })}
+          />
+        </div>
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <div className={styles.rowLabel}>{t('config.showOutgoing')}</div>
+            <p id="dsh-git-outgoing-hint" className={styles.rowHint}>
+              {t('config.showOutgoingHint')}
+            </p>
+          </div>
+          <Switch
+            checked={settings.showOutgoing}
+            onChange={(showOutgoing) => setGraphSettings({ ...settings, showOutgoing })}
+            label={t('config.showOutgoing')}
+            describedBy="dsh-git-outgoing-hint"
+          />
+        </div>
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <div className={styles.rowLabel}>{t('config.showIncoming')}</div>
+            <p id="dsh-git-incoming-hint" className={styles.rowHint}>
+              {t('config.showIncomingHint')}
+            </p>
+          </div>
+          <Switch
+            checked={settings.showIncoming}
+            onChange={(showIncoming) => setGraphSettings({ ...settings, showIncoming })}
+            label={t('config.showIncoming')}
+            describedBy="dsh-git-incoming-hint"
+          />
+        </div>
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <div className={styles.rowLabel}>{t('config.pageSize')}</div>
+            <p id="dsh-git-page-size-hint" className={styles.rowHint}>
+              {t('config.pageSizeHint')}
+            </p>
+          </div>
+          <MenuSelect<string>
+            label={t('config.pageSize')}
+            value={String(settings.pageSize)}
+            options={PAGE_SIZE_CHOICES.map((size) => ({ value: String(size), label: String(size) }))}
+            onChange={(pageSize) => setGraphSettings({ ...settings, pageSize: Number(pageSize) })}
           />
         </div>
       </div>

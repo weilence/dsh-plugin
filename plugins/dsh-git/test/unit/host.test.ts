@@ -4,19 +4,32 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../../src/index'
+import { InvalidRefNameError } from '../../src/actions'
 import {
+  ACTION_PATH,
   FILES_PATH,
   LOG_PATH,
   REPOS_PATH,
   STATUS_PATH,
+  SYNC_PATH,
   type GitCommitFiles,
   type GitLog,
   type GitRepoScan,
   type GitWorkingTree,
 } from '../../src/shared'
 
-const log = vi.hoisted(() => ({ readGitLog: vi.fn(), readCommitFiles: vi.fn(), readWorkingTree: vi.fn() }))
+const log = vi.hoisted(() => ({
+  readGitLog: vi.fn(),
+  readCommitFiles: vi.fn(),
+  readSyncChanges: vi.fn(),
+  readWorkingTree: vi.fn(),
+}))
+const actions = vi.hoisted(() => ({ runGitAction: vi.fn() }))
 vi.mock('../../src/log', () => log)
+vi.mock('../../src/actions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/actions')>()),
+  ...actions,
+}))
 
 describe('Git 插件宿主路由', () => {
   let handlers: Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>
@@ -75,8 +88,15 @@ describe('Git 插件宿主路由', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('注册扫描、提交图、文件变更与工作区状态四条路由', () => {
-    expect([...handlers.keys()]).toEqual([REPOS_PATH, LOG_PATH, FILES_PATH, STATUS_PATH])
+  it('注册扫描、提交图、文件变更、同步差异、工作区状态与写操作六条路由', () => {
+    expect([...handlers.keys()]).toEqual([
+      REPOS_PATH,
+      LOG_PATH,
+      FILES_PATH,
+      SYNC_PATH,
+      STATUS_PATH,
+      ACTION_PATH,
+    ])
   })
 
   it('扫描路由返回目录下仓库', async () => {
@@ -98,18 +118,41 @@ describe('Git 插件宿主路由', () => {
     expect(scan.truncated).toBe(false)
   })
 
-  it('提交图路由校验目录与 limit 后透传读取', async () => {
-    const done: GitLog = { commits: [], truncated: false }
+  it('提交图路由校验目录与分页 / 筛选参数后透传读取', async () => {
+    const done: GitLog = {
+      commits: [],
+      hasMore: false,
+      head: null,
+      refs: { branches: [], remotes: [], tags: [] },
+    }
     log.readGitLog.mockResolvedValue(done)
-    const { status, body } = await request({ repo: root, limit: 30 }, {}, 'POST', LOG_PATH)
+    const { status, body } = await request(
+      { repo: root, skip: 50, limit: 30, query: 'fix', ref: 'branch/main' },
+      {},
+      'POST',
+      LOG_PATH,
+    )
     expect(status).toBe(200)
     expect(body).toEqual(done)
-    expect(log.readGitLog).toHaveBeenCalledWith(root, 30)
+    expect(log.readGitLog).toHaveBeenCalledWith(root, {
+      skip: 50,
+      limit: 30,
+      query: 'fix',
+      ref: 'branch/main',
+    })
 
     expect((await request({ repo: root }, {}, 'POST', LOG_PATH)).status).toBe(200)
-    expect(log.readGitLog).toHaveBeenLastCalledWith(root, 500)
+    expect(log.readGitLog).toHaveBeenLastCalledWith(root, {
+      skip: undefined,
+      limit: undefined,
+      query: undefined,
+      ref: undefined,
+    })
     expect((await request({ repo: root, limit: 0 }, {}, 'POST', LOG_PATH)).status).toBe(400)
     expect((await request({ repo: root, limit: 'x' }, {}, 'POST', LOG_PATH)).status).toBe(400)
+    expect((await request({ repo: root, skip: -1 }, {}, 'POST', LOG_PATH)).status).toBe(400)
+    expect((await request({ repo: root, ref: 'main' }, {}, 'POST', LOG_PATH)).status).toBe(400)
+    expect((await request({ repo: root, query: 42 }, {}, 'POST', LOG_PATH)).status).toBe(400)
     expect((await request({ repo: join(root, 'missing') }, {}, 'POST', LOG_PATH)).status).toBe(400)
     log.readGitLog.mockRejectedValue(new Error('git 不可用：PATH 中未找到 git 可执行文件'))
     const failed = await request({ repo: root }, {}, 'POST', LOG_PATH)
@@ -117,7 +160,7 @@ describe('Git 插件宿主路由', () => {
     expect(failed.body).toEqual({ error: 'git 不可用：PATH 中未找到 git 可执行文件' })
   })
 
-  it('文件变更路由校验目录与 hash 后透传读取', async () => {
+  it('文件变更路由校验目录、hash 与可选 base 后透传读取', async () => {
     const done: GitCommitFiles = {
       hash: 'a1b2c3d',
       files: [{ path: 'src/a.ts', status: 'modified', added: 2, deleted: 1 }],
@@ -128,12 +171,42 @@ describe('Git 插件宿主路由', () => {
     expect(body).toEqual(done)
     expect(log.readCommitFiles).toHaveBeenCalledWith(root, 'a1b2c3d')
 
+    expect(
+      (await request({ repo: root, hash: 'a1b2c3d', base: '00ff11' }, {}, 'POST', FILES_PATH)).status,
+    ).toBe(200)
+    expect(log.readCommitFiles).toHaveBeenLastCalledWith(root, 'a1b2c3d', '00ff11')
     expect((await request({ repo: root }, {}, 'POST', FILES_PATH)).status).toBe(400)
     expect((await request({ repo: root, hash: 'zz' }, {}, 'POST', FILES_PATH)).status).toBe(400)
     expect((await request({ repo: root, hash: 42 }, {}, 'POST', FILES_PATH)).status).toBe(400)
+    expect((await request({ repo: root, hash: 'a1b2c3d', base: 'x' }, {}, 'POST', FILES_PATH)).status).toBe(
+      400,
+    )
     expect(
       (await request({ repo: join(root, 'missing'), hash: 'a1b2c3d' }, {}, 'POST', FILES_PATH)).status,
     ).toBe(400)
+  })
+
+  it('同步差异路由校验 direction 与 upstream 后透传读取', async () => {
+    const done: GitCommitFiles = { hash: 'a1b2c3d', base: '00ff11', files: [] }
+    log.readSyncChanges.mockResolvedValue(done)
+    const { status, body } = await request(
+      { repo: root, direction: 'incoming', upstream: 'origin/main' },
+      {},
+      'POST',
+      SYNC_PATH,
+    )
+    expect(status).toBe(200)
+    expect(body).toEqual(done)
+    expect(log.readSyncChanges).toHaveBeenCalledWith(root, { direction: 'incoming', upstream: 'origin/main' })
+    expect(
+      (await request({ repo: root, direction: 'both', upstream: 'origin/main' }, {}, 'POST', SYNC_PATH))
+        .status,
+    ).toBe(400)
+    expect(
+      (await request({ repo: root, direction: 'outgoing', upstream: '--force' }, {}, 'POST', SYNC_PATH))
+        .status,
+    ).toBe(400)
+    expect((await request({ repo: root, direction: 'outgoing' }, {}, 'POST', SYNC_PATH)).status).toBe(400)
   })
 
   it('工作区状态路由校验目录后透传读取', async () => {
@@ -150,6 +223,43 @@ describe('Git 插件宿主路由', () => {
     expect(log.readWorkingTree).toHaveBeenCalledWith(root)
 
     expect((await request({ repo: join(root, 'missing') }, {}, 'POST', STATUS_PATH)).status).toBe(400)
+  })
+
+  it('写操作路由按类型校验参数：合法即执行并返回 ok，输入错误 400，git 失败 500', async () => {
+    const post = (action: unknown) => request({ repo: root, action }, {}, 'POST', ACTION_PATH)
+    actions.runGitAction.mockResolvedValue(undefined)
+    expect((await post({ type: 'checkoutDetached', hash: 'a1b2c3d' })).body).toEqual({ ok: true })
+    expect(actions.runGitAction).toHaveBeenLastCalledWith(root, { type: 'checkoutDetached', hash: 'a1b2c3d' })
+    expect((await post({ type: 'checkoutRef', ref: 'branch/dev' })).status).toBe(200)
+    expect((await post({ type: 'checkoutRef', ref: 'remote/origin/dev' })).status).toBe(200)
+    expect((await post({ type: 'checkoutRef', ref: 'tag/v1' })).status).toBe(200)
+    expect((await post({ type: 'createBranch', name: 'feature/x', hash: 'a1b2c3d' })).status).toBe(200)
+    expect((await post({ type: 'createTag', name: 'v2.0', hash: 'a1b2c3d' })).status).toBe(200)
+    expect((await post({ type: 'cherryPick', hash: 'a1b2c3d' })).status).toBe(200)
+    expect((await post({ type: 'deleteRef', ref: 'branch/old', force: false })).status).toBe(200)
+    expect(actions.runGitAction).toHaveBeenLastCalledWith(root, {
+      type: 'deleteRef',
+      ref: 'branch/old',
+      force: false,
+    })
+    // 非法输入：类型未知、哈希非十六进制、引用键命名空间不对、名称以 - 开头、缺 force
+    expect((await post({ type: 'push' })).status).toBe(400)
+    expect((await post({ type: 'checkoutDetached', hash: 'zz' })).status).toBe(400)
+    expect((await post({ type: 'checkoutRef', ref: 'heads/main' })).status).toBe(400)
+    expect((await post({ type: 'createBranch', name: '-x', hash: 'a1b2c3d' })).status).toBe(400)
+    expect((await post({ type: 'deleteRef', ref: 'tag/v1' })).status).toBe(400)
+    expect((await post(null)).status).toBe(400)
+    // 名称不合引用规则（check-ref-format）是 400；其余 git 失败 500 带 stderr 首行
+    actions.runGitAction.mockRejectedValueOnce(
+      new InvalidRefNameError("fatal: 'a..b' is not a valid branch name"),
+    )
+    const invalid = await post({ type: 'createBranch', name: 'a..b', hash: 'a1b2c3d' })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toEqual({ error: "fatal: 'a..b' is not a valid branch name" })
+    actions.runGitAction.mockRejectedValueOnce(new Error("error: the branch 'dev' is not fully merged"))
+    const failed = await post({ type: 'deleteRef', ref: 'branch/dev', force: false })
+    expect(failed.status).toBe(500)
+    expect(failed.body).toEqual({ error: "error: the branch 'dev' is not fully merged" })
   })
 
   it('拒绝跨站、错误协议标记和方法', async () => {

@@ -3,12 +3,10 @@
   flex-direction: column;
   min-height: 0;
   flex: 1;
-  /* 作者列按容器宽度显隐：会话视图（宽）显示作者列，右侧栏（窄）退回紧凑行 */
-  container-type: inline-size;
 }
 
 /* 会话视图里输入框浮在面板底部（ReposBody 根节点声明 composer 覆盖层模式）：宿主在对话滚动体上
- * 实时发布输入框高度 --dsh-composer-height（152px 是首帧回退），列表与页脚整体上移、不被盖住。
+ * 实时发布输入框高度 --dsh-composer-height（152px 是首帧回退），列表整体上移、不被盖住。
  * 右侧栏位置没有对话根祖先，不预留这段空白。 */
 [data-conversation-content] .wrap {
   padding-bottom: calc(var(--dsh-composer-height, 152px) + 16px);
@@ -17,158 +15,432 @@
 .commits {
   list-style: none;
   margin: 0;
-  padding: 4px 0;
+  /* 左右各留 8px：泳道图的第一条泳道中心距图区左缘一个泳道间距（graph.ts 的 LANE_PITCH），
+   * 不留白则 HEAD 的外环贴着面板边框；子行的泳道占位相对各自的 li 定位，列表内边距对节点行与子行一视同仁 */
+  padding: 4px 8px;
   overflow: auto;
   min-height: 0;
   flex: 1;
 }
 
-.commit {
+/* 提交行：固定行高（graph.ts 的 ROW_HEIGHT 经 --dsh-git-row-height 落到列表上），行内不做文本选择 / 复制，
+ * 交互只保留点击、悬停与右键。高亮层（::before）是绝对定位子元素：行自身建立层叠上下文，
+ * 把它约束在本行内沉到内容之下 */
+.node {
   display: flex;
   align-items: center;
+  height: var(--dsh-git-row-height);
   min-width: 0;
-  padding-right: 8px;
   cursor: pointer;
-  /* 行内不做文本选择 / 复制，交互只保留点击与悬停 */
   user-select: none;
-  /* 高亮层（::before）是绝对定位子元素：行自身建立层叠上下文，把它约束在
-   * 本行内沉到内容之下，不下沉到祖先底色之下 */
   position: relative;
   z-index: 0;
 }
 
-.commit:focus-visible {
+/* 高亮带以负外边距抵消列表的左右内边距、贴满面板内容区，小圆角收边 */
+.node::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 -8px;
+  border-radius: 6px;
+}
+
+/* 行悬停与展开的底色区分（用户已确认）：官方交互色，悬停浅一层、展开深一层；
+ * 浅色主题 bg-layer-1/2/3 同值，不可用作行底色。顺序在 :hover 之后：展开行悬停时保持展开底色 */
+.node:hover::before {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.node[aria-expanded='true']::before {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.node:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: -2px;
 }
 
 /* 干净的工作区节点不可展开：不扮成可点击的行 */
-.commit[data-working-tree]:not([role='button']) {
+.node[data-kind='working-tree']:not([role='button']) {
   cursor: default;
 }
 
-/* 行悬停与展开的底色区分（用户已确认）：官方交互色，悬停浅一层、展开深一层；
- * 浅色主题 bg-layer-1/2/3 同值，不可用作行底色。高亮只覆盖紧凑行部分（顶部
- * ROW_HEIGHT = 28px，见 graph.ts）——展开详情区与泳道延伸段不参与底色；
- * z-index: -1 让高亮沉到内容之下，泳道线与文字画在高亮层之上 */
-.commit::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 0 0 auto 0;
-  height: 28px;
-}
-
-.commit:hover::before {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-/* 顺序在 :hover 之后：展开行悬停时保持展开底色，不回落到悬停色 */
-.commit[data-expanded]::before {
-  background: var(--dsw-alias-interactive-bg-active);
-}
-
-.strip {
+.graph {
   flex-shrink: 0;
+  display: block;
 }
 
-.main {
+/* 子行左侧的泳道占位：绝对定位贴行左缘，内容区整体缩进到图宽 */
+.placeholder {
+  position: absolute;
+  left: 0;
+  top: 0;
+  flex-shrink: 0;
+  display: block;
+  pointer-events: none;
+}
+
+/* 泳道色（SVG 元素以 currentColor 取 stroke / fill）：上游分支用品牌色，其余 4 色取宿主语义色
+ * （浅色主题 500 档、深色 400 档，随主题切换）；HEAD 不换色，靠节点外环区分 */
+.cRemote {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.c0 {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.c1 {
+  color: var(--dsw-alias-state-done-primary);
+}
+
+.c2 {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.c3 {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* 环形节点（HEAD / 虚线节点 / 合并）的底色盘盖住穿过节点的线：随行底色走——面板底、悬停、展开三态 */
+.dotBackground {
+  fill: var(--dsw-alias-bg-base);
+}
+
+.node:hover .dotBackground {
+  fill: var(--dsw-alias-interactive-bg-hover);
+}
+
+.node[aria-expanded='true'] .dotBackground {
+  fill: var(--dsw-alias-interactive-bg-active);
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: var(--dsh-git-row-height);
+  overflow: hidden;
+}
+
+/* 主题独占左侧、占满剩余宽度：起点随该行泳道数右移（图区宽度逐行不同），不另做列对齐（VS Code 同款） */
+.subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node[data-kind='head'] .subject {
+  font-weight: 600;
+}
+
+/* 右侧元信息组：作者名 + 引用徽标靠右；面板放不下时整组先于主题让位，组内作者先于徽标让位 */
+.meta {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+/* 作者名超宽省略 */
+.author {
+  min-width: 0;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 工作区节点摘要里的领先 / 落后与上游 */
+.wtAhead {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.wtBehind {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.wtUpstream {
+  flex-shrink: 0;
+  font-family: var(--ds-font-family-code);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 引用徽标：完整徽标（图标 + 名字）与分组徽标（图标 + 计数）同形，着色的两种走各自色调 */
+.badges {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  max-width: 160px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.badgeHead {
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-label-primary);
+}
+
+.badgeRemote {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+/* 子行（文件变更清单 / 说明行）：行高与提交行一致，内容缩进由行内样式给到图宽 */
+.change {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--dsh-git-row-height);
+  min-width: 0;
+  gap: 6px;
+  font-size: 12px;
+  line-height: var(--dsh-git-row-height);
+  user-select: none;
+}
+
+.fileIcon {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ds-font-family-code);
+}
+
+/* 路径里的目录部分（含末尾 `/`）与重命名箭头：淡色 */
+.fileDir {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.status {
+  flex-shrink: 0;
+  width: 14px;
+  text-align: center;
+  font-weight: 600;
+  font-family: var(--ds-font-family-code);
+}
+
+/* 工作区文件的两列状态：`M ` / ` M` / `MM` / `A ` / `R ` / `??`，空格保留占位 */
+.statusWt {
+  flex-shrink: 0;
+  width: 18px;
+  white-space: pre;
+  text-align: center;
+  font-weight: 600;
+  font-family: var(--ds-font-family-code);
+}
+
+/* 状态字母取宿主语义色（新增 / 删除 / 修改 / 重命名），随主题同走 */
+.statusAdded {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.statusDeleted {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.statusModified {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.statusRenamed {
+  color: var(--dsw-alias-state-done-primary);
+}
+
+.statusConflict {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.statusUntracked {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* 树状的目录行：chevron + 文件夹图标 + 目录名，整行可点折叠 */
+.dirRow {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.dirRow:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.filesNote {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.noMatch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 4px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* 滚到底自动加载下一页：加载中一行说明（VS Code 的 shimmer 行） */
+.loadMore {
+  padding: 6px 4px;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* 右键菜单的锚点：菜单按指针坐标定位（contextual + anchorPoint），锚点自身不占位 */
+.menuAnchor {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.field {
   display: flex;
   flex-direction: column;
-  /* 5px 让详情内容起点（4 padding + 19 行高 + gap）正好落在高亮带底缘 28px
-   * 处，高亮带不从详情首行内容后缘穿过 */
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-  padding: 4px 0;
+  gap: 6px;
 }
 
-.line {
+.fieldError {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dangerButton {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.card {
+  position: fixed;
+  /* 顶层层序（挂 body 后参与，宿主 frame 层表）：侧栏拖拽把手 11、frame overlays
+   * 20、右栏全屏 40、dockkit 浮动面板 60、官方弹窗 1000+。取 50——高于把手与
+   * overlays（否则跨侧栏边界的命中被把手截走、卡片被 mouseleave 收起），也高于
+   * 全屏面板自身内容；低于浮动面板与弹窗。 */
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(440px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  background: var(--dsw-alias-bg-layer-3);
+  border: 1px solid var(--dsw-alias-border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  overflow-y: auto;
+  /* 卡片内滚到底不链到页面（卡片挂 body，链上去滚的是整页） */
+  overscroll-behavior: contain;
+  /* 卡片可移入、内容可选中复制（行内才是 user-select: none） */
+  pointer-events: auto;
+  user-select: text;
+}
+
+.card p {
+  margin: 0;
+}
+
+/* 引用药丸（VS Code 悬停卡片顶部的引用行） */
+.cardRefs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cardHead {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.mergeIcon {
+.cardAuthor {
   flex-shrink: 0;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.typeBadge {
-  flex-shrink: 0;
-}
-
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.chip {
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  border-radius: 999px;
-  padding: 0 6px;
-  border: 1px solid var(--dsw-alias-border-subtle);
-}
-
-.chipHead {
-  color: #1f2328;
-  background: #4a9eff;
-  border-color: transparent;
   font-weight: 600;
 }
 
-.chipBranch {
-  color: #4a9eff;
-  border-color: #4a9eff66;
-}
-
-.chipRemote {
+.cardTime {
   color: var(--dsw-alias-label-secondary);
-}
-
-.chipTag {
-  color: #d29922;
-  border-color: #d2992266;
-}
-
-.subject {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 19px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.author {
-  display: none;
-}
-
-.authorName {
-  flex-shrink: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 11px;
-  line-height: 16px;
+}
+
+.cardSubject {
+  font-weight: 600;
+}
+
+.cardBody {
+  white-space: pre-line;
   color: var(--dsw-alias-label-secondary);
 }
 
-@container (min-width: 560px) {
-  .author {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
-    width: 140px;
-    min-width: 0;
-  }
+.cardFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--dsw-alias-border-subtle);
+}
+
+.cardSummary {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+
+.copyButton {
+  flex-shrink: 0;
+}
+
+.cardHash {
+  margin-left: 4px;
+  font-family: var(--ds-font-family-code);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
 }
 
 /* 作者首字母头像：底色与徽标同族（四个状态色 + 中性），色调序号按邮箱哈希稳定 */
@@ -210,325 +482,4 @@
 .avatar[data-tone='4'] {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-module-platform);
-}
-
-.time {
-  flex-shrink: 0;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.hash {
-  flex-shrink: 0;
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.wtTitle {
-  flex-shrink: 0;
-  font-size: 13px;
-  line-height: 19px;
-  font-weight: 600;
-}
-
-.wtMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  white-space: nowrap;
-}
-
-.wtAhead {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.wtBehind {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.wtUpstream {
-  flex-shrink: 0;
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.noMatch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px;
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  line-height: 16px;
-  /* 详情区不参与行底色（用户已确认）：完全透明露出面板真实底色——高亮层只
-   * 覆盖紧凑行（见 .commit::before），不再需要盖层 */
-}
-
-.filesNote {
-  margin: 0;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-/* 文件清单的唯一滚动容器（平铺与树状共用；树状的嵌套列表不再各自滚动）。
- * 滚到底不再链到外层的提交列表（overscroll-behavior: contain），滚轮停在清单里不带走整张图；
- * 滚动条槽位常驻（scrollbar-gutter: stable）：折叠目录让内容降到 200px 以下时滚动条消失，
- * 不预留槽位会让整列行横向跳一下 */
-.files {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: 200px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-/* 路径里的目录部分（含末尾 `/`）与重命名箭头：淡色 */
-.fileDir {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* 树状的目录行：chevron + 文件夹图标 + 目录名，整行可点折叠 */
-.treeDir {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dirRow {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.dirRow:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
-}
-
-.dirChevron {
-  flex-shrink: 0;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.treeChildren {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.file {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.fileIcon {
-  flex-shrink: 0;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.status {
-  flex-shrink: 0;
-  width: 14px;
-  text-align: center;
-  font-weight: 600;
-  font-family: var(--ds-font-family-code);
-}
-
-/* 工作区文件的两列状态：`M ` / ` M` / `MM` / `A ` / `R ` / `??`，空格保留占位 */
-.statusWt {
-  flex-shrink: 0;
-  width: 18px;
-  white-space: pre;
-  text-align: center;
-  font-weight: 600;
-  font-family: var(--ds-font-family-code);
-}
-
-.statusAdded {
-  color: #3fb950;
-}
-
-.statusDeleted {
-  color: #ff7b72;
-}
-
-.statusModified {
-  color: #d29922;
-}
-
-.statusRenamed {
-  color: #bc8cff;
-}
-
-.statusConflict {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.statusUntracked {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.filePath {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--ds-font-family-code);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fileAdded,
-.fileDeleted {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.fileAdded {
-  color: #3fb950;
-}
-
-.fileDeleted {
-  color: #ff7b72;
-}
-
-/* 增删比例条：绿 = 新增占比，其余红 = 删除 */
-.ratio {
-  flex-shrink: 0;
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 70%, transparent);
-  overflow: hidden;
-}
-
-.ratioAdded {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--dsw-alias-state-success-primary);
-}
-
-.footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--dsw-alias-border-subtle);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.card {
-  position: fixed;
-  /* 顶层层序（挂 body 后参与，宿主 frame 层表）：侧栏拖拽把手 11、frame overlays
-   * 20、右栏全屏 40、dockkit 浮动面板 60、官方弹窗 1000+。取 50——高于把手与
-   * overlays（否则跨侧栏边界的命中被把手截走、卡片被 mouseleave 收起），也高于
-   * 全屏面板自身内容；低于浮动面板与弹窗。 */
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: min(440px, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
-  margin: 0;
-  padding: 10px 12px;
-  font-size: 12px;
-  line-height: 18px;
-  background: var(--dsw-alias-bg-layer-3);
-  border: 1px solid var(--dsw-alias-border-subtle);
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
-  overflow-y: auto;
-  /* 卡片内滚到底不链到页面（卡片挂 body，链上去滚的是整页） */
-  overscroll-behavior: contain;
-  /* 卡片可移入、内容可选中复制（行内才是 user-select: none） */
-  pointer-events: auto;
-  user-select: text;
-}
-
-.card p {
-  margin: 0;
-}
-
-.cardHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.cardAuthor {
-  flex-shrink: 0;
-  font-weight: 600;
-}
-
-.cardTime {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-}
-
-.cardSubject {
-  font-weight: 600;
-}
-
-.cardBody {
-  white-space: pre-line;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.cardSummary {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-}
-
-.cardHash {
-  font-family: var(--ds-font-family-code);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
 }

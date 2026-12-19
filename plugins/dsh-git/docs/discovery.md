@@ -4,7 +4,7 @@
 
 ## 定位
 
-- 「Git 仓库」页：递归发现当前会话目录下的全部 Git 仓库，在仓库间切换浏览 GitLens 风格的泳道式提交历史——目录本身不是 Git 仓库也能找到子目录里的仓库。页面按配置挂在两处：右侧栏标签、聊天上方的会话视图标签行（默认只开会话视图）。
+- 「Git 仓库」页：递归发现当前会话目录下的全部 Git 仓库，在仓库间切换浏览 VS Code 同款的泳道式提交历史——目录本身不是 Git 仓库也能找到子目录里的仓库。页面按配置挂在两处：右侧栏标签、聊天上方的会话视图标签行（默认只开会话视图）。
 - 仓库发现链路纯读文件系统（不依赖 git 二进制）；分支与远端摘要读自 `.git/HEAD` 与 `.git/config` 静态内容，不执行 `git status` 类动态查询；剪枝目录内部的仓库不会被列出。
 
 ## 结构导览
@@ -42,11 +42,11 @@
 - 正文根节点带 `data-conversation-composer-overlay=""`（轨迹 / 统计视图同款的宿主 opt-in，不在 dsh-doc 文档里、以 `@deepseek-ai/dsh-client-ui-conversation` 源码为准）：宿主隐藏**聊天宽拖拽带**——那两条 `col-resize` 带子 absolute 贯穿对话 body 全高、以聊天列边缘为基准定位，不隐藏会竖着穿过全幅的面板偷走点击（用户实际碰到：悬停特定位置光标变成 handle）；视图区改为固定高度全幅（`flex: 1 1 0; overflow: hidden`），面板自己滚动；输入框浮在面板底部，宿主在对话滚动体上实时发布 `--dsh-composer-height`，`CommitGraph` 的 `.wrap` 以 `[data-conversation-content]` 祖先限定预留 `calc(var(--dsh-composer-height, 152px) + 16px)`（152px 是首帧回退）。根节点 `isolation: isolate` 让面板内部 z-index 不外溢（标签行的激活条仍压在面板顶边之上，轨迹同款）。右侧栏位置没有对话根祖先，声明与预留都不生效。
 - 扫描根取 `PropsRuntime` 标准份额 `sessionId` 对应的 `SessionSummary.cwd`；无 cwd 显示原因、不发请求；扫描、读提交、读工作区各自以序号防串台。
 - 仓库选择默认「会话目录所在仓库 → 首个仓库」；重扫后选中仓库消失则回落，未消失不换。
-- 工具行一行放下三件：**仓库选择器**（共享 kit 的 MenuSelect 药丸锚点）、**引用选择器**（MenuSelect，锚点带分支图标——未筛选时显示当前分支，兼作身份显示；筛选中显示所选引用并以主色淡底标出。菜单首项「全部提交」，其后分「分支」「标签」两组（MenuSelect 的 `group`：组前分隔线 + 官方 MenuLabel 标题行）——分支组本地分支在前（HEAD 置顶并带「当前」标记）、远端分支在后，选项由 `refOptions` 从已加载提交推导，键带 `branch/` / `remote/` / `tag/` 前缀防同名混淆）、**搜索框**（官方 `Input`，按主题 / 作者 / 哈希过滤：输入即时回显，`useDebouncedValue` 防抖 200ms 后才过滤重排）。两个选择器按内容宽度靠左（下限 64px、上限 40%、超长截断），搜索框占满右侧剩余宽度（下限 96px）；选择器的布局类经 MenuSelect 的 `rootClassName` 挂在 Menu 的锚点包裹层上（缘由见下方「陷阱」），`className` 只管按钮皮肤（筛选生效的底色）。
+- 工具行一行放下三件：**仓库选择器**（共享 kit 的 MenuSelect 药丸锚点）、**引用选择器**（MenuSelect，锚点带分支图标——未筛选时显示当前分支，兼作身份显示；筛选中显示所选引用并以主色淡底标出。菜单首项「全部提交」，其后分「分支」「标签」两组（MenuSelect 的 `group`：组前分隔线 + 官方 MenuLabel 标题行）——分支组本地分支在前（HEAD 置顶并带「当前」标记）、远端分支在后，选项由 `refOptions` 从 host 随页返回的全部引用（`GitRefs`）推导，键带 `branch/` / `remote/` / `tag/` 前缀防同名混淆）、**搜索框**（官方 `Input`，按提交信息或作者搜索：输入即时回显，`useDebouncedValue` 防抖 200ms 后才向服务端查询）。两个选择器按内容宽度靠左（下限 64px、上限 40%、超长截断），搜索框占满右侧剩余宽度（下限 96px）；选择器的布局类经 MenuSelect 的 `rootClassName` 挂在 Menu 的锚点包裹层上（缘由见下方「陷阱」），`className` 只管按钮皮肤（筛选生效的底色）。
 - 引用选择器的当前分支取扫描信息的 `GitRepoInfo.branch`（`.git/HEAD` 静态读取，不额外调 git）；detached（`branch` 缺省、`head` 为短提交号）时锚点显示 `短提交号（detached）`，菜单照常可选。引用筛选与仓库根一起存（`refPick`），换仓即失效——筛选不会无声套到新仓库上；搜索词则保留。
-- 搜索与筛选在 client 侧对已加载提交过滤（`filterCommits`），结果交给 CommitGraph 重算泳道布局；无匹配时正文给「没有匹配的提交」+「清除筛选」，页脚标「匹配 M / 共 N」。
+- 搜索与引用筛选在 host 侧走 git 参数（`--author` / `--grep` 两路合并、引用给 refname），client 以防抖值从第一页重读；无匹配时正文给「没有匹配的提交」+「清除筛选」，没有页脚。
 - 没有刷新按钮：窗口重新获得焦点立即重读、面板打开期间每 30 秒轮询（`REFRESH_INTERVAL_MS`），三条链路（扫描 / 提交图 / 工作区）同步重读。刷新不闪 loading——三条链路的状态都带所属键（扫描带 cwd、提交图 / 工作区带仓库根），同一目标重读时保留已显示的结果、读到后原位替换，只有首次加载与换目标才进「正在扫描 / 正在读取」。
-- 工作区状态（`readWorkingTree`）与提交图同节奏拉取，失败只行内提示（`role=alert`）不影响提交图；节点本体见 docs/history.md「工作区伪节点」。
+- 工作区状态（`readWorkingTree`）与提交图同节奏拉取，失败只行内提示（`role=alert`）不影响提交图；节点本体见 docs/history.md「泳道布局与行几何」。
 - 仅非标准形态（裸仓库 / 关联工作树）在工具行下显示形态标记行；仓库根路径不显示（下拉已含仓库名与相对路径）。
 - `formatTime` / `formatRelative` 注入 ReposBody（均事件时间取词，跟随宿主语言；相对时间用 `Intl.RelativeTimeFormat`）。
 - 空仓库显示空态；git 不可用、非 git 目录等失败原因行内常驻展示。

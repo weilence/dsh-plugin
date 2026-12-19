@@ -8,12 +8,23 @@ import type { InjectFace, PropsLocale, ScopeStandardProps } from '@deepseek-ai/d
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
-import type { GitLog, GitRepoInfo, GitRepoScan, GitWorkingTree } from '../shared'
-import { readLog, readWorkingTree, scanRepos } from './api'
+import type {
+  GitAction,
+  GitCommitInfo,
+  GitRefs,
+  GitRepoInfo,
+  GitRepoScan,
+  GitWorkingTree,
+  RefKey,
+} from '../shared'
+import { MAX_PAGE_SIZE } from '../shared'
+import { readLog, readWorkingTree, runAction, scanRepos } from './api'
 import { CommitGraph } from './CommitGraph'
-import { filterCommits, refName, refOptions, type RefKey, type RefOption } from './commits'
+import { refName, refOptions, type RefOption } from './commits'
+import { subscribeGraphSettings, getGraphSettings } from './graphSettings'
 import { getHoverDelay, subscribeHoverDelay } from './hoverDelay'
 import { getFileLayout, subscribeFileLayout } from './fileLayout'
+import { notices } from './notices'
 import type { GitT } from './locales'
 import { useDebouncedValue } from './useDebouncedValue'
 import css from './ReposBody.module.css'
@@ -33,19 +44,28 @@ export type ReposBodyProps = Pick<ScopeStandardProps<'session'>, 'sessionId' | '
 
 /** 自动刷新间隔：面板没有手动刷新入口，打开期间定时重读。 */
 const REFRESH_INTERVAL_MS = 30_000
-/** 搜索防抖：输入即时回显，停顿后才过滤并重排泳道。 */
+/** 搜索防抖：输入即时回显，停顿后才向服务端查询。 */
 const SEARCH_DEBOUNCE_MS = 200
 
-// 三条读取链路的状态都带所属键（扫描带 cwd、提交图与工作区带仓库根）：刷新时据此判断
+// 三条读取链路的状态都带所属键（扫描带 cwd、提交图带仓库 + 筛选、工作区带仓库根）：刷新时据此判断
 // 「同一目标重读」——保留已显示的结果等新结果原位替换，只有首次加载与换目标才进 loading
 type Scan =
   | { phase: 'loading' }
   | { phase: 'done'; cwd: string; scan: GitRepoScan }
   | { phase: 'failed'; error: string }
+interface LogDone {
+  repo: string
+  query: string
+  ref: RefKey | null
+  commits: GitCommitInfo[]
+  head: string | null
+  refs: GitRefs
+  hasMore: boolean
+}
 type Log =
   | { phase: 'idle' }
   | { phase: 'loading' }
-  | { phase: 'done'; repo: string; log: GitLog }
+  | ({ phase: 'done' } & LogDone)
   | { phase: 'failed'; error: string }
 type Status =
   | { phase: 'idle' }
@@ -122,17 +142,19 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
   const [status, setStatus] = useState<Status>({ phase: 'idle' })
   const [refreshTick, setRefreshTick] = useState(0)
   const [query, setQuery] = useState('')
+  const [loadingMore, setLoadingMore] = useState(false)
   // 引用筛选只对所选仓库有意义：与仓库根一起存，换仓即失效（派生时比对仓库根）
   const [refPick, setRefPick] = useState<{ repo: string; ref: RefKey } | null>(null)
-  // 悬停弹出延时（毫秒）与文件清单展示方式：插件详情页配置面板编辑，store 同步到本面板
+  // 悬停弹出延时、文件清单展示方式与提交图偏好：插件详情页配置面板编辑，store 同步到本面板
   const hoverDelayMs = useSyncExternalStore(subscribeHoverDelay, getHoverDelay, getHoverDelay)
   const fileLayout = useSyncExternalStore(subscribeFileLayout, getFileLayout, getFileLayout)
+  const settings = useSyncExternalStore(subscribeGraphSettings, getGraphSettings, getGraphSettings)
   // 请求序号：新请求开始即作废未完成的旧结果，迟到响应不落屏
   const scanEpoch = useRef(0)
   const logEpoch = useRef(0)
   const statusEpoch = useRef(0)
 
-  // 刷新节拍：切回窗口与定时轮询都只推进它，三条读取链路据此重读
+  // 刷新节拍：切回窗口、定时轮询与写操作成功都只推进它，三条读取链路据此重读
   const refresh = useCallback(() => setRefreshTick((tick) => tick + 1), [])
 
   // 自动刷新（没有手动刷新入口）：窗口重新获得焦点立即重读，面板打开期间定时轮询
@@ -168,7 +190,12 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
   const repos = scan.phase === 'done' ? scan.scan.repos : []
   const effectiveSelected = selectDefault(repos, cwd, selected)
   const selectedRepo = repos.find((repo) => repo.root === effectiveSelected)
+  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS)
+  const ref = refPick !== null && refPick.repo === effectiveSelected ? refPick.ref : null
+  const { pageSize } = settings
 
+  // 提交图首页（或刷新已加载的范围）：换仓 / 改筛选是换目标进 loading；同一目标重读保留已显示结果原位替换。
+  // 刷新时按已加载条数重读（上限单次请求上限），滚动到底再由 loadMore 追加下一页
   useEffect(() => {
     if (effectiveSelected === null) {
       setLog({ phase: 'idle' })
@@ -176,18 +203,75 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
     }
     const epoch = ++logEpoch.current
     const controller = new AbortController()
-    setLog((prev) => (prev.phase === 'done' && prev.repo === effectiveSelected ? prev : { phase: 'loading' }))
-    readLog(effectiveSelected, controller.signal)
+    setLoadingMore(false)
+    const loaded =
+      log.phase === 'done' &&
+      log.repo === effectiveSelected &&
+      log.query === debouncedQuery &&
+      log.ref === ref
+        ? log.commits.length
+        : 0
+    const limit = Math.min(MAX_PAGE_SIZE, Math.max(pageSize, loaded))
+    setLog((prev) =>
+      prev.phase === 'done' &&
+      prev.repo === effectiveSelected &&
+      prev.query === debouncedQuery &&
+      prev.ref === ref
+        ? prev
+        : { phase: 'loading' },
+    )
+    readLog(
+      effectiveSelected,
+      { skip: 0, limit, query: debouncedQuery, ref: ref ?? undefined },
+      controller.signal,
+    )
       .then((result) => {
         if (controller.signal.aborted || epoch !== logEpoch.current) return
-        setLog({ phase: 'done', repo: effectiveSelected, log: result })
+        setLog({ phase: 'done', repo: effectiveSelected, query: debouncedQuery, ref, ...result })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || epoch !== logEpoch.current) return
         setLog({ phase: 'failed', error: errMsg(error) })
       })
     return () => controller.abort()
-  }, [effectiveSelected, refreshTick])
+    // log 只读「已加载条数」：它随每次结果变化，放进依赖会让每次到达都重读；刷新节拍才是重读触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveSelected, debouncedQuery, ref, pageSize, refreshTick])
+
+  // 滚到底加载下一页：追加到已加载列表（按哈希去重——搜索的两路结果在页边界可能重复）
+  const loadMore = useCallback(() => {
+    if (log.phase !== 'done' || !log.hasMore || loadingMore) return
+    const epoch = logEpoch.current
+    setLoadingMore(true)
+    readLog(
+      log.repo,
+      { skip: log.commits.length, limit: pageSize, query: log.query, ref: log.ref ?? undefined },
+      new AbortController().signal,
+    )
+      .then((result) => {
+        if (epoch !== logEpoch.current) return
+        setLoadingMore(false)
+        setLog((prev) => {
+          if (
+            prev.phase !== 'done' ||
+            prev.repo !== log.repo ||
+            prev.query !== log.query ||
+            prev.ref !== log.ref
+          )
+            return prev
+          const known = new Set(prev.commits.map((commit) => commit.hash))
+          return {
+            ...prev,
+            commits: [...prev.commits, ...result.commits.filter((commit) => !known.has(commit.hash))],
+            hasMore: result.hasMore,
+          }
+        })
+      })
+      .catch(() => {
+        // 下一页读失败不打断已显示的图：恢复可重试状态，滚到底再试
+        if (epoch === logEpoch.current) setLoadingMore(false)
+      })
+  }, [log, loadingMore, pageSize])
 
   // 工作区状态与提交图同节奏拉取（挂载 / 刷新 / 切仓）；失败只提示，不影响提交图
   useEffect(() => {
@@ -212,14 +296,24 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
     return () => controller.abort()
   }, [effectiveSelected, refreshTick])
 
-  const commits = log.phase === 'done' ? log.log.commits : []
-  const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS)
-  const ref = refPick !== null && refPick.repo === effectiveSelected ? refPick.ref : null
-  const visible = useMemo(
-    () => filterCommits(commits, { query: debouncedQuery, ref }),
-    [commits, debouncedQuery, ref],
+  // 写操作：执行后刷新三条链路（HEAD / 分支 / 工作区都可能变），结果文案由提交图按动作组织
+  const runGitAction = useCallback(
+    async (action: GitAction): Promise<void> => {
+      if (effectiveSelected === null) return
+      await runAction(effectiveSelected, action)
+      refresh()
+    },
+    [effectiveSelected, refresh],
   )
-  const refChoices = useMemo(() => refOptions(commits, selectedRepo?.branch), [commits, selectedRepo?.branch])
+
+  const refChoices = useMemo(
+    () =>
+      refOptions(
+        log.phase === 'done' ? log.refs : { branches: [], remotes: [], tags: [] },
+        selectedRepo?.branch,
+      ),
+    [log, selectedRepo?.branch],
+  )
   const setRef = (next: RefKey | null) => {
     setRefPick(next === null || effectiveSelected === null ? null : { repo: effectiveSelected, ref: next })
   }
@@ -227,6 +321,8 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
     setQuery('')
     setRef(null)
   }
+  const filtering = debouncedQuery.length > 0 || ref !== null
+  const commits = log.phase === 'done' ? log.commits : []
 
   // 会话视图里声明接管 composer 覆盖层（轨迹 / 统计视图同款）：宿主隐藏聊天宽拖拽带——它们贯穿
   // 对话 body 全高，否则会以聊天列边缘为基准竖着穿过本面板、偷走点击；视图区改为固定高度全幅、
@@ -251,7 +347,10 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
             repo={selectedRepo}
             value={ref}
             choices={refChoices}
-            disabled={commits.length === 0}
+            disabled={
+              log.phase !== 'done' ||
+              (log.refs.branches.length === 0 && log.refs.remotes.length === 0 && log.refs.tags.length === 0)
+            }
             onChange={setRef}
             t={t}
           />
@@ -261,6 +360,7 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
           icon={<IconSearchOutlineRegular size={14} />}
           placeholder={t('search.placeholder')}
           aria-label={t('search.placeholder')}
+          type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -300,18 +400,29 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
         <p className={css.note} role="alert">
           {log.error}
         </p>
-      ) : commits.length === 0 ? (
+      ) : commits.length === 0 && !filtering ? (
         <p className={css.note}>{t('log.empty')}</p>
       ) : (
         <CommitGraph
           repo={effectiveSelected!}
-          commits={visible}
-          totalCount={commits.length}
-          truncated={log.log.truncated}
+          commits={commits}
+          head={log.head}
+          upstream={status.phase === 'done' ? status.tree.upstream : undefined}
+          ahead={status.phase === 'done' ? status.tree.ahead : undefined}
+          behind={status.phase === 'done' ? status.tree.behind : undefined}
           workingTree={status.phase === 'done' ? status.tree : undefined}
-          hoverDelayMs={hoverDelayMs}
+          badges={settings.badges}
+          showIncoming={settings.showIncoming}
+          showOutgoing={settings.showOutgoing}
           fileLayout={fileLayout}
+          hoverDelayMs={hoverDelayMs}
+          hasMore={log.hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={loadMore}
           onClearFilters={clearFilters}
+          filtering={filtering}
+          runAction={runGitAction}
+          notify={(text) => notices.emit(text)}
           t={t}
           formatTime={formatTime}
           formatRelative={formatRelative}

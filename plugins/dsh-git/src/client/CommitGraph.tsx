@@ -1,3 +1,9 @@
+/** 提交图（VS Code 同款）：每行一段固定高的 SVG 泳道（输入 / 输出泳道、圆弧折线、点样式），行内主题，
+ *  右侧作者名 + 引用徽标；点击展开为树形子行——文件变更清单缩进到图宽、节点泳道穿过子行；工作区 / 传出 /
+ *  传入是空心环节点（展开看未提交 / 未推送 / 未拉取的变更）。右键菜单检出 / 建分支 / 建标签 / 摘取 / 删除，创建与
+ *  删除走弹窗（名称校验、强制删除勾选），结果经宿主壳层常驻 Toast 反馈。悬停卡片内容对齐 VS Code：
+ *  引用徽标 → 作者与相对（绝对）时间 → 提交信息 → 变更统计 → 提交号复制。 */
+
 import {
   Fragment,
   useCallback,
@@ -6,43 +12,70 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type MouseEvent,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Button,
+  Checkbox,
   FileTypeIcon,
+  IconBranchOutlineRegular,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronRightOutlineRegular,
-  Tag,
+  IconCopyOutlineRegular,
+  IconPlusOutlineRegular,
+  IconTrashOutlineRegular,
+  Input,
+  Menu,
+  Modal,
+  Tooltip,
+  writeClipboard,
+  useClipboardCopy,
+  type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { errMsg } from '@dsh-plugins/shared'
 import type {
+  GitAction,
   GitCommitInfo,
   GitFileChange,
   GitStatusLetter,
   GitWorkingTree,
   GitWorkingTreeFile,
+  RefKey,
 } from '../shared'
+import { readCommitFiles, readSyncChanges } from './api'
+import { CloudIcon, TagIcon } from './artwork'
 import {
   authorInitials,
   authorTone,
   buildFileTree,
-  commitTone,
-  commitType,
   compareFilePaths,
+  groupBadges,
+  type BadgeIcon,
+  type BadgeMode,
   type FileTreeNode,
+  type RefBadge,
 } from './commits'
-import type { CommitLayout } from './graph'
-import { layoutLanes, placeCard, ROW_HEIGHT, rowAnchorSpan } from './graph'
-import { readCommitFiles } from './api'
+import {
+  describePlaceholder,
+  describeRow,
+  graphWidth,
+  layoutSwimlanes,
+  placeCard,
+  rowAnchorSpan,
+  ROW_HEIGHT,
+  type GraphRow,
+  type LaneColor,
+  type LaneDot,
+  type RowShape,
+} from './graph'
 import type { FileLayout } from './fileLayout'
 import type { GitT } from './locales'
 import css from './CommitGraph.module.css'
 
-const LANE_WIDTH = 14
-const DOT_RADIUS = 3.5
 /** 树状文件清单每级目录的缩进（像素）。 */
 const TREE_INDENT = 12
 
@@ -53,7 +86,6 @@ const TREE_INDENT = 12
  *  见 CommitGraph.module.css 的 .card）。无 DOM 环境（node 单测）降级原位渲染。 */
 const portalTarget = typeof document === 'undefined' ? null : document.body
 
-/** 悬停卡片锚点：触发弹出时的指针 x 与所在行缘（卡片贴行缘、横向对齐指针）。 */
 interface HoverAnchor {
   commit: GitCommitInfo
   pointerX: number
@@ -61,61 +93,24 @@ interface HoverAnchor {
   rowBottom: number
 }
 
-/** 行上悬停指针事件的最小切片（指针 x 与所在行缘）。 */
 interface HoverPointerEvent {
   currentTarget: { getBoundingClientRect: () => { top: number; bottom: number } }
   clientX: number
 }
 
-/** 指针是否落在展开详情区（refs 芯片 / 文件清单）：该区域不属于行驻留（用户已确认）。 */
+/** 指针是否落在子行区（文件变更清单）：该区域不属于行驻留（用户已确认）。 */
 const overDetail = (event: { target?: EventTarget | null }): boolean => {
   const target = event.target as Element | null | undefined
   return target !== undefined && target !== null && target.closest('[data-detail]') !== null
 }
-/** 泳道固定调色板（GitLens 风格的多色系）。 */
-const LANE_COLORS = ['#4a9eff', '#ff7b72', '#3fb950', '#d29922', '#bc8cff', '#39c5cf', '#f778ba', '#8b949e']
 
-const laneColor = (lane: number): string => LANE_COLORS[lane % LANE_COLORS.length]!
-
-const laneX = (lane: number): number => lane * LANE_WIDTH + LANE_WIDTH / 2
-
-function edgePath(from: number, to: number, y1: number, y2: number): string {
-  const x1 = laneX(from)
-  const x2 = laneX(to)
-  if (from === to) return `M${x1},${y1}L${x1},${y2}`
-  const mid = (y1 + y2) / 2
-  return `M${x1},${y1}C${x1},${mid},${x2},${mid},${x2},${y2}`
-}
-
-/**
- * 内容列实测高度（取 max(常规行高)）：strip 跟随它，不反过来观察行本身——strip 高度
- * 会撑住行高，收起详情时行尺寸不变、观察器不触发，高度回不去。deps 变化（展开 / 文件
- * 区块到达）在 layout effect 里同步量到即落屏；子组件自己改高度（树状清单折叠目录）
- * 在它自己的 layout effect 里调 `remeasure`——同样是绘制前同步落屏，不会先留一帧旧高度
- * 再跳（ResizeObserver 的回调晚于当帧绘制，只兜底面板变宽引发的换行）。
- */
-function useContentHeight(deps: readonly unknown[]): [RefObject<HTMLDivElement | null>, number, () => void] {
-  const ref = useRef<HTMLDivElement>(null)
-  const [measured, setMeasured] = useState(ROW_HEIGHT)
-  const remeasure = useCallback((): void => {
-    const element = ref.current
-    if (element === null || typeof element.getBoundingClientRect !== 'function') return
-    const { height } = element.getBoundingClientRect()
-    if (height > 0) setMeasured(height)
-  }, [])
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 调用方声明的重测时机
-  useLayoutEffect(remeasure, deps)
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (element === null || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      const { height } = element.getBoundingClientRect()
-      if (height > 0) setMeasured(height)
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-  return [ref, Math.max(ROW_HEIGHT, measured), remeasure]
+/** 泳道色键 → 样式类：SVG 元素用 currentColor 取 stroke / fill。 */
+const LANE_CLASS: Record<LaneColor, string> = {
+  remote: css.cRemote,
+  0: css.c0,
+  1: css.c1,
+  2: css.c2,
+  3: css.c3,
 }
 
 /** 状态字母是 git 惯用记号（A/D/M/R），跨语言不翻译。 */
@@ -126,172 +121,6 @@ const STATUS_CLASS = {
   modified: css.statusModified,
   renamed: css.statusRenamed,
 } as const
-
-/** 提交与工作区文件行的统一形状：标记列由调用方给（提交一个字母、工作区两列字母）。 */
-interface FileItem {
-  path: string
-  oldPath?: string
-  added?: number
-  deleted?: number
-  marker: ReactNode
-}
-
-/** 路径拆成目录（含末尾 `/`，根目录为空串）与文件名。 */
-function splitPath(path: string): { dir: string; name: string } {
-  const slash = path.lastIndexOf('/')
-  return slash === -1
-    ? { dir: '', name: path }
-    : { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) }
-}
-
-/** 路径文案：目录部分淡色、文件名正常色（平铺给完整路径，树状只给文件名）。 */
-function pathLabel(path: string, showDir: boolean): ReactNode {
-  const { dir, name } = splitPath(path)
-  return (
-    <>
-      {showDir && dir !== '' && <span className={css.fileDir}>{dir}</span>}
-      {name}
-    </>
-  )
-}
-
-/** 一个文件行：类型图标、路径（重命名 旧 → 新）、标记列、增删行数与比例条；indent 为树状缩进。 */
-function FileRow({ file, showDir, indent = 0 }: { file: FileItem; showDir: boolean; indent?: number }) {
-  const total = (file.added ?? 0) + (file.deleted ?? 0)
-  return (
-    <li className={css.file} style={indent === 0 ? undefined : { paddingInlineStart: indent }}>
-      <FileTypeIcon path={file.path} size={12} className={css.fileIcon} />
-      <span className={css.filePath} title={file.path}>
-        {file.oldPath === undefined ? (
-          pathLabel(file.path, showDir)
-        ) : (
-          <>
-            {pathLabel(file.oldPath, showDir)}
-            <span className={css.fileDir}> → </span>
-            {pathLabel(file.path, showDir)}
-          </>
-        )}
-      </span>
-      {file.marker}
-      {file.added !== undefined && <span className={css.fileAdded}>{`+${file.added}`}</span>}
-      {file.deleted !== undefined && <span className={css.fileDeleted}>{`-${file.deleted}`}</span>}
-      {total > 0 && (
-        <span className={css.ratio} aria-hidden="true">
-          <span className={css.ratioAdded} style={{ width: `${((file.added ?? 0) / total) * 100}%` }} />
-        </span>
-      )}
-    </li>
-  )
-}
-
-/** 文件清单（提交详情与工作区节点共用）：平铺按文件逐行列完整路径；树状按目录折叠、文件挂在目录下。
- *  外层 ul 是唯一的滚动容器，树状的嵌套列表不再各自滚动。目录折叠 / 展开改变内容列高度，
- *  在自己的 layout effect 里同步通知所属行重测（onLayout），绘制前落屏、不留一帧旧高度。 */
-function FileList({
-  items,
-  layout,
-  onLayout,
-}: {
-  items: readonly FileItem[]
-  layout: FileLayout
-  onLayout: () => void
-}) {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
-  const tree = useMemo(() => buildFileTree(items), [items])
-  useLayoutEffect(onLayout)
-  const renderNodes = (nodes: readonly FileTreeNode<FileItem>[], depth: number): ReactNode =>
-    nodes.map((node) => {
-      if (node.kind === 'file') {
-        return (
-          <FileRow key={node.file.path} file={node.file} showDir={false} indent={(depth + 1) * TREE_INDENT} />
-        )
-      }
-      const open = !collapsed.has(node.path)
-      return (
-        <li key={node.path} className={css.treeDir}>
-          <button
-            type="button"
-            className={css.dirRow}
-            style={{ paddingInlineStart: depth * TREE_INDENT }}
-            aria-expanded={open}
-            onClick={() =>
-              setCollapsed((current) => {
-                const next = new Set(current)
-                if (next.has(node.path)) next.delete(node.path)
-                else next.add(node.path)
-                return next
-              })
-            }
-          >
-            {open ? (
-              <IconChevronDownOutlineRegular size={12} className={css.dirChevron} />
-            ) : (
-              <IconChevronRightOutlineRegular size={12} className={css.dirChevron} />
-            )}
-            <FileTypeIcon kind="folder" size={12} className={css.fileIcon} />
-            <span className={css.filePath}>{node.name}</span>
-          </button>
-          {open && <ul className={css.treeChildren}>{renderNodes(node.children, depth + 1)}</ul>}
-        </li>
-      )
-    })
-  return (
-    <ul className={css.files}>
-      {layout === 'flat'
-        ? [...items]
-            .sort((one, other) => compareFilePaths(one.path, other.path))
-            .map((file) => <FileRow key={file.path} file={file} showDir />)
-        : renderNodes(tree, 0)}
-    </ul>
-  )
-}
-
-type FilesView =
-  | { phase: 'loading' }
-  | { phase: 'done'; files: readonly GitFileChange[] }
-  | { phase: 'failed'; error: string }
-
-function CommitFiles({
-  view,
-  layout,
-  onLayout,
-  t,
-}: {
-  view: FilesView | undefined
-  layout: FileLayout
-  onLayout: () => void
-  t: GitT
-}) {
-  if (view === undefined) return null
-  if (view.phase === 'loading')
-    return (
-      <p className={css.filesNote} role="status">
-        {t('log.filesLoading')}
-      </p>
-    )
-  if (view.phase === 'failed')
-    return (
-      <p className={css.filesNote} role="alert">
-        {view.error}
-      </p>
-    )
-  if (view.files.length === 0) return <p className={css.filesNote}>{t('log.noFiles')}</p>
-  return (
-    <FileList
-      layout={layout}
-      onLayout={onLayout}
-      items={view.files.map((file) => ({
-        path: file.path,
-        ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
-        ...(file.added === undefined ? {} : { added: file.added }),
-        ...(file.deleted === undefined ? {} : { deleted: file.deleted }),
-        marker: (
-          <span className={`${css.status} ${STATUS_CLASS[file.status]}`}>{STATUS_LETTER[file.status]}</span>
-        ),
-      }))}
-    />
-  )
-}
 
 const letterClass = (letter: GitStatusLetter | null): string =>
   letter === 'A'
@@ -315,17 +144,76 @@ function WorkingTreeMarker({ file }: { file: GitWorkingTreeFile }) {
   return <span className={`${css.statusWt} ${tone}`}>{letters}</span>
 }
 
-/** 合并提交图标（自绘 artwork：官方无 merge 图标）。 */
-function MergeIcon() {
-  return (
-    <svg className={css.mergeIcon} viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-      <path d="M4 4.6v2.4a3 3 0 0 0 3 3h3.4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M11 4.6v6.8" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="4" cy="3" r="1.6" fill="currentColor" />
-      <circle cx="11" cy="3" r="1.6" fill="currentColor" />
-      <circle cx="11" cy="13" r="1.6" fill="currentColor" />
-    </svg>
-  )
+/** 文件行的统一形状：提交一个状态字母、工作区两列字母；行数用于悬停统计。 */
+interface FileItem {
+  path: string
+  oldPath?: string
+  added?: number
+  deleted?: number
+  marker: ReactNode
+}
+
+type FilesView =
+  | { phase: 'loading' }
+  | { phase: 'done'; files: readonly GitFileChange[] }
+  | { phase: 'failed'; error: string }
+
+const commitItems = (files: readonly GitFileChange[]): FileItem[] =>
+  files.map((file) => ({
+    path: file.path,
+    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
+    ...(file.added === undefined ? {} : { added: file.added }),
+    ...(file.deleted === undefined ? {} : { deleted: file.deleted }),
+    marker: (
+      <span className={`${css.status} ${STATUS_CLASS[file.status]}`}>{STATUS_LETTER[file.status]}</span>
+    ),
+  }))
+
+const workingTreeItems = (tree: GitWorkingTree): FileItem[] =>
+  tree.files.map((file) => ({
+    path: file.path,
+    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
+    marker: <WorkingTreeMarker file={file} />,
+  }))
+
+/** 子行的一条：文件（平铺给完整路径、树状只给文件名）或树状目录行（可折叠）。 */
+type ChangeRow =
+  | { type: 'file'; key: string; item: FileItem; depth: number; showDir: boolean }
+  | { type: 'dir'; key: string; path: string; name: string; depth: number; open: boolean }
+
+/** 展开节点的子行清单：平铺按 compareFilePaths 排序；树状由 buildFileTree 逐级展开（折叠目录不列其下文件）。 */
+function flattenChanges(
+  items: readonly FileItem[],
+  layout: FileLayout,
+  collapsed: ReadonlySet<string>,
+): ChangeRow[] {
+  if (layout === 'flat') {
+    return [...items]
+      .sort((one, other) => compareFilePaths(one.path, other.path))
+      .map((item) => ({ type: 'file' as const, key: item.path, item, depth: 0, showDir: true }))
+  }
+  const rows: ChangeRow[] = []
+  const walk = (nodes: readonly FileTreeNode<FileItem>[], depth: number): void => {
+    for (const node of nodes) {
+      if (node.kind === 'file') {
+        rows.push({ type: 'file', key: node.file.path, item: node.file, depth, showDir: false })
+        continue
+      }
+      const open = !collapsed.has(node.path)
+      rows.push({ type: 'dir', key: `dir:${node.path}`, path: node.path, name: node.name, depth, open })
+      if (open) walk(node.children, depth + 1)
+    }
+  }
+  walk(buildFileTree(items), 0)
+  return rows
+}
+
+/** 路径拆成目录（含末尾 `/`，根目录为空串）与文件名。 */
+function splitPath(path: string): { dir: string; name: string } {
+  const slash = path.lastIndexOf('/')
+  return slash === -1
+    ? { dir: '', name: path }
+    : { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) }
 }
 
 function Avatar({ name, email }: { name: string; email: string }) {
@@ -336,340 +224,244 @@ function Avatar({ name, email }: { name: string; email: string }) {
   )
 }
 
-function RefChips({ commit }: { commit: GitCommitInfo }) {
-  if (commit.branches.length === 0 && commit.remotes.length === 0 && commit.tags.length === 0) {
-    return null
-  }
+/** 徽标图标按种类取：分支用官方图标，远端 / 标签自绘（官方图标集没有）。 */
+function badgeIcon(icon: BadgeIcon): ReactNode {
+  if (icon === 'branch') return <IconBranchOutlineRegular size={12} />
+  return icon === 'remote' ? <CloudIcon /> : <TagIcon />
+}
+
+interface CommitRef {
+  key: RefKey
+  name: string
+  icon: BadgeIcon
+  tone: 'head' | 'remote' | undefined
+}
+
+/** 提交的引用清单：徽标右键菜单与悬停卡片的引用药丸共用；着色规则与 groupBadges 一致。 */
+function commitRefs(commit: GitCommitInfo, upstream: string | undefined): CommitRef[] {
+  const tone = (kind: BadgeIcon, name: string): 'head' | 'remote' | undefined =>
+    kind === 'branch' && name === commit.headBranch
+      ? 'head'
+      : kind === 'remote' && name === upstream
+        ? 'remote'
+        : undefined
+  return [
+    ...commit.branches.map((name) => ({
+      key: `branch/${name}` as RefKey,
+      name,
+      icon: 'branch' as const,
+      tone: tone('branch', name),
+    })),
+    ...commit.remotes.map((name) => ({
+      key: `remote/${name}` as RefKey,
+      name,
+      icon: 'remote' as const,
+      tone: tone('remote', name),
+    })),
+    ...commit.tags.map((name) => ({
+      key: `tag/${name}` as RefKey,
+      name,
+      icon: 'tag' as const,
+      tone: undefined,
+    })),
+  ]
+}
+
+/** 一个引用徽标：完整徽标带名字，分组徽标带计数；只有完整徽标对应唯一引用，可带右键菜单。 */
+function Badge({
+  badge,
+  label,
+  onContextMenu,
+}: {
+  badge: RefBadge
+  label: string
+  onContextMenu?: (event: MouseEvent) => void
+}) {
+  const tone = badge.tone === 'head' ? css.badgeHead : badge.tone === 'remote' ? css.badgeRemote : undefined
   return (
-    <span className={css.chips}>
-      {commit.branches.map((branch) => (
-        <span
-          key={branch}
-          className={`${css.chip} ${branch === commit.headBranch ? css.chipHead : css.chipBranch}`}
-        >
-          {branch === commit.headBranch ? `HEAD → ${branch}` : branch}
-        </span>
-      ))}
-      {commit.remotes.map((remote) => (
-        <span key={remote} className={`${css.chip} ${css.chipRemote}`}>
-          {remote}
-        </span>
-      ))}
-      {commit.tags.map((tag) => (
-        <span key={tag} className={`${css.chip} ${css.chipTag}`}>
-          {tag}
-        </span>
-      ))}
+    <span className={`${css.badge} ${tone ?? ''}`} aria-label={label} onContextMenu={onContextMenu}>
+      {badgeIcon(badge.icon)}
+      {badge.name ?? (badge.count > 1 ? badge.count : null)}
     </span>
   )
 }
 
-/** 单行提交：strip 高度跟随内容列实测高度。穿越线全程直线；出边曲线固定在常规行高内
- *  完成转向，展开区只延伸竖直直线到行底，与相邻行的连线保持连续——展开不拉伸曲线；
- *  提交点恒锚在常规行高中点，与主题行对齐。 */
-function CommitRow({
-  commit,
-  row,
-  width,
-  incomingFromTop,
-  expanded,
-  filesView,
-  fileLayout,
-  onToggleExpanded,
-  onHoverStart,
-  onHoverMove,
-  onHoverLeave,
-  t,
-  formatRelative,
-}: {
-  commit: GitCommitInfo
-  row: CommitLayout
-  width: number
-  /** 工作区节点在本行之上时，从行顶画一条竖线接到提交点（首行本无 incoming）。 */
-  incomingFromTop: boolean
-  expanded: boolean
-  filesView: FilesView | undefined
-  fileLayout: FileLayout
-  onToggleExpanded: () => void
-  onHoverStart: (event: HoverPointerEvent) => void
-  onHoverMove: (event: HoverPointerEvent) => void
-  onHoverLeave: () => void
-  t: GitT
-  formatRelative: (timestampMs: number) => string
-}) {
-  const [mainRef, height, remeasure] = useContentHeight([expanded, filesView?.phase])
-  const type = commitType(commit.subject)
-  const mid = ROW_HEIGHT / 2
-  return (
-    <li
-      className={css.commit}
-      role="button"
-      tabIndex={0}
-      aria-expanded={expanded}
-      data-expanded={expanded || undefined}
-      data-hash={commit.hash}
-      onClick={(event) => {
-        // 展开的详情区（refs 芯片 / 文件变更清单，data-detail 标记）点击完全不参
-        // 与切换——那里是查阅与滚动的区域；收起只由紧凑行的点击与键盘承担
-        if (overDetail(event)) return
-        onToggleExpanded()
-      }}
-      onMouseEnter={(event) => {
-        // 从相邻行直接进入展开详情不算进入行：详情区不属于行驻留，不驻留
-        if (overDetail(event)) return
-        onHoverStart(event)
-      }}
-      onMouseMove={(event) => {
-        // 移入展开详情等同离开（用户已确认）：立即收起；锚点跟踪与重新驻留只
-        // 发生在紧凑行上
-        if (overDetail(event)) {
-          onHoverLeave()
-          return
-        }
-        onHoverMove(event)
-      }}
-      onMouseLeave={(event) => {
-        // 离开立即隐藏（用户已确认，无宽限）：relatedTarget 指向悬停卡片时不隐藏，
-        // 卡片可移入选中复制；其余去向（换行 / 离窗）立即收起
-        const next = event.relatedTarget as Element | null
-        if (next !== null && next.closest('[data-hover-card]') !== null) return
-        onHoverLeave()
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onToggleExpanded()
-        }
-      }}
-    >
-      <svg className={css.strip} width={width} height={height} aria-hidden="true">
-        {incomingFromTop && (
-          <path
-            d={edgePath(row.lane, row.lane, 0, mid)}
-            stroke={laneColor(row.lane)}
-            strokeWidth="1.5"
-            fill="none"
-          />
-        )}
-        {row.through.map((lane) => (
-          <path
-            key={`t${lane}`}
-            d={edgePath(lane, lane, 0, height)}
-            stroke={laneColor(lane)}
-            strokeWidth="1.5"
-            fill="none"
-          />
-        ))}
-        {row.incoming.map((edge, i) => (
-          <path
-            key={`i${i}`}
-            d={edgePath(edge.from, edge.to, 0, mid)}
-            stroke={laneColor(edge.from)}
-            strokeWidth="1.5"
-            fill="none"
-          />
-        ))}
-        {row.outgoing.map((edge, i) => (
-          <Fragment key={`o${i}`}>
-            {/* 出边曲线固定在常规行高内完成转向（与普通行一致），展开撑出的高度
-                只以竖直直线延伸到行底——展开不把曲线拉伸开 */}
-            <path
-              d={edgePath(edge.from, edge.to, mid, ROW_HEIGHT)}
-              stroke={laneColor(edge.to)}
-              strokeWidth="1.5"
-              fill="none"
-            />
-            {height > ROW_HEIGHT && (
-              <path
-                d={`M${laneX(edge.to)},${ROW_HEIGHT}L${laneX(edge.to)},${height}`}
-                stroke={laneColor(edge.to)}
-                strokeWidth="1.5"
-                fill="none"
-              />
-            )}
-          </Fragment>
-        ))}
-        <circle cx={laneX(row.lane)} cy={mid} r={DOT_RADIUS} fill={laneColor(row.lane)} />
-      </svg>
-      <div ref={mainRef} className={css.main}>
-        <div className={css.line}>
-          {commit.parents.length > 1 && <MergeIcon />}
-          {/* 不挂原生 title：悬停有提交卡片，原生提示会与之重复 */}
-          {type !== null && (
-            <Tag tone={commitTone(type)} className={css.typeBadge}>
-              {type}
-            </Tag>
-          )}
-          <span className={css.subject}>{commit.subject}</span>
-          {/* 作者列只在宽屏显示（容器查询）；窄屏作者在悬停卡片 */}
-          <span className={css.author}>
-            <Avatar name={commit.authorName} email={commit.authorEmail} />
-            <span className={css.authorName}>{commit.authorName}</span>
-          </span>
-          <span className={css.time}>{formatRelative(commit.timestamp * 1000)}</span>
-          <span className={css.hash}>{commit.hash.slice(0, 7)}</span>
-        </div>
-        {expanded && (
-          <div className={css.detail} data-detail="">
-            <RefChips commit={commit} />
-            <CommitFiles view={filesView} layout={fileLayout} onLayout={remeasure} t={t} />
-          </div>
-        )}
-      </div>
-    </li>
-  )
+/** 右键菜单的目标（不含指针坐标）：提交行，或某个具体引用（完整徽标）。 */
+type MenuTargetBase =
+  { kind: 'node'; commit: GitCommitInfo } | { kind: 'ref'; ref: { key: RefKey; name: string } }
+type MenuTarget = MenuTargetBase & { x: number; y: number }
+
+/** 名称输入弹窗的目标。 */
+interface NameTarget {
+  kind: 'branch' | 'tag'
+  hash: string
 }
 
-/** 工作区伪节点：空心提交点（区别于提交的实心点），有未提交变更时可展开文件清单，
- *  用直线接到其下的 HEAD 提交；干净时只一行说明。 */
-function WorkingTreeRow({
-  workingTree,
-  lane,
-  hasCommits,
-  width,
-  expanded,
-  fileLayout,
-  onToggle,
-  t,
-}: {
-  workingTree: GitWorkingTree
-  lane: number
-  hasCommits: boolean
-  width: number
-  expanded: boolean
-  fileLayout: FileLayout
-  onToggle: () => void
-  t: GitT
-}) {
-  const [mainRef, height, remeasure] = useContentHeight([expanded])
-  const dirty = workingTree.files.length > 0
-  const conflicts = workingTree.files.filter((file) => file.staged === 'U' || file.unstaged === 'U').length
-  const mid = ROW_HEIGHT / 2
-  const items: FileItem[] = workingTree.files.map((file) => ({
-    path: file.path,
-    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
-    marker: <WorkingTreeMarker file={file} />,
-  }))
+/** 删除确认弹窗的目标。 */
+interface DeleteTarget {
+  key: RefKey
+  name: string
+  force: boolean
+}
+
+const refKind = (key: RefKey): 'branch' | 'remote' | 'tag' =>
+  key.slice(0, key.indexOf('/')) as 'branch' | 'remote' | 'tag'
+
+/** 节点圆的类名：fill 与 stroke 各挂自己的色类——底色盘（fill）盖住穿过节点的线，描边（stroke）取泳道色。 */
+function dotClass(dot: LaneDot): string {
+  const fill = dot.fill === 'background' ? css.dotBackground : LANE_CLASS[dot.fill]
+  const stroke = dot.stroke === 'none' ? null : LANE_CLASS[dot.stroke]
+  return stroke === null || stroke === fill ? fill : `${fill} ${stroke}`
+}
+
+/** 泳道 SVG：几何来自 describeRow / describePlaceholder 纯函数。 */
+function LaneSvg({ shape, className }: { shape: RowShape; className: string }) {
   return (
-    <li
-      className={css.commit}
-      data-working-tree=""
-      role={dirty ? 'button' : undefined}
-      tabIndex={dirty ? 0 : undefined}
-      aria-expanded={dirty ? expanded : undefined}
-      data-expanded={dirty && expanded ? true : undefined}
-      onClick={
-        dirty
-          ? (event) => {
-              if (overDetail(event)) return
-              onToggle()
-            }
-          : undefined
-      }
-      onKeyDown={
-        dirty
-          ? (event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                onToggle()
-              }
-            }
-          : undefined
-      }
-    >
-      <svg className={css.strip} width={width} height={height} aria-hidden="true">
-        {hasCommits && (
-          <path
-            d={edgePath(lane, lane, mid, height)}
-            stroke={laneColor(lane)}
-            strokeWidth="1.5"
-            fill="none"
-          />
-        )}
-        <circle
-          cx={laneX(lane)}
-          cy={mid}
-          r={DOT_RADIUS + 0.5}
+    <svg className={className} width={shape.width} height={shape.height} aria-hidden="true">
+      {shape.paths.map((path, index) => (
+        <path
+          key={index}
+          d={path.d}
+          className={LANE_CLASS[path.color]}
+          stroke="currentColor"
+          strokeWidth={path.width}
           fill="none"
-          stroke={laneColor(lane)}
-          strokeWidth="1.5"
+          strokeLinecap="round"
         />
-      </svg>
-      <div ref={mainRef} className={css.main}>
-        <div className={css.line}>
-          <span className={css.wtTitle}>{t('wt.title')}</span>
-          {dirty ? (
-            <span className={css.wtMeta}>
-              <span>{t('wt.files', { count: workingTree.files.length })}</span>
-              {conflicts > 0 && (
-                <span className={css.statusConflict}>{t('wt.conflicts', { count: conflicts })}</span>
-              )}
-              {workingTree.ahead !== undefined && workingTree.behind !== undefined && (
-                <span
-                  aria-label={t('wt.aheadBehind', { ahead: workingTree.ahead, behind: workingTree.behind })}
-                >
-                  <span className={css.wtAhead}>{`↑${workingTree.ahead}`}</span>{' '}
-                  <span className={css.wtBehind}>{`↓${workingTree.behind}`}</span>
-                </span>
-              )}
-            </span>
-          ) : (
-            <span className={css.wtMeta}>{t('wt.clean')}</span>
-          )}
-          {workingTree.upstream !== undefined && (
-            <span className={css.wtUpstream}>{workingTree.upstream}</span>
-          )}
-        </div>
-        {dirty && expanded && (
-          <div className={css.detail} data-detail="">
-            <FileList items={items} layout={fileLayout} onLayout={remeasure} />
-          </div>
-        )}
-      </div>
-    </li>
+      ))}
+      {shape.dots.map((dot, index) => (
+        <circle
+          key={index}
+          cx={dot.cx}
+          cy={dot.cy}
+          r={dot.r}
+          className={dotClass(dot)}
+          fill="currentColor"
+          stroke={dot.stroke === 'none' ? undefined : 'currentColor'}
+          strokeWidth={dot.strokeWidth || undefined}
+          strokeDasharray={dot.dash}
+        />
+      ))}
+    </svg>
   )
 }
 
-/** 泳道提交图：顶部工作区伪节点，其下每行一段 SVG strip（穿越竖线 + 进出弧线 + 提交点）
- *  加文本列（类型徽标 / 主题 / 作者 / 相对时间 / 短哈希）；展开与悬停按需读取文件变更并缓存
- *  （失败可重试，切换仓库清空），文件清单按插件设置平铺或树状展示；悬停行驻留可配置延时后
- *  在行缘之外紧贴行弹出提交卡片（作者、相对 / 绝对时间、主题、正文、变更统计、短提交号，
- *  横向对齐指针，放不下自动翻面）；卡片经 portal 挂 body——视口级覆盖面须脱离面板树的
- *  层叠上下文，可移入并选中复制；卡片只属于一次驻留——换到另一行立即收起并重新驻留，
- *  离开行与卡片、点击切换、滚动即隐藏。 */
+/** 右键菜单条目（官方 Menu 的数据行）：VS Code 的提交 / 引用两组菜单。 */
+function menuItems(target: MenuTarget, t: GitT): MenuEntry[] {
+  if (target.kind === 'ref') {
+    return [
+      { id: 'checkoutRef', label: t('action.checkout') },
+      { type: 'separator', id: 'sep' },
+      {
+        id: 'deleteRef',
+        label:
+          refKind(target.ref.key) === 'tag'
+            ? t('action.deleteTag')
+            : refKind(target.ref.key) === 'remote'
+              ? t('action.deleteRemoteBranch')
+              : t('action.deleteBranch'),
+        icon: <IconTrashOutlineRegular size={14} />,
+        danger: true,
+      },
+    ]
+  }
+  return [
+    { id: 'checkoutDetached', label: t('action.checkoutDetached') },
+    { id: 'createBranch', label: t('action.createBranch'), icon: <IconPlusOutlineRegular size={14} /> },
+    { id: 'createTag', label: t('action.createTag'), icon: <IconPlusOutlineRegular size={14} /> },
+    { id: 'cherryPick', label: t('action.cherryPick') },
+    { type: 'separator', id: 'sep' },
+    { id: 'copyHash', label: t('action.copyHash'), icon: <IconCopyOutlineRegular size={14} /> },
+    { id: 'copySubject', label: t('action.copySubject'), icon: <IconCopyOutlineRegular size={14} /> },
+  ]
+}
+
+/** 提交号复制按钮：写入剪贴板，成功后短暂显示「已复制」。 */
+function CopyHashButton({ hash, t }: { hash: string; t: GitT }) {
+  const { copied, onCopy } = useClipboardCopy(hash)
+  return (
+    <Button variant="ghost" size="sm" className={css.copyButton} onClick={onCopy}>
+      {copied ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />}
+      {copied ? t('card.copied') : t('card.copyHash')}
+      <code className={css.cardHash}>{hash.slice(0, 7)}</code>
+    </Button>
+  )
+}
+
+/**
+ * 泳道提交图。展开按需读取文件变更并缓存（失败可重试，切换仓库清空）；传入 / 传出节点读同步差异。
+ * 悬停驻留可配置延时后在行缘之外弹出提交卡片（定位与显隐规则见 docs/history.md）。
+ */
 export function CommitGraph({
   repo,
   commits,
-  totalCount,
-  truncated,
+  head,
+  upstream,
+  ahead,
+  behind,
   workingTree,
-  hoverDelayMs,
+  badges,
+  showIncoming,
+  showOutgoing,
   fileLayout,
+  hoverDelayMs,
+  hasMore,
+  loadingMore,
+  onLoadMore,
   onClearFilters,
+  filtering,
+  runAction,
+  notify,
   t,
   formatTime,
   formatRelative,
 }: {
   repo: string
-  /** 筛选后的提交；泳道布局在筛选结果上重算（GitLens 同款）。 */
   commits: readonly GitCommitInfo[]
-  /** 筛选前的提交数，与 commits 不同即在页脚标出匹配数。 */
-  totalCount: number
-  truncated: boolean
+  head: string | null
+  upstream: string | undefined
+  ahead: number | undefined
+  behind: number | undefined
   workingTree: GitWorkingTree | undefined
-  hoverDelayMs: number
-  /** 文件清单展示方式（插件详情页配置）：平铺 / 树状。 */
+  badges: BadgeMode
+  showIncoming: boolean
+  showOutgoing: boolean
   fileLayout: FileLayout
+  hoverDelayMs: number
+  hasMore: boolean
+  loadingMore: boolean
+  onLoadMore: () => void
   onClearFilters: () => void
+  /** 搜索词或引用筛选生效中：无结果时给「清除筛选」入口。 */
+  filtering: boolean
+  /** 执行写操作，失败抛出带原因的错误；成功后由调用方刷新。 */
+  runAction: (action: GitAction) => Promise<void>
+  /** 一次性反馈（成功 / 失败），由宿主壳层常驻显示点播成横幅。 */
+  notify: (text: string) => void
   t: GitT
   formatTime: (timestampMs: number) => string
   formatRelative: (timestampMs: number) => string
 }) {
-  const layout = useMemo(() => layoutLanes(commits), [commits])
-  const [expanded, setExpanded] = useState<string | null>(null)
-  const [wtExpanded, setWtExpanded] = useState(false)
+  const rows = useMemo(
+    () =>
+      layoutSwimlanes(commits, {
+        head,
+        upstream,
+        ahead,
+        behind,
+        workingTree: workingTree !== undefined,
+        showIncoming,
+        showOutgoing,
+      }),
+    [commits, head, upstream, ahead, behind, workingTree, showIncoming, showOutgoing],
+  )
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [filesCache, setFilesCache] = useState<ReadonlyMap<string, FilesView>>(new Map())
+  const [syncCache, setSyncCache] = useState<Partial<Record<'incoming' | 'outgoing', FilesView>>>({})
   const requested = useRef<ReadonlySet<string>>(new Set())
+  // 仓库代际：换仓后在途的文件 / 同步请求结果作废，不落进新仓库的缓存
+  const repoEpoch = useRef(0)
   const [hover, setHover] = useState<HoverAnchor | null>(null)
   const [cardPos, setCardPos] = useState<{ top: number; left: number } | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -679,13 +471,69 @@ export function CommitGraph({
     rowTop: 0,
     rowBottom: 0,
   })
-  const width = layout.laneCount * LANE_WIDTH
-  const headLane = layout.rows[0]?.lane ?? 0
-  // 工作区节点与其下 HEAD 提交之间只有一条直线：HEAD 所在泳道（节点 strip 竖线 + 首行从行顶接到提交点）
-  const topLanes = workingTree === undefined || layout.rows.length === 0 ? [] : [headLane]
+  const [menu, setMenu] = useState<MenuTarget | null>(null)
+  const [nameTarget, setNameTarget] = useState<NameTarget | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  // 卡片渲染后同步量实际尺寸、行缘贴合定位：layout effect 跑在绘制前，无闪动。
-  // 纵向贴行底（放不下贴行顶），横向对齐指针 x（placeCard 纯函数）。
+  useEffect(() => {
+    repoEpoch.current += 1
+    requested.current = new Set()
+    setFilesCache(new Map())
+    setSyncCache({})
+    setExpanded(new Set())
+    setCollapsed(new Set())
+    setMenu(null)
+    setNameTarget(null)
+    setDeleteTarget(null)
+    // 首次挂载也走一遍重置（与换仓同一套语义）
+  }, [repo])
+
+  /** 按需读取某提交的文件变更：同一提交只读一次；失败不驻留缓存，重新展开 / 悬停即重试。 */
+  const ensureFiles = useCallback(
+    (hash: string): void => {
+      if (requested.current.has(hash)) return
+      requested.current = new Set(requested.current).add(hash)
+      const epoch = repoEpoch.current
+      setFilesCache((cache) => new Map(cache).set(hash, { phase: 'loading' }))
+      readCommitFiles(repo, hash, new AbortController().signal)
+        .then((result) => {
+          if (epoch !== repoEpoch.current) return
+          setFilesCache((cache) => new Map(cache).set(hash, { phase: 'done', files: result.files }))
+        })
+        .catch((error: unknown) => {
+          if (epoch !== repoEpoch.current) return
+          requested.current = new Set([...requested.current].filter((entry) => entry !== hash))
+          setFilesCache((cache) => new Map(cache).set(hash, { phase: 'failed', error: errMsg(error) }))
+        })
+    },
+    [repo],
+  )
+
+  /** 传入 / 传出节点的差异清单：同一方向只读一次（失败可重试）。 */
+  const ensureSync = useCallback(
+    (direction: 'incoming' | 'outgoing'): void => {
+      if (upstream === undefined) return
+      const epoch = repoEpoch.current
+      setSyncCache((cache) => ({ ...cache, [direction]: { phase: 'loading' } }))
+      readSyncChanges(repo, { direction, upstream }, new AbortController().signal)
+        .then((result) => {
+          if (epoch !== repoEpoch.current) return
+          setSyncCache((cache) => ({ ...cache, [direction]: { phase: 'done', files: result.files } }))
+        })
+        .catch((error: unknown) => {
+          if (epoch !== repoEpoch.current) return
+          setSyncCache((cache) => ({ ...cache, [direction]: { phase: 'failed', error: errMsg(error) } }))
+        })
+    },
+    [repo, upstream],
+  )
+
+  // 悬停也拉取：半秒即触发，点击展开时多半已就绪
+  useEffect(() => {
+    if (hover !== null) ensureFiles(hover.commit.hash)
+  }, [hover, ensureFiles])
+
   useLayoutEffect(() => {
     if (hover === null) {
       setCardPos(null)
@@ -706,8 +554,6 @@ export function CommitGraph({
     )
   }, [hover])
 
-  // 立即收起卡片并中止未触发的弹出（用户已确认：离开立即隐藏，无宽限定时）。
-  // 「移向卡片 / 移回本行不隐藏」由行与卡片的 onMouseLeave 以 relatedTarget 判向。
   const cancelHover = (): void => {
     if (hoverTimer.current !== null) {
       clearTimeout(hoverTimer.current)
@@ -718,39 +564,7 @@ export function CommitGraph({
 
   useEffect(() => cancelHover, [])
 
-  // 展开与悬停共用同一份按需缓存：悬停半秒即触发拉取，点击展开时多半已就绪
-  const activeHash = expanded ?? hover?.commit.hash ?? null
-  useEffect(() => {
-    if (activeHash === null || requested.current.has(activeHash)) return
-    requested.current = new Set(requested.current).add(activeHash)
-    const controller = new AbortController()
-    setFilesCache((cache) => new Map(cache).set(activeHash, { phase: 'loading' }))
-    readCommitFiles(repo, activeHash, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return
-        setFilesCache((cache) => new Map(cache).set(activeHash, { phase: 'done', files: result.files }))
-      })
-      .catch((error: unknown) => {
-        // 失败不驻留缓存，重新展开 / 悬停即重试
-        requested.current = new Set([...requested.current].filter((hash) => hash !== activeHash))
-        if (controller.signal.aborted) return
-        setFilesCache((cache) => new Map(cache).set(activeHash, { phase: 'failed', error: errMsg(error) }))
-      })
-    return () => controller.abort()
-  }, [activeHash, repo])
-
-  useEffect(() => {
-    requested.current = new Set()
-    setFilesCache(new Map())
-    setExpanded(null)
-    setWtExpanded(false)
-  }, [repo])
-
-  // 卡片只属于一次驻留（用户已确认），mouseenter 与 mousemove 共用本调度：同行
-  // 已有卡片原样保留（不重置计时、不挪锚点）；驻留进行中只跟踪锚点——mousemove
-  // 高频触发，重置计时会让弹出永不到来；其余（换行 / 驻留被取消后行内移动）一
-  // 律先收再驻、重新计时，不依赖离开 / 进入两次事件间的渲染刷新。锚点行缘只取
-  // 紧凑行（rowAnchorSpan）——卡片贴选中行底，不贴展开详情之下的整行底。
+  // 卡片只属于一次驻留：同行已有卡片原样保留；驻留进行中只跟踪锚点（mousemove 高频，重置计时会让弹出永不到来）
   const scheduleHover = (commit: GitCommitInfo, event: HoverPointerEvent): void => {
     pointerRef.current = {
       x: event.clientX,
@@ -770,9 +584,99 @@ export function CommitGraph({
     }, hoverDelayMs)
   }
 
-  const toggle = (hash: string): void => {
+  const toggle = (row: GraphRow): void => {
     cancelHover()
-    setExpanded((current) => (current === hash ? null : hash))
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(row.key)) next.delete(row.key)
+      else next.add(row.key)
+      return next
+    })
+    if (row.kind === 'incoming' || row.kind === 'outgoing') ensureSync(row.kind)
+    else if (row.commit !== null) ensureFiles(row.commit.hash)
+  }
+
+  /** 写操作：成功即通知；失败原因抛给调用处（行内或通知）。 */
+  const execute = async (action: GitAction, successText: string): Promise<void> => {
+    setBusy(true)
+    try {
+      await runAction(action)
+      notify(successText)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const menuSelect = async (id: string): Promise<void> => {
+    const target = menu
+    setMenu(null)
+    if (target === null) return
+    try {
+      if (target.kind === 'ref') {
+        if (id === 'checkoutRef') {
+          await execute(
+            { type: 'checkoutRef', ref: target.ref.key },
+            t('toast.checkedOut', { target: target.ref.name }),
+          )
+        } else if (id === 'deleteRef') {
+          setDeleteTarget({ key: target.ref.key, name: target.ref.name, force: false })
+        }
+        return
+      }
+      const { commit } = target
+      const short = commit.hash.slice(0, 7)
+      switch (id) {
+        case 'checkoutDetached':
+          await execute(
+            { type: 'checkoutDetached', hash: commit.hash },
+            t('toast.checkedOut', { target: short }),
+          )
+          return
+        case 'createBranch':
+          setNameTarget({ kind: 'branch', hash: commit.hash })
+          return
+        case 'createTag':
+          setNameTarget({ kind: 'tag', hash: commit.hash })
+          return
+        case 'cherryPick':
+          await execute({ type: 'cherryPick', hash: commit.hash }, t('toast.cherryPicked', { hash: short }))
+          return
+        case 'copyHash':
+          await writeClipboard(commit.hash)
+          return
+        case 'copySubject':
+          await writeClipboard([commit.subject, commit.body].filter((part) => part.length > 0).join('\n\n'))
+          return
+      }
+    } catch (error) {
+      notify(t('toast.failed', { error: errMsg(error) }))
+    }
+  }
+
+  const openMenu = (event: MouseEvent, target: MenuTargetBase): void => {
+    event.preventDefault()
+    cancelHover()
+    setMenu({ ...target, x: event.clientX, y: event.clientY })
+  }
+
+  /** 节点能否展开：提交总能（没有变更时说明），工作区要有变更，传出 / 传入要有对应计数。 */
+  const canExpand = (row: GraphRow): boolean =>
+    row.commit !== null
+      ? true
+      : row.kind === 'working-tree'
+        ? (workingTree?.files.length ?? 0) > 0
+        : ((row.kind === 'outgoing' ? ahead : behind) ?? 0) > 0
+
+  /** 展开节点的子行数据：工作区直接用状态里的清单，提交用缓存，传入 / 传出去重后映射。 */
+  const itemsFor = (row: GraphRow): { view: FilesView | undefined; items: FileItem[] | null } => {
+    if (row.kind === 'working-tree')
+      return { view: { phase: 'done', files: [] }, items: workingTreeItems(workingTree!) }
+    if (row.commit !== null) {
+      const view = filesCache.get(row.key)
+      return { view, items: view?.phase === 'done' ? commitItems(view.files) : null }
+    }
+    const view = syncCache[row.kind as 'incoming' | 'outgoing']
+    return { view, items: view?.phase === 'done' ? commitItems(view.files) : null }
   }
 
   const hoverFiles = hover === null ? undefined : filesCache.get(hover.commit.hash)
@@ -794,12 +698,24 @@ export function CommitGraph({
         role="tooltip"
         data-hover-card=""
         onMouseLeave={(event) => {
-          // 移回本行不隐藏（行上悬停原样保留），其余离开立即隐藏
           const next = event.relatedTarget as Element | null
           if (next !== null && next.closest(`[data-hash="${hover.commit.hash}"]`) !== null) return
           cancelHover()
         }}
       >
+        {commitRefs(hover.commit, upstream).length > 0 && (
+          <p className={css.cardRefs}>
+            {commitRefs(hover.commit, upstream).map((ref) => (
+              <span
+                key={ref.key}
+                className={`${css.badge} ${ref.tone === 'head' ? css.badgeHead : ref.tone === 'remote' ? css.badgeRemote : ''}`}
+              >
+                {badgeIcon(ref.icon)}
+                {ref.name}
+              </span>
+            ))}
+          </p>
+        )}
         <p className={css.cardHead}>
           <Avatar name={hover.commit.authorName} email={hover.commit.authorEmail} />
           <span className={css.cardAuthor}>{hover.commit.authorName}</span>
@@ -809,36 +725,38 @@ export function CommitGraph({
         </p>
         <p className={css.cardSubject}>{hover.commit.subject}</p>
         {hover.commit.body.length > 0 && <p className={css.cardBody}>{hover.commit.body}</p>}
-        {hoverSummary !== null && hoverSummary.count > 0 && (
-          <p className={css.cardSummary}>
-            {t('log.summary', {
-              count: hoverSummary.count,
-              added: hoverSummary.added,
-              deleted: hoverSummary.deleted,
-            })}
-          </p>
-        )}
-        <p className={css.cardHash}>{hover.commit.hash.slice(0, 7)}</p>
+        <div className={css.cardFooter}>
+          {hoverSummary !== null && hoverSummary.count > 0 && (
+            <span className={css.cardSummary}>
+              {t('log.summary', {
+                count: hoverSummary.count,
+                added: hoverSummary.added,
+                deleted: hoverSummary.deleted,
+              })}
+            </span>
+          )}
+          <CopyHashButton hash={hover.commit.hash} t={t} />
+        </div>
       </div>
     )
 
-  const filtering = commits.length !== totalCount
   return (
     <div className={css.wrap}>
-      <ul className={css.commits} onScroll={cancelHover}>
-        {workingTree !== undefined && (
-          <WorkingTreeRow
-            workingTree={workingTree}
-            lane={headLane}
-            hasCommits={layout.rows.length > 0}
-            width={width}
-            expanded={wtExpanded}
-            fileLayout={fileLayout}
-            onToggle={() => setWtExpanded((current) => !current)}
-            t={t}
-          />
-        )}
-        {commits.length === 0 && filtering && (
+      <ul
+        className={css.commits}
+        style={{ '--dsh-git-row-height': `${ROW_HEIGHT}px` } as CSSProperties}
+        onScroll={(event) => {
+          cancelHover()
+          const element = event.currentTarget
+          if (
+            hasMore &&
+            !loadingMore &&
+            element.scrollTop + element.clientHeight >= element.scrollHeight - 40
+          )
+            onLoadMore()
+        }}
+      >
+        {rows.length === 0 && filtering && (
           <li className={css.noMatch}>
             <span>{t('log.noMatch')}</span>
             <Button variant="ghost" size="sm" onClick={onClearFilters}>
@@ -846,35 +764,515 @@ export function CommitGraph({
             </Button>
           </li>
         )}
-        {commits.map((commit, index) => (
-          <CommitRow
-            key={commit.hash}
-            commit={commit}
-            row={layout.rows[index]!}
-            width={width}
-            incomingFromTop={index === 0 && topLanes.length > 0}
-            expanded={expanded === commit.hash}
-            filesView={expanded === commit.hash ? filesCache.get(commit.hash) : undefined}
-            fileLayout={fileLayout}
-            onToggleExpanded={() => toggle(commit.hash)}
-            onHoverStart={(event) => scheduleHover(commit, event)}
-            onHoverMove={(event) => scheduleHover(commit, event)}
-            onHoverLeave={cancelHover}
-            t={t}
-            formatRelative={formatRelative}
-          />
-        ))}
+        {rows.map((row) => {
+          const open = expanded.has(row.key) && canExpand(row)
+          const { view, items } = open ? itemsFor(row) : { view: undefined, items: null }
+          const changeRows = items === null ? [] : flattenChanges(items, fileLayout, collapsed)
+          const indent = graphWidth(Math.max(row.input.length, row.output.length))
+          const placeholder = describePlaceholder(row.output, row.lane)
+          const commit = row.commit
+          const refs = commit === null ? [] : commitRefs(commit, upstream)
+          return (
+            <Fragment key={row.key}>
+              <li
+                className={css.node}
+                data-kind={row.kind}
+                data-hash={commit?.hash}
+                data-detail-node=""
+                role={canExpand(row) ? 'button' : undefined}
+                tabIndex={canExpand(row) ? 0 : undefined}
+                aria-expanded={canExpand(row) ? open : undefined}
+                onClick={(event) => {
+                  if (canExpand(row)) toggle(row)
+                }}
+                onContextMenu={
+                  commit === null ? undefined : (event) => openMenu(event, { kind: 'node', commit })
+                }
+                onKeyDown={(event) => {
+                  if (!canExpand(row) || (event.key !== 'Enter' && event.key !== ' ')) return
+                  event.preventDefault()
+                  toggle(row)
+                }}
+                onMouseEnter={(event) => {
+                  if (commit === null) return
+                  scheduleHover(commit, event)
+                }}
+                onMouseMove={(event) => {
+                  if (commit === null) return
+                  scheduleHover(commit, event)
+                }}
+                onMouseLeave={(event) => {
+                  const next = event.relatedTarget as Element | null
+                  if (next !== null && next.closest('[data-hover-card]') !== null) return
+                  cancelHover()
+                }}
+              >
+                <LaneSvg shape={describeRow(row, open)} className={css.graph} />
+                <span className={css.label}>
+                  {commit !== null ? (
+                    <>
+                      <span className={css.subject}>{commit.subject}</span>
+                      <span className={css.meta}>
+                        <span className={css.author}>{commit.authorName}</span>
+                        {badges !== 'off' && (
+                          <span className={css.badges}>
+                            {groupBadges(commit, upstream, badges).map((badge, index) => {
+                              const ref =
+                                badge.name === undefined
+                                  ? undefined
+                                  : refs.find(
+                                      (entry) => entry.name === badge.name && entry.icon === badge.icon,
+                                    )
+                              return (
+                                <Badge
+                                  key={index}
+                                  badge={badge}
+                                  label={
+                                    badge.name ??
+                                    t('badge.group', {
+                                      count: badge.count,
+                                      kind: t(
+                                        badge.icon === 'branch'
+                                          ? 'badge.kindBranch'
+                                          : badge.icon === 'remote'
+                                            ? 'badge.kindRemote'
+                                            : 'badge.kindTag',
+                                      ),
+                                    })
+                                  }
+                                  onContextMenu={
+                                    ref === undefined
+                                      ? undefined
+                                      : (event) =>
+                                          openMenu(event, {
+                                            kind: 'ref',
+                                            ref: { key: ref.key, name: ref.name },
+                                          })
+                                  }
+                                />
+                              )
+                            })}
+                          </span>
+                        )}
+                      </span>
+                    </>
+                  ) : row.kind === 'working-tree' ? (
+                    <>
+                      <span className={css.subject}>{t('wt.title')}</span>
+                      <WorkingTreeMeta tree={workingTree!} t={t} />
+                    </>
+                  ) : (
+                    <>
+                      <span className={css.subject}>
+                        {t(row.kind === 'outgoing' ? 'node.outgoing' : 'node.incoming')}
+                      </span>
+                      <span className={css.meta}>
+                        {t('node.commitCount', {
+                          count: row.kind === 'outgoing' ? (ahead ?? 0) : (behind ?? 0),
+                        })}
+                      </span>
+                    </>
+                  )}
+                </span>
+              </li>
+              {open &&
+                (view === undefined || view.phase === 'loading' ? (
+                  <NoteLine indent={indent} placeholder={placeholder} role="status">
+                    {t('log.filesLoading')}
+                  </NoteLine>
+                ) : view.phase === 'failed' ? (
+                  <NoteLine indent={indent} placeholder={placeholder} role="alert">
+                    {view.error}
+                  </NoteLine>
+                ) : items === null || changeRows.length === 0 ? (
+                  <NoteLine indent={indent} placeholder={placeholder}>
+                    {t('log.noFiles')}
+                  </NoteLine>
+                ) : (
+                  changeRows.map((change) => (
+                    <ChangeLine
+                      key={change.key}
+                      change={change}
+                      indent={indent}
+                      placeholder={placeholder}
+                      t={t}
+                      onToggleDir={() =>
+                        setCollapsed((current) => {
+                          const next = new Set(current)
+                          if (change.type !== 'dir') return next
+                          if (next.has(change.path)) next.delete(change.path)
+                          else next.add(change.path)
+                          return next
+                        })
+                      }
+                    />
+                  ))
+                ))}
+            </Fragment>
+          )
+        })}
+        {loadingMore && (
+          <li className={css.loadMore} role="status">
+            {t('log.loadingMore')}
+          </li>
+        )}
       </ul>
-      <footer className={css.footer}>
-        <span>
-          {filtering
-            ? t('log.filtered', { shown: commits.length, total: totalCount })
-            : t('log.count', { count: commits.length })}
-        </span>
-        {truncated ? <span>{t('log.truncated')}</span> : null}
-      </footer>
-      {/* 视口级覆盖面挂 body（缘由见 portalTarget 注释）；原位渲染只出现在无 DOM 的测试环境 */}
+      {menu !== null && (
+        <Menu
+          open
+          contextual
+          portal
+          anchorPoint={{ x: menu.x, y: menu.y }}
+          anchor={<span className={css.menuAnchor} />}
+          items={menuItems(menu, t)}
+          onSelect={(id) => void menuSelect(id)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      <NameDialog
+        target={nameTarget}
+        busy={busy}
+        onClose={() => setNameTarget(null)}
+        onSubmit={async (name): Promise<string | undefined> => {
+          if (nameTarget === null) return undefined
+          try {
+            await runAction(
+              nameTarget.kind === 'branch'
+                ? { type: 'createBranch', name, hash: nameTarget.hash }
+                : { type: 'createTag', name, hash: nameTarget.hash },
+            )
+          } catch (error) {
+            return errMsg(error)
+          }
+          notify(t(nameTarget.kind === 'branch' ? 'toast.branchCreated' : 'toast.tagCreated', { name }))
+          setNameTarget(null)
+          return undefined
+        }}
+        t={t}
+      />
+      <DeleteDialog
+        target={deleteTarget}
+        busy={busy}
+        onChange={setDeleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={async (): Promise<string | undefined> => {
+          if (deleteTarget === null) return undefined
+          try {
+            await runAction({ type: 'deleteRef', ref: deleteTarget.key, force: deleteTarget.force })
+          } catch (error) {
+            return errMsg(error)
+          }
+          notify(t('toast.deleted', { name: deleteTarget.name }))
+          setDeleteTarget(null)
+          return undefined
+        }}
+        t={t}
+      />
       {card !== null && (portalTarget !== null ? createPortal(card, portalTarget) : card)}
     </div>
+  )
+}
+
+/** 工作区节点的摘要：文件数、冲突、领先落后与上游。 */
+function WorkingTreeMeta({ tree, t }: { tree: GitWorkingTree; t: GitT }) {
+  const conflicts = tree.files.filter((file) => file.staged === 'U' || file.unstaged === 'U').length
+  return (
+    <span className={css.meta}>
+      {tree.files.length > 0 ? (
+        <>
+          <span>{t('wt.files', { count: tree.files.length })}</span>
+          {conflicts > 0 && (
+            <span className={css.statusConflict}>{t('wt.conflicts', { count: conflicts })}</span>
+          )}
+        </>
+      ) : (
+        <span>{t('wt.clean')}</span>
+      )}
+      {tree.ahead !== undefined && tree.behind !== undefined && (
+        <span aria-label={t('wt.aheadBehind', { ahead: tree.ahead, behind: tree.behind })}>
+          <span className={css.wtAhead}>{`↑${tree.ahead}`}</span>{' '}
+          <span className={css.wtBehind}>{`↓${tree.behind}`}</span>
+        </span>
+      )}
+      {tree.upstream !== undefined && <span className={css.wtUpstream}>{tree.upstream}</span>}
+    </span>
+  )
+}
+
+/** 子行里的说明行（读取中 / 失败 / 无变更）：同样带泳道占位与缩进。 */
+function NoteLine({
+  indent,
+  placeholder,
+  role,
+  children,
+}: {
+  indent: number
+  placeholder: RowShape
+  role?: 'status' | 'alert'
+  children: ReactNode
+}) {
+  return (
+    <li className={css.change} data-detail="" style={{ paddingInlineStart: indent }}>
+      <LaneSvg shape={placeholder} className={css.placeholder} />
+      <span className={css.filesNote} role={role}>
+        {children}
+      </span>
+    </li>
+  )
+}
+
+/** 子行：泳道占位在左、内容缩进到图宽；文件行悬停给增删统计（二进制给说明）。 */
+function ChangeLine({
+  change,
+  indent,
+  placeholder,
+  t,
+  onToggleDir,
+}: {
+  change: ChangeRow
+  indent: number
+  placeholder: RowShape
+  t: GitT
+  onToggleDir: () => void
+}) {
+  if (change.type === 'dir') {
+    return (
+      <li
+        className={css.change}
+        data-detail=""
+        style={{ paddingInlineStart: indent + change.depth * TREE_INDENT }}
+      >
+        <LaneSvg shape={placeholder} className={css.placeholder} />
+        <button type="button" className={css.dirRow} aria-expanded={change.open} onClick={onToggleDir}>
+          {change.open ? (
+            <IconChevronDownOutlineRegular size={12} />
+          ) : (
+            <IconChevronRightOutlineRegular size={12} />
+          )}
+          <FileTypeIcon kind="folder" size={12} className={css.fileIcon} />
+          <span className={css.fileName}>{change.name}</span>
+        </button>
+      </li>
+    )
+  }
+  const { item } = change
+  const stats =
+    item.added === undefined && item.deleted === undefined
+      ? t('file.binary')
+      : [
+          item.added === undefined ? null : t('file.insertions', { count: item.added }),
+          item.deleted === undefined ? null : t('file.deletions', { count: item.deleted }),
+        ]
+          .filter((part): part is string => part !== null)
+          .join('，')
+  return (
+    <li
+      className={css.change}
+      data-detail=""
+      style={{ paddingInlineStart: indent + (change.depth + 1) * TREE_INDENT }}
+    >
+      <LaneSvg shape={placeholder} className={css.placeholder} />
+      <FileTypeIcon path={item.path} size={12} className={css.fileIcon} />
+      {item.marker}
+      <Tooltip label={stats} portal>
+        <span className={css.fileName}>
+          {change.showDir ? (
+            <PathLabel path={item.path} oldPath={item.oldPath} />
+          ) : item.oldPath === undefined ? (
+            splitPath(item.path).name
+          ) : (
+            `${splitPath(item.oldPath).name} → ${splitPath(item.path).name}`
+          )}
+        </span>
+      </Tooltip>
+    </li>
+  )
+}
+
+/** 平铺模式的路径文案：目录部分淡色、文件名正常色；重命名 旧 → 新。 */
+function PathLabel({ path, oldPath }: { path: string; oldPath?: string }) {
+  const current = splitPath(path)
+  if (oldPath === undefined)
+    return (
+      <>
+        <span className={css.fileDir}>{current.dir}</span>
+        {current.name}
+      </>
+    )
+  const previous = splitPath(oldPath)
+  return (
+    <>
+      <span className={css.fileDir}>{previous.dir}</span>
+      {previous.name}
+      <span className={css.fileDir}> → </span>
+      <span className={css.fileDir}>{current.dir}</span>
+      {current.name}
+    </>
+  )
+}
+
+/** 创建分支 / 标签的名称弹窗：名称必填；git 拒绝的名称与服务端错误都行内显示，弹窗保持打开可重试。 */
+function NameDialog({
+  target,
+  busy,
+  onClose,
+  onSubmit,
+  t,
+}: {
+  target: NameTarget | null
+  busy: boolean
+  onClose: () => void
+  /** 返回失败原因（行内显示），成功返回 undefined 并由调用方关闭弹窗。 */
+  onSubmit: (name: string) => Promise<string | undefined>
+  t: GitT
+}) {
+  const [name, setName] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (target !== null) {
+      setName('')
+      setError(null)
+    }
+  }, [target])
+  const submit = async (): Promise<void> => {
+    const trimmed = name.trim()
+    if (trimmed.length === 0) {
+      setError(t('dialog.nameRequired'))
+      return
+    }
+    const failure = await onSubmit(trimmed)
+    if (failure !== undefined) setError(failure)
+  }
+  const tag = target?.kind === 'tag'
+  return (
+    <Modal
+      open={target !== null}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      title={tag ? t('dialog.createTagTitle') : t('dialog.createBranchTitle')}
+      closeLabel={t('dialog.close')}
+      description={
+        target === null
+          ? undefined
+          : t(tag ? 'dialog.createTagHint' : 'dialog.createBranchHint', { hash: target.hash.slice(0, 7) })
+      }
+      footer={
+        <>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t('dialog.cancel')}
+          </Button>
+          <Button variant="primary" disabled={busy || name.trim().length === 0} onClick={submit}>
+            {t('dialog.create')}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.field}>
+        <Input
+          data-modal-autofocus=""
+          aria-label={tag ? t('dialog.tagName') : t('dialog.branchName')}
+          placeholder={tag ? t('dialog.tagName') : t('dialog.branchName')}
+          value={name}
+          aria-invalid={error === null ? undefined : true}
+          aria-describedby={error === null ? undefined : 'dsh-git-name-error'}
+          onChange={(event) => {
+            setName(event.target.value)
+            setError(null)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') void submit()
+          }}
+        />
+        {error !== null && (
+          <p id="dsh-git-name-error" className={css.fieldError} role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/** 删除确认：本地分支可勾选强制删除（未合并也删）；失败原因行内显示，弹窗保持打开。 */
+function DeleteDialog({
+  target,
+  busy,
+  onChange,
+  onClose,
+  onConfirm,
+  t,
+}: {
+  target: DeleteTarget | null
+  busy: boolean
+  onChange: (next: DeleteTarget) => void
+  onClose: () => void
+  /** 返回失败原因（行内显示），成功返回 undefined 并由调用方关闭弹窗。 */
+  onConfirm: () => Promise<string | undefined>
+  t: GitT
+}) {
+  const [error, setError] = useState<string | null>(null)
+  const kind = target === null ? 'branch' : refKind(target.key)
+  return (
+    <Modal
+      open={target !== null}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      tone="warning"
+      title={
+        kind === 'tag'
+          ? t('confirm.deleteTagTitle')
+          : kind === 'remote'
+            ? t('confirm.deleteRemoteTitle')
+            : t('confirm.deleteBranchTitle')
+      }
+      closeLabel={t('dialog.close')}
+      description={
+        target === null
+          ? undefined
+          : t(
+              kind === 'tag'
+                ? 'confirm.deleteTagBody'
+                : kind === 'remote'
+                  ? 'confirm.deleteRemoteBody'
+                  : 'confirm.deleteBranchBody',
+              {
+                name: target.name,
+              },
+            )
+      }
+      footer={
+        <>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t('dialog.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            className={css.dangerButton}
+            disabled={busy}
+            onClick={async () => {
+              setError((await onConfirm()) ?? null)
+            }}
+          >
+            {t('confirm.delete')}
+          </Button>
+        </>
+      }
+    >
+      {kind === 'branch' && target !== null && (
+        <Checkbox
+          checked={target.force}
+          onChange={(next) => onChange({ ...target, force: next })}
+          label={t('confirm.force')}
+          disabled={busy}
+        />
+      )}
+      {error !== null && (
+        <p className={css.fieldError} role="alert">
+          {error}
+        </p>
+      )}
+    </Modal>
   )
 }
