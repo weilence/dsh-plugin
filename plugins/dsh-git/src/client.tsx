@@ -50,11 +50,6 @@ export function apply(ctx: Context): void {
       }
       return formatter.format(0, 'second')
     },
-    formatMonth: (year, month) =>
-      new Date(year, month, 1).toLocaleString(ctx.locale.getSnapshot().active, {
-        year: 'numeric',
-        month: 'long',
-      }),
   })
 
   // 入口随配置增删：placement 变化即按当前值重建——标签类型决定 openTab 认不认这个 kind，

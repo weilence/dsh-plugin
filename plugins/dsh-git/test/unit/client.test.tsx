@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReposBody } from '../../src/client/ReposBody'
 import { ConfigSection } from '../../src/client/ConfigSection'
+import { DEFAULT_FILE_LAYOUT, getFileLayout, setFileLayout } from '../../src/client/fileLayout'
 import { DEFAULT_HOVER_DELAY_MS, getHoverDelay, setHoverDelay } from '../../src/client/hoverDelay'
 import { DEFAULT_PLACEMENT, getPlacement, setPlacement } from '../../src/client/placement'
 import {
@@ -22,6 +23,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
     <button {...props} />
   ),
   IconChevronDownOutlineRegular: () => null,
+  IconChevronRightOutlineRegular: () => null,
   IconBranchOutlineRegular: () => null,
   IconSearchOutlineRegular: () => null,
   // MenuSelect 的 Menu 桩：锚点包在 className 可指定的根 span 里，open 时在锚点旁渲染行按钮，
@@ -143,7 +145,6 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
 const t = makeT()
 const formatTime = (timestampMs: number): string => `T${timestampMs}`
 const formatRelative = (timestampMs: number): string => `R${timestampMs}`
-const formatMonth = (year: number, month: number): string => `M${year}-${month}`
 
 function renderBody(cwd: string | undefined): ReactTestRenderer {
   // 标签体挂载即监听窗口焦点（自动刷新入口）；node 环境没有 window，用 EventTarget 充当
@@ -155,9 +156,13 @@ function renderBody(cwd: string | undefined): ReactTestRenderer {
     t,
     formatTime,
     formatRelative,
-    formatMonth,
   } as ComponentProps<typeof ReposBody>
   return create(<ReposBody {...props} />)
+}
+
+/** 节点下的完整文本（递归拼接字符串子节点）：文件路径由目录前缀、文件名等多个子节点拼成。 */
+function textContent(node: ReactTestInstance): string {
+  return node.children.map((child) => (typeof child === 'string' ? child : textContent(child))).join('')
 }
 
 function texts(tree: ReactTestRenderer | ReactTestInstance): string[] {
@@ -270,7 +275,10 @@ function stubFetch(
   })
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setFileLayout(DEFAULT_FILE_LAYOUT)
+})
 
 describe('Git 仓库标签体', () => {
   it('扫描后默认选中首个仓库；工具行有仓库选择器与引用选择器（锚点显示当前分支），行内有相对时间与短哈希，refs 芯片在展开详情', async () => {
@@ -318,6 +326,9 @@ describe('Git 仓库标签体', () => {
     expect(visible).toContain('main')
     const refAnchor = tree.root.findByProps({ 'aria-label': t('filter.refLabel') })
     expect(texts(refAnchor)).toEqual(['main'])
+    // 根节点声明接管 composer 覆盖层（轨迹 / 统计视图同款）：会话视图里宿主隐藏聊天宽拖拽带，
+    // 视图区固定高度全幅、输入框浮在底部
+    expect(tree.root.findByProps({ 'data-conversation-composer-overlay': '' }).type).toBe('div')
     expect(visible).toContain(t('wt.clean'))
     expect(visible).not.toContain('HEAD → main')
     // 概览小字（提交数 / 贡献者 / 标签 / 时间跨度）已去掉
@@ -331,10 +342,8 @@ describe('Git 仓库标签体', () => {
     expect(visible).toContain(t('log.count', { count: 3 }))
     expect(visible).toContain('alpha（alpha）')
     expect(visible).not.toContain('/workspace/alpha')
-    // 全部提交同月：只有一条日期分隔带，标签按宿主语言格式化的年月
-    const separators = tree.root.findAllByProps({ role: 'separator' })
-    expect(separators).toHaveLength(1)
-    expect(texts(separators[0]!)).toContain(formatMonth(2023, 10))
+    // 不再有日期分组分隔带
+    expect(tree.root.findAllByProps({ role: 'separator' })).toHaveLength(0)
     // 展开顶部提交：refs 芯片进详情（提交号 / 邮箱只在悬停卡片）
     await act(async () => {
       collapsed()[0]!.props.onClick({})
@@ -491,13 +500,42 @@ describe('Git 仓库标签体', () => {
     const expanded = texts(tree)
     expect(expanded).toContain('HEAD → main')
     expect(expanded).toContain('origin/main')
-    // 文件按目录分组：组头是目录路径，行内只显示文件名（重命名显示 旧 → 新）
-    expect(expanded).toContain('src/')
-    expect(expanded).toContain('new.ts')
+    // 默认平铺：一行一个文件、完整路径（目录部分淡色），重命名显示 旧路径 → 新路径
+    const pathOf = (path: string) => textContent(tree.root.findByProps({ title: path }))
+    expect(pathOf('src/new.ts')).toBe('src/new.ts')
+    expect(pathOf('src/moved.ts')).toBe('src/origin.ts → src/moved.ts')
+    expect(pathOf('src/binary.png')).toBe('src/binary.png')
+    // 平铺顺序：VS Code 资源管理器同款自然排序（大小写不敏感、数字感知、同前缀目录在前）
+    expect(
+      tree.root
+        .findAll((node: ReactTestInstance) => String(node.props.title ?? '').startsWith('src/'))
+        .map((node) => node.props.title),
+    ).toEqual(['src/binary.png', 'src/gone.ts', 'src/moved.ts', 'src/new.ts'])
     expect(expanded).toContain('+12')
     expect(expanded).toContain('-3')
-    expect(expanded).toContain('origin.ts → moved.ts')
-    expect(expanded).toContain('binary.png')
+    // 插件设置切到树状（store 即时同步到面板）：目录行可折叠，文件挂在目录下只显示文件名
+    await act(async () => {
+      setFileLayout('tree')
+    })
+    const dirRow = (name: string) =>
+      tree.root.findAllByType('button').find((node) => textContent(node) === name)!
+    expect(dirRow('src').props['aria-expanded']).toBe(true)
+    expect(pathOf('src/new.ts')).toBe('new.ts')
+    expect(pathOf('src/moved.ts')).toBe('origin.ts → moved.ts')
+    // 折叠 src 目录：其下文件隐藏；再点开恢复；切回平铺又是完整路径
+    await act(async () => {
+      dirRow('src').props.onClick()
+    })
+    expect(dirRow('src').props['aria-expanded']).toBe(false)
+    expect(tree.root.findAllByProps({ title: 'src/new.ts' })).toHaveLength(0)
+    await act(async () => {
+      dirRow('src').props.onClick()
+    })
+    expect(pathOf('src/new.ts')).toBe('new.ts')
+    await act(async () => {
+      setFileLayout('flat')
+    })
+    expect(pathOf('src/new.ts')).toBe('src/new.ts')
     // 提交号、邮箱与变更计数只在悬停卡片，不在展开详情
     expect(expanded).not.toContain(HEAD_HASH)
     expect(expanded).not.toContain('<lilei@example.com>')
@@ -861,6 +899,34 @@ describe('Git 仓库标签体', () => {
     }
   })
 
+  it('插件详情页配置面板：「文件清单」下拉默认平铺，选树状即时落库', async () => {
+    setFileLayout(DEFAULT_FILE_LAYOUT)
+    let tree!: ReactTestRenderer
+    try {
+      await act(async () => {
+        tree = create(<ConfigSection {...({} as ComponentProps<typeof ConfigSection>)} t={t} />)
+      })
+      const select = () => tree.root.findByProps({ 'aria-label': t('config.fileLayout') })
+      expect(getFileLayout()).toBe('flat')
+      expect(texts(select())).toEqual([t('config.fileLayoutFlat')])
+      await act(async () => {
+        select().props.onClick()
+      })
+      expect(
+        tree.root
+          .findAll((node: ReactTestInstance) => node.props['data-item'] !== undefined)
+          .map((node) => node.props['data-item']),
+      ).toEqual(['flat', 'tree'])
+      await act(async () => {
+        tree.root.findByProps({ 'data-item': 'tree' }).props.onClick()
+      })
+      expect(getFileLayout()).toBe('tree')
+      expect(texts(select())).toEqual([t('config.fileLayoutTree')])
+    } finally {
+      setFileLayout(DEFAULT_FILE_LAYOUT)
+    }
+  })
+
   it('conventional 主题出类型徽标（feat 蓝、fix 绿），非规范主题不出；合并提交带合并图标', async () => {
     const commit = (hash: string, subject: string, parents: string[]): GitLog['commits'][number] => ({
       hash,
@@ -933,19 +999,19 @@ describe('Git 仓库标签体', () => {
     expect(visible).toContain('↓2')
     expect(visible).toContain('origin/dev')
     expect(visible).not.toContain('a.ts')
-    // 展开工作区节点：目录分组 + 两列状态字母
+    // 展开工作区节点：平铺完整路径 + 两列状态字母
     const node = tree.root.findByProps({ 'data-working-tree': '' })
     expect(node.props.role).toBe('button')
     await act(async () => {
       node.props.onClick({})
     })
     const expanded = texts(tree)
-    expect(expanded).toContain('src/')
+    expect(textContent(tree.root.findByProps({ title: 'src/a.ts' }))).toBe('src/a.ts')
+    expect(textContent(tree.root.findByProps({ title: 'renamed.txt' }))).toBe('old.txt → renamed.txt')
     expect(expanded).toContain(' M')
     expect(expanded).toContain('??')
     expect(expanded).toContain('UU')
     expect(expanded).toContain('R ')
-    expect(expanded).toContain('old.txt → renamed.txt')
     // 首个提交行多一条从行顶进入的竖线：strip 内路径数 = 穿越线 + 进线 + 出线 + 1（提交点不计）
     const headRow = tree.root.findByProps({ 'data-hash': HEAD_HASH })
     const strip = headRow.findByType('svg')

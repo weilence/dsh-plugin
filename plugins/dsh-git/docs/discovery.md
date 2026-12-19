@@ -35,10 +35,11 @@
 
 ## 仓库面板（ReposBody）
 
-- 两处入口、一个正文：右侧栏走两段式注册——标签类型进 `ctx.sidebarRightTabs.register`（`extension` 优先带缺省，指南入口 order 40 排在官方 files / terminal / browser 之后），正文进 keyed 槽位 `sidebar.right.pane.tab`（key = 类型 id `@weilence/dsh-git`）；会话视图进 list 槽位 `conversation.view`（条目 id = 类型 kind `git-repos`，order 10 排在 Chat 之后，`label` thunk 跟随宿主语言）。两处都由同一个 `injectBody` 注入 `formatTime` / `formatRelative` / `formatMonth`。
+- 两处入口、一个正文：右侧栏走两段式注册——标签类型进 `ctx.sidebarRightTabs.register`（`extension` 优先带缺省，指南入口 order 40 排在官方 files / terminal / browser 之后），正文进 keyed 槽位 `sidebar.right.pane.tab`（key = 类型 id `@weilence/dsh-git`）；会话视图进 list 槽位 `conversation.view`（条目 id = 类型 kind `git-repos`，order 10 排在 Chat 之后，`label` thunk 跟随宿主语言）。两处都由同一个 `injectBody` 注入 `formatTime` / `formatRelative`。
 - 入口随 placement store 重建：`ctx.effect` 内订阅，变化时**只重建变化的一处**（右侧栏 = 标签类型 + `slots.inject` 正文，会话视图 = `slots.inject` 条目）——未变的一处若也释放重注，宿主名单会先去掉再加回该条目，已激活的视图随之卸载重挂。标签类型决定 `openTab` 认不认这个 kind，会话视图条目决定标签行有没有这一格——两处都不能靠正文渲染空壳替代。
 - `ReposBody` 的 props 只取 `ScopeStandardProps<'session'>` 的 `sessionId` / `useSessions`：`SlotComponent` 是普通函数类型、参数逆变，带某一 seat 专属 owner props 的宽类型注册不进另一个 seat。
 - 会话视图标签行由宿主在注册视图 ≥ 2 时显示（Chat 固定首位），只渲染激活的视图，每会话的视图偏好由宿主持久化；`.viewArea` 与右栏标签体同为 flex 纵向列，正文 `height: 100%` 布局两处通用。
+- 正文根节点带 `data-conversation-composer-overlay=""`（轨迹 / 统计视图同款的宿主 opt-in，不在 dsh-doc 文档里、以 `@deepseek-ai/dsh-client-ui-conversation` 源码为准）：宿主隐藏**聊天宽拖拽带**——那两条 `col-resize` 带子 absolute 贯穿对话 body 全高、以聊天列边缘为基准定位，不隐藏会竖着穿过全幅的面板偷走点击（用户实际碰到：悬停特定位置光标变成 handle）；视图区改为固定高度全幅（`flex: 1 1 0; overflow: hidden`），面板自己滚动；输入框浮在面板底部，宿主在对话滚动体上实时发布 `--dsh-composer-height`，`CommitGraph` 的 `.wrap` 以 `[data-conversation-content]` 祖先限定预留 `calc(var(--dsh-composer-height, 152px) + 16px)`（152px 是首帧回退）。根节点 `isolation: isolate` 让面板内部 z-index 不外溢（标签行的激活条仍压在面板顶边之上，轨迹同款）。右侧栏位置没有对话根祖先，声明与预留都不生效。
 - 扫描根取 `PropsRuntime` 标准份额 `sessionId` 对应的 `SessionSummary.cwd`；无 cwd 显示原因、不发请求；扫描、读提交、读工作区各自以序号防串台。
 - 仓库选择默认「会话目录所在仓库 → 首个仓库」；重扫后选中仓库消失则回落，未消失不换。
 - 工具行一行放下三件：**仓库选择器**（共享 kit 的 MenuSelect 药丸锚点）、**引用选择器**（MenuSelect，锚点带分支图标——未筛选时显示当前分支，兼作身份显示；筛选中显示所选引用并以主色淡底标出。菜单首项「全部提交」，其后分「分支」「标签」两组（MenuSelect 的 `group`：组前分隔线 + 官方 MenuLabel 标题行）——分支组本地分支在前（HEAD 置顶并带「当前」标记）、远端分支在后，选项由 `refOptions` 从已加载提交推导，键带 `branch/` / `remote/` / `tag/` 前缀防同名混淆）、**搜索框**（官方 `Input`，按主题 / 作者 / 哈希过滤：输入即时回显，`useDebouncedValue` 防抖 200ms 后才过滤重排）。两个选择器按内容宽度靠左（下限 64px、上限 40%、超长截断），搜索框占满右侧剩余宽度（下限 96px）；选择器的布局类经 MenuSelect 的 `rootClassName` 挂在 Menu 的锚点包裹层上（缘由见下方「陷阱」），`className` 只管按钮皮肤（筛选生效的底色）。
@@ -47,7 +48,7 @@
 - 没有刷新按钮：窗口重新获得焦点立即重读、面板打开期间每 30 秒轮询（`REFRESH_INTERVAL_MS`），三条链路（扫描 / 提交图 / 工作区）同步重读。刷新不闪 loading——三条链路的状态都带所属键（扫描带 cwd、提交图 / 工作区带仓库根），同一目标重读时保留已显示的结果、读到后原位替换，只有首次加载与换目标才进「正在扫描 / 正在读取」。
 - 工作区状态（`readWorkingTree`）与提交图同节奏拉取，失败只行内提示（`role=alert`）不影响提交图；节点本体见 docs/history.md「工作区伪节点」。
 - 仅非标准形态（裸仓库 / 关联工作树）在工具行下显示形态标记行；仓库根路径不显示（下拉已含仓库名与相对路径）。
-- `formatTime` / `formatRelative` / `formatMonth` 注入 ReposBody（均事件时间取词，跟随宿主语言；相对时间用 `Intl.RelativeTimeFormat`，年月用 `Intl.DateTimeFormat` 的 `year: numeric, month: long`）。
+- `formatTime` / `formatRelative` 注入 ReposBody（均事件时间取词，跟随宿主语言；相对时间用 `Intl.RelativeTimeFormat`）。
 - 空仓库显示空态；git 不可用、非 git 目录等失败原因行内常驻展示。
 - `@deepseek-ai/dsh-client-ui-sidebar-right` 在 `pnpm-workspace.yaml` catalog 中随平台版本升级（插件 devDependencies 一律 `catalog:`，见根 docs/release.md）。
 
@@ -55,7 +56,7 @@
 
 - `relPath` 规范化只能 `split(sep).join('/')`，不可对字符串替换字面反斜杠——POSIX 上反斜杠是合法文件名字符，字面替换会破坏路径。
 - 扫描发现链路不得 spawn git（见 [spec.md](spec.md)「数据链路分界」）。
-- 事件时间取词的固定点位：`formatTime` / `formatRelative` / `formatMonth`——取词时机写错文案会定格（机制见根 docs/i18n.md）。
+- 事件时间取词的固定点位：`formatTime` / `formatRelative`——取词时机写错文案会定格（机制见根 docs/i18n.md）。
 - MenuSelect 的父级布局约束（flex / min-width / max-width）必须经 `rootClassName` 挂 Menu 的锚点包裹层——它才是父级 flex 里的 flex 项。挂到锚点按钮上时百分比相对包裹层求值：包裹层按内容撑开后，按钮被 `max-width: 40%` 压成自身宽度的 40%，图标与文案整个截掉、只剩箭头（实际发生过）。
 - `@deepseek-ai/dsh-client-ui-conversation` 只作 type-only 引用（`SlotMap` 合并让 `conversation.view` 成为合法槽位键），同时列入 `dsh.client.inject` 保证会话视图插件先声明槽位。
 

@@ -93,11 +93,6 @@ export function layoutLanes(commits: readonly { hash: string; parents: readonly 
   return { rows, laneCount }
 }
 
-/** 行底之下仍在延伸的泳道（穿越线 ∪ 出边目标）：日期分隔带据此画竖线，连线跨过分隔带不断。 */
-export function lanesBelow(row: CommitLayout): number[] {
-  return [...new Set([...row.through, ...row.outgoing.map(({ to }) => to)])]
-}
-
 /** 悬停卡片与视口边缘的安全边距（像素）。 */
 export const CARD_MARGIN_PX = 8
 

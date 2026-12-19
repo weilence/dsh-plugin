@@ -1,8 +1,8 @@
 /* 插件详情页配置面板：延时字段（标题 / 输入框 / 说明与错误 / 覆盖徽标）由官方
    SettingsValueField 原语自带样式，保存行样式对齐官方 SettingsForm 页脚的实心反色保存按钮
-   （原语未把页脚导出成组件）；显示位置行对齐官方偏好行（标题 + 说明在左、控件在右）。 */
+   （原语未把页脚导出成组件）；各组行对齐官方偏好行（标题 + 说明在左、控件在右）。 */
 
-.placement {
+.group {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -10,20 +10,20 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 
-.placementTitle {
+.groupTitle {
   font-size: 13px;
   font-weight: 500;
   line-height: 1.5;
   color: var(--dsw-alias-label-primary);
 }
 
-.placementRow {
+.row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.placementText {
+.rowText {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -32,13 +32,13 @@
   padding-right: 16px;
 }
 
-.placementLabel {
+.rowLabel {
   font-size: 13px;
   line-height: 1.5;
   color: var(--dsw-alias-label-primary);
 }
 
-.placementHint {
+.rowHint {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;

@@ -1,4 +1,4 @@
-/** 提交列表的纯函数：类型徽标、日期分组、搜索与引用筛选、作者色调、文件分组。 */
+/** 提交列表的纯函数：类型徽标、搜索与引用筛选、作者色调、文件树。 */
 
 import type { GitCommitInfo } from '../shared'
 import type { TagTone } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -43,48 +43,6 @@ export function commitTone(type: CommitType): TagTone {
     default:
       return 'neutral'
   }
-}
-
-export type DateGroup =
-  | { kind: 'today' }
-  | { kind: 'yesterday' }
-  | { kind: 'week' }
-  | { kind: 'month'; year: number; month: number }
-
-const DAY_MS = 86_400_000
-
-/** 本地日历日的零点。 */
-function startOfDay(ms: number): number {
-  const date = new Date(ms)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
-}
-
-/**
- * 提交所属的日期分组（相对 now）：今天、昨天、本周（周一起算）、更早按月；
- * 月分组给本地年月，标签由调用方按宿主语言格式化。
- */
-export function dateGroup(timestampMs: number, nowMs: number): DateGroup {
-  const day = startOfDay(timestampMs)
-  const today = startOfDay(nowMs)
-  if (day >= today) return { kind: 'today' }
-  // 先减一天再取零点：夏令时切换日有 23 / 25 小时，直接减整数天会落到错误的日历日
-  const yesterday = startOfDay(today - DAY_MS)
-  if (day === yesterday) return { kind: 'yesterday' }
-  const weekday = new Date(today).getDay()
-  const monday = startOfDay(today - ((weekday + 6) % 7) * DAY_MS)
-  if (day >= monday) return { kind: 'week' }
-  const date = new Date(timestampMs)
-  return { kind: 'month', year: date.getFullYear(), month: date.getMonth() }
-}
-
-/** 相邻两提交是否同组：分组键不同即需要分隔带；月分组还要求同年月。 */
-export function sameGroup(left: DateGroup, right: DateGroup): boolean {
-  if (left.kind !== right.kind) return false
-  return (
-    left.kind !== 'month' ||
-    (right.kind === 'month' && left.year === right.year && left.month === right.month)
-  )
 }
 
 /** 引用筛选键：带命名空间前缀，分支与标签同名时不混淆。 */
@@ -169,26 +127,77 @@ export function authorInitials(name: string): string {
   return `${first}${[...words.at(-1)!][0]!}`.toUpperCase()
 }
 
-export interface FileGroup<T> {
-  /** 目录路径（`/` 分隔）；根目录为空串。 */
-  dir: string
-  files: T[]
+/** 文件清单的排序比较器：按宿主默认区域设置，大小写不敏感、数字感知（`file2` 在 `file10` 之前）。 */
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+/**
+ * VS Code 资源管理器同款的路径排序：逐段比较，每一级先目录（还有下一段）后文件，再按比较器；
+ * 平铺清单与树状的同级节点共用，两种模式切换时顺序一致。
+ */
+export function compareFilePaths(one: string, other: string): number {
+  const a = one.split('/')
+  const b = other.split('/')
+  const count = Math.min(a.length, b.length)
+  for (let index = 0; index < count; index += 1) {
+    const lastA = index === a.length - 1
+    const lastB = index === b.length - 1
+    if (lastA !== lastB) return lastA ? 1 : -1
+    const order = collator.compare(a[index]!, b[index]!)
+    if (order !== 0) return order
+  }
+  return a.length - b.length
 }
 
-/** 按目录分组，保持输入顺序（git 输出已按路径排序，同目录相邻）。 */
-export function groupFilesByDir<T extends { path: string }>(files: readonly T[]): FileGroup<T>[] {
-  const groups: FileGroup<T>[] = []
-  const byDir = new Map<string, FileGroup<T>>()
+/** 文件树的目录节点：path 是目录的完整路径（`/` 分隔），children 已按 compareFilePaths 排序。 */
+export interface FileDir<T> {
+  kind: 'dir'
+  name: string
+  path: string
+  children: FileTreeNode<T>[]
+}
+
+export interface FileLeaf<T> {
+  kind: 'file'
+  file: T
+}
+
+export type FileTreeNode<T> = FileDir<T> | FileLeaf<T>
+
+/** 树状同级节点的排序：目录在前，其余按名字走同一个比较器。 */
+function compareNodes<T extends { path: string }>(one: FileTreeNode<T>, other: FileTreeNode<T>): number {
+  if (one.kind !== other.kind) return one.kind === 'dir' ? -1 : 1
+  return collator.compare(
+    one.kind === 'dir' ? one.name : one.file.path.slice(one.file.path.lastIndexOf('/') + 1),
+    other.kind === 'dir' ? other.name : other.file.path.slice(other.file.path.lastIndexOf('/') + 1),
+  )
+}
+
+/**
+ * 按路径建目录树：同级节点按 compareFilePaths 排序（目录在前、自然序），重命名按新路径归位。
+ */
+export function buildFileTree<T extends { path: string }>(files: readonly T[]): FileTreeNode<T>[] {
+  const roots: FileTreeNode<T>[] = []
+  const dirs = new Map<string, FileDir<T>>()
+  const dirAt = (path: string): FileDir<T> => {
+    let node = dirs.get(path)
+    if (node === undefined) {
+      node = { kind: 'dir', name: path.slice(path.lastIndexOf('/') + 1), path, children: [] }
+      dirs.set(path, node)
+      const slash = path.lastIndexOf('/')
+      const siblings = slash === -1 ? roots : dirAt(path.slice(0, slash)).children
+      siblings.push(node)
+    }
+    return node
+  }
   for (const file of files) {
     const slash = file.path.lastIndexOf('/')
-    const dir = slash === -1 ? '' : file.path.slice(0, slash)
-    let group = byDir.get(dir)
-    if (group === undefined) {
-      group = { dir, files: [] }
-      byDir.set(dir, group)
-      groups.push(group)
-    }
-    group.files.push(file)
+    const siblings = slash === -1 ? roots : dirAt(file.path.slice(0, slash)).children
+    siblings.push({ kind: 'file', file })
   }
-  return groups
+  const sortNodes = (nodes: FileTreeNode<T>[]): void => {
+    nodes.sort(compareNodes)
+    for (const node of nodes) if (node.kind === 'dir') sortNodes(node.children)
+  }
+  sortNodes(roots)
+  return roots
 }

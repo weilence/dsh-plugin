@@ -1,6 +1,6 @@
 # dsh-git 提交历史
 
-本文件承载 dsh-git 提交历史的规格与陷阱、取舍：提交图 / 文件变更 / 工作区状态链路、泳道渲染、提交行与悬停卡片、配置面板（显示位置与悬停延时）；仓库发现与面板工具行见 [docs/discovery.md](discovery.md)。
+本文件承载 dsh-git 提交历史的规格与陷阱、取舍：提交图 / 文件变更 / 工作区状态链路、泳道渲染、提交行与悬停卡片、配置面板（显示位置、文件清单与悬停延时）；仓库发现与面板工具行见 [docs/discovery.md](discovery.md)。
 
 ## 定位
 
@@ -9,13 +9,14 @@
 ## 结构导览
 
 - `src/log.ts`：提交图、文件变更与工作区状态链路（spawn 只读 git；`parseStatus` 导出供单测）。
-- `src/client/graph.ts`：泳道布局与悬停定位纯函数（`layoutLanes`、`lanesBelow`、`placeCard`）。
-- `src/client/commits.ts`：提交列表纯函数——类型徽标（`commitType` / `commitTone`）、日期分组（`dateGroup` / `sameGroup`）、引用筛选（`refOptions` / `refName` / `filterCommits`）、作者头像（`authorTone` / `authorInitials`）、文件分组（`groupFilesByDir`）。
-- `src/client/CommitGraph.tsx`：提交图渲染（工作区节点、日期分隔带、每行 SVG strip、展开详情区、悬停卡片）。
-- `src/client/CommitGraph.module.css`：提交图样式，`.card` 注释含 z-index 层表，`.wrap` 是作者列显隐的容器查询上下文。
-- `src/client/ConfigSection.tsx`：插件详情页的配置面板（显示位置开关 + 悬停延时字段）。
+- `src/client/graph.ts`：泳道布局与悬停定位纯函数（`layoutLanes`、`placeCard`）。
+- `src/client/commits.ts`：提交列表纯函数——类型徽标（`commitType` / `commitTone`）、引用筛选（`refOptions` / `refName` / `filterCommits`）、作者头像（`authorTone` / `authorInitials`）、文件树（`buildFileTree`）。
+- `src/client/CommitGraph.tsx`：提交图渲染（工作区节点、每行 SVG strip、展开详情区——含平铺 / 树状的文件清单、悬停卡片）。
+- `src/client/CommitGraph.module.css`：提交图样式，`.card` 注释含 z-index 层表，`.wrap` 是作者列显隐的容器查询上下文，并在会话视图里为浮在底部的输入框预留空间（缘由见 docs/discovery.md「仓库面板」）。
+- `src/client/ConfigSection.tsx`：插件详情页的配置面板（显示位置开关 + 文件清单下拉 + 悬停延时字段）。
 - `src/client/ConfigSection.module.css`：配置面板样式。
 - `src/client/hoverDelay.ts`：悬停延时的模块级 store（localStorage 持久化）。
+- `src/client/fileLayout.ts`：文件清单展示方式（平铺 / 树状）的模块级 store（localStorage 持久化）。
 - `src/client/useDebouncedValue.ts`：防抖值 hook——搜索框即时回显，过滤按防抖后的值走。
 - `src/client/placement.ts`：显示位置的模块级 store（localStorage 持久化）；两处入口的注册随它重建（见 docs/discovery.md「仓库面板」）。
 - `src/client/locales.ts`：词典，命名空间 `dsh-git`，zh 是键集事实源、en 逐键补全（机制见根 docs/i18n.md）。
@@ -49,10 +50,10 @@
 
 - 泳道布局纯函数吃拓扑序（子先于父）输入：每泳道记「期待的下一个提交」；命中归 lane、多命中合并、首父直行或并入既有 lane、次父开新 lane。筛选后对过滤结果重算布局（GitLens 同款做法）——被滤掉的父提交在图里不存在，连线按可见集合重新成泳道。
 - 输出每行 `incoming`（行顶入点）/ `outgoing`（行底出边）/ `through`（穿越竖线）；渲染端每行一段 SVG strip（`CommitGraph.tsx`），无需全局协调。
-- strip 高度跟随内容列实测高度（取 max(常规行高)）：`useContentHeight` hook 在 `useLayoutEffect(deps)` 里同步测量落屏（deps = 展开 / 文件区块到达），`ResizeObserver` 只兜底文本换行类被动变化（RO 的 setState 会闪帧，见下方「陷阱」）。
+- strip 高度跟随内容列实测高度（取 max(常规行高)）：`useContentHeight` hook 在 `useLayoutEffect(deps)` 里同步测量落屏（deps = 展开 / 文件区块到达）；子组件自己改高度（树状清单折叠 / 展开目录）由 `FileList` 在自己的 layout effect 里调所属行的 `remeasure`（经 `CommitFiles` 的 `onLayout` 传入），同样绘制前落屏；`ResizeObserver` 只兜底文本换行类被动变化（RO 的 setState 会闪帧，见下方「陷阱」）。
 - 出边曲线固定在常规行高内完成转向、展开区只延伸竖直直线；提交点恒锚在常规行高中点。
-- **日期分隔带**（`Separator`）：相邻两提交分组不同（`sameGroup`）即插一条 `li[role=separator]`，高 24px，自带一段 SVG 竖线——泳道取上一行的 `lanesBelow`（穿越线 ∪ 出边目标，正是行底之下仍在延伸的集合，等于下一行行顶的进线 ∪ 穿越线），连线跨带不断；标签（今天 / 昨天 / 本周 / `formatMonth` 年月）居内容列左缘，其右一条细线撑满。首条提交前也插一条，泳道取工作区节点的 HEAD 泳道（无工作区节点则无竖线）。
-- **工作区伪节点**（`WorkingTreeRow`）：图顶部常驻——空心提交点（实心是提交），行内「工作区」+ 变更摘要；有变更时 `role=button` 可展开文件清单（与提交行同一套 `data-detail` 分区规则），干净时一行「工作区干净」不可点。它到 HEAD 提交的连线 = 节点 strip 内从中点到底的竖线 + 首条分隔带的竖线 + 首个提交行的 `incomingFromTop`（首行本无进线，专为其补一条从行顶到提交点的竖线）。
+- 提交图不做日期分组（今天 / 昨天 / 本周的分隔带已去掉——用户定），行与行直接相连。
+- **工作区伪节点**（`WorkingTreeRow`）：图顶部常驻——空心提交点（实心是提交），行内「工作区」+ 变更摘要；有变更时 `role=button` 可展开文件清单（与提交行同一套 `data-detail` 分区规则），干净时一行「工作区干净」不可点。它到 HEAD 提交的连线 = 节点 strip 内从中点到底的竖线 + 首个提交行的 `incomingFromTop`（首行本无进线，专为其补一条从行顶到提交点的竖线）。
 
 ## 提交行交互
 
@@ -60,7 +61,7 @@
 - 作者列只在容器 ≥ 560px 时显示（`.wrap` 上 `container-type: inline-size` 的容器查询）：会话视图有作者列，右侧栏退回紧凑行、作者在悬停卡片；「显示作者 / 时间」勾选已移除——时间常驻行尾，作者按宽度自动。
 - 头像：`authorInitials`（首词与末词首字，单词名取前两字）+ `authorTone`（邮箱哈希取模 5 色：四个状态色 + 中性，`color-mix` 调淡底，不用字面色）。
 - 展开详情只渲染 refs 芯片（无 refs 不渲染）与文件变更清单；提交正文、作者邮箱与变更计数只在悬停卡片，不在详情。
-- 文件清单（`FileList`，提交与工作区共用）：按目录分组（`groupFilesByDir` 保持 git 的路径排序，组头是目录路径、行内只显示文件名，重命名显示 `旧 → 新`），每行官方 `FileTypeIcon` 按扩展名出图标、标记列、`+增` / `-删`、36px 增删比例条（绿 = 新增占比，其余红）。提交的标记列是单个状态字母；工作区是两列 `XY`（`M ` / ` M` / `MM` / `A ` / `R ` / `??`，冲突 `U` 红、未跟踪次级色）。
+- 文件清单（`FileList`，提交与工作区共用，展示方式由 `fileLayout` store 决定、ReposBody 经 prop 传入）：**平铺**（默认）一行一个文件、完整相对路径——目录部分淡色、文件名正常色，重命名显示 `旧路径 → 新路径`；**树状**由 `buildFileTree` 建目录树，目录行是可折叠按钮（官方 chevron 图标 + `FileTypeIcon kind="folder"` + 目录名，默认全部展开，`aria-expanded`），文件挂在目录下只显示文件名、逐级缩进 12px。排序两者共用 `compareFilePaths`——VS Code 资源管理器同款：按路径段比较、大小写不敏感、数字感知（`Intl.Collator` 跟随宿主默认区域设置），每一级先目录后文件；重命名按新路径归位。每行官方 `FileTypeIcon` 按扩展名出图标、标记列、`+增` / `-删`、36px 增删比例条（绿 = 新增占比，其余红）。外层 `ul.files` 是唯一滚动容器（200px 内滚，`overscroll-behavior: contain`——滚到底不链到外层提交列表，悬停卡片同理不链到页面），树状的嵌套列表不再各自滚动。提交的标记列是单个状态字母；工作区是两列 `XY`（`M ` / ` M` / `MM` / `A ` / `R ` / `??`，冲突 `U` 红、未跟踪次级色）。
 - 行内文本不可选（`.commit` 上 `user-select: none`）；交互只保留点击与悬停：onClick 先以 `event.target.closest('[data-detail]')` 判分区，详情区点击不参与切换；紧凑行 `li` 上 `role="button"` + Enter / Space 键盘切换，行高 `ROW_HEIGHT = 28`，点击即切换、无划选仲裁。
 - 行底色只覆盖紧凑行部分：`.commit::before` 高亮层（absolute、高 28px = `ROW_HEIGHT`、`z-index: -1` 沉到内容之下，行自身 `position: relative; z-index: 0` 建立层叠上下文）；悬停 `--dsw-alias-interactive-bg-hover`，展开行 `--dsw-alias-interactive-bg-active`（规则排在 `:hover` 之后）；展开详情区完全透明不参与底色（`.main` gap 5px 让详情内容起点落在高亮带底缘 28px 处）。工作区节点复用同一套行样式与高亮。
 - 点击切换、列表滚动（`onScroll`）取消悬停；行内主题 / 作者不挂原生 `title`（与卡片重复）。
@@ -81,6 +82,7 @@
 
 - 入口在插件详情页——设置 → 插件 → 点开「Git 仓库」卡片后的页面：`plugins.bundle.config` 槽位 keyed 包名，`ConfigSection` 面板整体无头部（插件详情页例外，见根 docs/panel.md）。
 - **显示位置**（两行官方 `Switch`，即时生效——对齐官方偏好行口径，不进草稿 / 保存流程）：「右侧栏标签」「会话视图标签」，行布局对齐官方偏好行（标题 + 说明在左、控件在右，`aria-describedby` 指向说明行）。两处至少保留一处：仅剩一处的开关 `disabled` 并以 `title` 给原因（官方 `RowSwitch` 锁定写法）。值存 `client/placement.ts` 模块级 store：localStorage `dsh-git.placement` 持久化 JSON、读写 try/catch 容忍存储不可用；字段非布尔或两处全关的坏数据回落默认（默认只开会话视图）。
+- **文件清单**（共享 kit 的 `MenuSelect`，即时生效——偏好而非文档字段，同显示位置口径）：「平铺」（默认）/「树状」，行布局同显示位置行。值存 `client/fileLayout.ts` 模块级 store：localStorage `dsh-git.fileLayout` 持久化、读写 try/catch 容忍存储不可用；未知取值的坏数据回落默认。
 - **悬停弹出延时**：值存 `client/hoverDelay.ts` 模块级 store：localStorage `dsh-git.hoverDelayMs` 持久化、读写 try/catch 容忍存储不可用；`useSyncExternalStore` 让配置面板与提交图面板（可同时挂载）实时一致，保存即时生效。
 - 字段用官方 `SettingsValueField` 原语（字段标题 → 通宽输入框 → 辅助说明 / 错误单槽互斥、非法时输入框 `aria-invalid` 红边）；草稿与默认值（500）不同时标题行右侧出现「已覆盖」徽标 + 「恢复默认」入口（词典对齐官方译法）。
 - 「恢复默认」只把默认值暂存进草稿，写入仍由保存完成（官方口径：控件不落库，保存是唯一写入点）；草稿未变更或非法（越界 / 非整数）时保存禁用，保存把数值写入 store（越界不落库），保存按钮样式对齐官方 SettingsForm 页脚实心反色。
@@ -94,8 +96,7 @@
 - 写集成测试场景时的坑：`git commit` 会把**所有**已暂存文件一并提交，想保留 `AM` 状态就不能在该文件暂存后再提交；`git mv` 的文件若内容已变（相似度过低）不会被识别为重命名，而是 `D` + `A` 两条记录；`git rm --cached` 的文件会同时出现在暂存删除（`D.`）与未跟踪（`?`）里。
 - refs 分类不可解析 `%D` 装饰串：本地分支可含 `/`，装饰串无法与远端区分——必须走 for-each-ref 的命名空间前缀（`REF_NAMESPACES`）。
 - 提交图 strip 的高度来源禁止改为观察行本身：strip 高度会反过来撑住行高，收起时行尺寸不变、高度回不去——必须跟随内容列实测高度（取 max(常规行高)）。
-- 展开与收起、文件清单异步到达的高度更新必须在 `useLayoutEffect` 里同步测量落屏：`ResizeObserver` 回调的 setState 走并发调度、晚于当帧绘制，会闪一帧旧高度；RO 只兜底文本换行类被动变化。
-- 日期分隔带的竖线必须取 `lanesBelow(上一行)` 而不是「上一行的穿越线」或「下一行的进线」：前者漏掉出边目标、后者漏掉穿越线，任一都会让连线在带身处断掉。
+- 展开与收起、文件清单异步到达的高度更新必须在 `useLayoutEffect` 里同步测量落屏：`ResizeObserver` 回调的 setState 走并发调度、晚于当帧绘制，会闪一帧旧高度；RO 只兜底文本换行类被动变化。子组件自己改变高度（树状清单折叠目录）同理——只靠 RO 会先留一帧旧 strip 再跳（实际发生过），必须从子组件的 layout effect 通知所属行重测。
 - 行底色不可用 `bg-layer-1/2/3`：浅色主题三层同值，区分不出悬停 / 展开；展开行 `--dsw-alias-interactive-bg-active` 的规则必须排在 `:hover` 之后（比悬停深一档）。
 - 悬停卡片 `position: fixed` 只解决**视觉**溢出（宿主契约：无 transform 祖先时 `overflow` 不裁 fixed 子元素），**命中与层叠**必须 `createPortal` 挂 `document.body`；`relatedTarget` 判向不受 portal 影响（`data-hover-card` 在卡片根上，`closest` 走真实 DOM）。
 - 事故：悬停卡片不挂 portal——dock 泳道单元建立 z-10 层叠上下文（dockkit `--dsh-dockkit-dock-layer`），面板树内写多高的 z-index 都被封顶，而宿主在侧栏左缘放了隐形拖拽把手（8px 全高命中条、z-11，刻意压在右栏之上「panel hangs over the centre 时仍可抓握」），不 portal 的卡片跨过侧栏边界即被把手截走命中、触发自身 mouseleave 整卡收起（实际发生过）；故必须挂 `document.body`，挂 body 后以自身 z-index 50 参与顶层层序。
@@ -105,8 +106,8 @@
 
 - 提交图链路 spawn git：host spawn 只读 git 命令，仓库先例 dsh-mcp；扫描发现链路维持纯读文件、不依赖 git 二进制。工作区状态走同一条只读链路（`git status` 不写索引）。
 - 泳道 strip：出边曲线固定在常规行高内完成转向、展开区只延伸竖直直线，不得拉伸到整个展开高度——参照 JetBrains 展开形态。
-- 提交行信息分区（重设计后）：行内常驻合并图标 / 类型徽标 / 主题 / 相对时间 / 短哈希，作者列按容器宽度显隐；展开详情含 refs 芯片与按目录分组的文件清单（图标 + 比例条），提交正文、作者邮箱与变更计数只在悬停卡片。
-- 日期分隔用行内分隔带而非浮动日期药丸：保持泳道连续，信息也在行内；分组为今天 / 昨天 / 本周 / 更早按月。
+- 提交行信息分区（重设计后）：行内常驻合并图标 / 类型徽标 / 主题 / 相对时间 / 短哈希，作者列按容器宽度显隐；展开详情含 refs 芯片与平铺 / 树状的文件清单（图标 + 比例条），提交正文、作者邮箱与变更计数只在悬停卡片。
+- 提交图不做日期分组（分隔带已去掉）；文件清单默认按文件平铺、可在插件详情页切为树状目录——用户定。
 - 工作区节点常驻（干净时一行「工作区干净」），而不是只在有变更时出现。
 - 类型徽标只对 conventional 前缀生效，不猜。
 - 行内不可选：`.commit` 上 `user-select: none`，放弃划选复制，交互只保留点击与悬停（悬停卡片内容仍可选中复制，两者不冲突）。

@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,7 +10,13 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, FileTypeIcon, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  Button,
+  FileTypeIcon,
+  IconChevronDownOutlineRegular,
+  IconChevronRightOutlineRegular,
+  Tag,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { errMsg } from '@dsh-plugins/shared'
 import type {
   GitCommitInfo,
@@ -21,23 +28,23 @@ import type {
 import {
   authorInitials,
   authorTone,
+  buildFileTree,
   commitTone,
   commitType,
-  dateGroup,
-  type DateGroup,
-  groupFilesByDir,
-  sameGroup,
+  compareFilePaths,
+  type FileTreeNode,
 } from './commits'
 import type { CommitLayout } from './graph'
-import { lanesBelow, layoutLanes, placeCard, ROW_HEIGHT, rowAnchorSpan } from './graph'
+import { layoutLanes, placeCard, ROW_HEIGHT, rowAnchorSpan } from './graph'
 import { readCommitFiles } from './api'
+import type { FileLayout } from './fileLayout'
 import type { GitT } from './locales'
 import css from './CommitGraph.module.css'
 
 const LANE_WIDTH = 14
 const DOT_RADIUS = 3.5
-/** 日期分隔带高度：容纳标签与上下留白，泳道竖线贯穿。 */
-const SEPARATOR_HEIGHT = 24
+/** 树状文件清单每级目录的缩进（像素）。 */
+const TREE_INDENT = 12
 
 /** 悬停卡片的 portal 目标：卡片是视口级 fixed 覆盖面，必须挂在 body——留在面板
  *  树内会被 dock 泳道单元的 z-10 层叠上下文封顶，宿主在侧栏左缘的隐形拖拽把手
@@ -80,23 +87,24 @@ function edgePath(from: number, to: number, y1: number, y2: number): string {
   return `M${x1},${y1}C${x1},${mid},${x2},${mid},${x2},${y2}`
 }
 
-const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
-
 /**
  * 内容列实测高度（取 max(常规行高)）：strip 跟随它，不反过来观察行本身——strip 高度
  * 会撑住行高，收起详情时行尺寸不变、观察器不触发，高度回不去。deps 变化（展开 / 文件
- * 区块到达）在 layout effect 里同步量到即落屏；ResizeObserver 只兜底面板变宽引发的换行。
+ * 区块到达）在 layout effect 里同步量到即落屏；子组件自己改高度（树状清单折叠目录）
+ * 在它自己的 layout effect 里调 `remeasure`——同样是绘制前同步落屏，不会先留一帧旧高度
+ * 再跳（ResizeObserver 的回调晚于当帧绘制，只兜底面板变宽引发的换行）。
  */
-function useContentHeight(deps: readonly unknown[]): [RefObject<HTMLDivElement | null>, number] {
+function useContentHeight(deps: readonly unknown[]): [RefObject<HTMLDivElement | null>, number, () => void] {
   const ref = useRef<HTMLDivElement>(null)
   const [measured, setMeasured] = useState(ROW_HEIGHT)
-  useLayoutEffect(() => {
+  const remeasure = useCallback((): void => {
     const element = ref.current
     if (element === null || typeof element.getBoundingClientRect !== 'function') return
     const { height } = element.getBoundingClientRect()
     if (height > 0) setMeasured(height)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 调用方声明的重测时机
-  }, deps)
+  }, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 调用方声明的重测时机
+  useLayoutEffect(remeasure, deps)
   useLayoutEffect(() => {
     const element = ref.current
     if (element === null || typeof ResizeObserver === 'undefined') return
@@ -107,7 +115,7 @@ function useContentHeight(deps: readonly unknown[]): [RefObject<HTMLDivElement |
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  return [ref, Math.max(ROW_HEIGHT, measured)]
+  return [ref, Math.max(ROW_HEIGHT, measured), remeasure]
 }
 
 /** 状态字母是 git 惯用记号（A/D/M/R），跨语言不翻译。 */
@@ -128,45 +136,113 @@ interface FileItem {
   marker: ReactNode
 }
 
-function FileList({ items }: { items: readonly FileItem[] }) {
+/** 路径拆成目录（含末尾 `/`，根目录为空串）与文件名。 */
+function splitPath(path: string): { dir: string; name: string } {
+  const slash = path.lastIndexOf('/')
+  return slash === -1
+    ? { dir: '', name: path }
+    : { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) }
+}
+
+/** 路径文案：目录部分淡色、文件名正常色（平铺给完整路径，树状只给文件名）。 */
+function pathLabel(path: string, showDir: boolean): ReactNode {
+  const { dir, name } = splitPath(path)
   return (
-    <div className={css.filesBlock}>
-      {groupFilesByDir(items).map((group) => (
-        <div key={group.dir} className={css.fileGroup}>
-          {group.dir !== '' && <div className={css.fileDir}>{`${group.dir}/`}</div>}
-          <ul className={css.files}>
-            {group.files.map((file) => {
-              const display =
-                file.oldPath === undefined
-                  ? basename(file.path)
-                  : `${basename(file.oldPath)} → ${basename(file.path)}`
-              const total = (file.added ?? 0) + (file.deleted ?? 0)
-              return (
-                <li key={file.path} className={css.file}>
-                  <FileTypeIcon path={file.path} size={12} className={css.fileIcon} />
-                  <span className={css.filePath} title={file.path}>
-                    {display}
-                  </span>
-                  {file.marker}
-                  {file.added !== undefined && <span className={css.fileAdded}>{`+${file.added}`}</span>}
-                  {file.deleted !== undefined && (
-                    <span className={css.fileDeleted}>{`-${file.deleted}`}</span>
-                  )}
-                  {total > 0 && (
-                    <span className={css.ratio} aria-hidden="true">
-                      <span
-                        className={css.ratioAdded}
-                        style={{ width: `${((file.added ?? 0) / total) * 100}%` }}
-                      />
-                    </span>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      ))}
-    </div>
+    <>
+      {showDir && dir !== '' && <span className={css.fileDir}>{dir}</span>}
+      {name}
+    </>
+  )
+}
+
+/** 一个文件行：类型图标、路径（重命名 旧 → 新）、标记列、增删行数与比例条；indent 为树状缩进。 */
+function FileRow({ file, showDir, indent = 0 }: { file: FileItem; showDir: boolean; indent?: number }) {
+  const total = (file.added ?? 0) + (file.deleted ?? 0)
+  return (
+    <li className={css.file} style={indent === 0 ? undefined : { paddingInlineStart: indent }}>
+      <FileTypeIcon path={file.path} size={12} className={css.fileIcon} />
+      <span className={css.filePath} title={file.path}>
+        {file.oldPath === undefined ? (
+          pathLabel(file.path, showDir)
+        ) : (
+          <>
+            {pathLabel(file.oldPath, showDir)}
+            <span className={css.fileDir}> → </span>
+            {pathLabel(file.path, showDir)}
+          </>
+        )}
+      </span>
+      {file.marker}
+      {file.added !== undefined && <span className={css.fileAdded}>{`+${file.added}`}</span>}
+      {file.deleted !== undefined && <span className={css.fileDeleted}>{`-${file.deleted}`}</span>}
+      {total > 0 && (
+        <span className={css.ratio} aria-hidden="true">
+          <span className={css.ratioAdded} style={{ width: `${((file.added ?? 0) / total) * 100}%` }} />
+        </span>
+      )}
+    </li>
+  )
+}
+
+/** 文件清单（提交详情与工作区节点共用）：平铺按文件逐行列完整路径；树状按目录折叠、文件挂在目录下。
+ *  外层 ul 是唯一的滚动容器，树状的嵌套列表不再各自滚动。目录折叠 / 展开改变内容列高度，
+ *  在自己的 layout effect 里同步通知所属行重测（onLayout），绘制前落屏、不留一帧旧高度。 */
+function FileList({
+  items,
+  layout,
+  onLayout,
+}: {
+  items: readonly FileItem[]
+  layout: FileLayout
+  onLayout: () => void
+}) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
+  const tree = useMemo(() => buildFileTree(items), [items])
+  useLayoutEffect(onLayout)
+  const renderNodes = (nodes: readonly FileTreeNode<FileItem>[], depth: number): ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'file') {
+        return (
+          <FileRow key={node.file.path} file={node.file} showDir={false} indent={(depth + 1) * TREE_INDENT} />
+        )
+      }
+      const open = !collapsed.has(node.path)
+      return (
+        <li key={node.path} className={css.treeDir}>
+          <button
+            type="button"
+            className={css.dirRow}
+            style={{ paddingInlineStart: depth * TREE_INDENT }}
+            aria-expanded={open}
+            onClick={() =>
+              setCollapsed((current) => {
+                const next = new Set(current)
+                if (next.has(node.path)) next.delete(node.path)
+                else next.add(node.path)
+                return next
+              })
+            }
+          >
+            {open ? (
+              <IconChevronDownOutlineRegular size={12} className={css.dirChevron} />
+            ) : (
+              <IconChevronRightOutlineRegular size={12} className={css.dirChevron} />
+            )}
+            <FileTypeIcon kind="folder" size={12} className={css.fileIcon} />
+            <span className={css.filePath}>{node.name}</span>
+          </button>
+          {open && <ul className={css.treeChildren}>{renderNodes(node.children, depth + 1)}</ul>}
+        </li>
+      )
+    })
+  return (
+    <ul className={css.files}>
+      {layout === 'flat'
+        ? [...items]
+            .sort((one, other) => compareFilePaths(one.path, other.path))
+            .map((file) => <FileRow key={file.path} file={file} showDir />)
+        : renderNodes(tree, 0)}
+    </ul>
   )
 }
 
@@ -175,7 +251,17 @@ type FilesView =
   | { phase: 'done'; files: readonly GitFileChange[] }
   | { phase: 'failed'; error: string }
 
-function CommitFiles({ view, t }: { view: FilesView | undefined; t: GitT }) {
+function CommitFiles({
+  view,
+  layout,
+  onLayout,
+  t,
+}: {
+  view: FilesView | undefined
+  layout: FileLayout
+  onLayout: () => void
+  t: GitT
+}) {
   if (view === undefined) return null
   if (view.phase === 'loading')
     return (
@@ -192,6 +278,8 @@ function CommitFiles({ view, t }: { view: FilesView | undefined; t: GitT }) {
   if (view.files.length === 0) return <p className={css.filesNote}>{t('log.noFiles')}</p>
   return (
     <FileList
+      layout={layout}
+      onLayout={onLayout}
       items={view.files.map((file) => ({
         path: file.path,
         ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
@@ -286,6 +374,7 @@ function CommitRow({
   incomingFromTop,
   expanded,
   filesView,
+  fileLayout,
   onToggleExpanded,
   onHoverStart,
   onHoverMove,
@@ -300,6 +389,7 @@ function CommitRow({
   incomingFromTop: boolean
   expanded: boolean
   filesView: FilesView | undefined
+  fileLayout: FileLayout
   onToggleExpanded: () => void
   onHoverStart: (event: HoverPointerEvent) => void
   onHoverMove: (event: HoverPointerEvent) => void
@@ -307,7 +397,7 @@ function CommitRow({
   t: GitT
   formatRelative: (timestampMs: number) => string
 }) {
-  const [mainRef, height] = useContentHeight([expanded, filesView?.phase])
+  const [mainRef, height, remeasure] = useContentHeight([expanded, filesView?.phase])
   const type = commitType(commit.subject)
   const mid = ROW_HEIGHT / 2
   return (
@@ -422,7 +512,7 @@ function CommitRow({
         {expanded && (
           <div className={css.detail} data-detail="">
             <RefChips commit={commit} />
-            <CommitFiles view={filesView} t={t} />
+            <CommitFiles view={filesView} layout={fileLayout} onLayout={remeasure} t={t} />
           </div>
         )}
       </div>
@@ -438,6 +528,7 @@ function WorkingTreeRow({
   hasCommits,
   width,
   expanded,
+  fileLayout,
   onToggle,
   t,
 }: {
@@ -446,10 +537,11 @@ function WorkingTreeRow({
   hasCommits: boolean
   width: number
   expanded: boolean
+  fileLayout: FileLayout
   onToggle: () => void
   t: GitT
 }) {
-  const [mainRef, height] = useContentHeight([expanded])
+  const [mainRef, height, remeasure] = useContentHeight([expanded])
   const dirty = workingTree.files.length > 0
   const conflicts = workingTree.files.filter((file) => file.staged === 'U' || file.unstaged === 'U').length
   const mid = ROW_HEIGHT / 2
@@ -530,7 +622,7 @@ function WorkingTreeRow({
         </div>
         {dirty && expanded && (
           <div className={css.detail} data-detail="">
-            <FileList items={items} />
+            <FileList items={items} layout={fileLayout} onLayout={remeasure} />
           </div>
         )}
       </div>
@@ -538,31 +630,10 @@ function WorkingTreeRow({
   )
 }
 
-/** 日期分隔带：画上一行之下仍在延伸的泳道竖线（连线跨带不断），标签居内容列左缘。 */
-function Separator({ lanes, width, label }: { lanes: readonly number[]; width: number; label: string }) {
-  return (
-    <li className={css.separator} role="separator" aria-label={label}>
-      <svg className={css.strip} width={width} height={SEPARATOR_HEIGHT} aria-hidden="true">
-        {lanes.map((lane) => (
-          <path
-            key={lane}
-            d={edgePath(lane, lane, 0, SEPARATOR_HEIGHT)}
-            stroke={laneColor(lane)}
-            strokeWidth="1.5"
-            fill="none"
-          />
-        ))}
-      </svg>
-      <span className={css.separatorLabel}>{label}</span>
-      <span className={css.separatorRule} aria-hidden="true" />
-    </li>
-  )
-}
-
-/** 泳道提交图：顶部工作区伪节点，其下提交按日期分组、每行一段 SVG strip（穿越竖线 +
- *  进出弧线 + 提交点）加文本列（类型徽标 / 主题 / 作者 / 相对时间 / 短哈希）；展开与
- *  悬停按需读取文件变更并缓存（失败可重试，切换仓库清空）；悬停行驻留可配置延时后在
- *  行缘之外紧贴行弹出提交卡片（作者、相对 / 绝对时间、主题、正文、变更统计、短提交号，
+/** 泳道提交图：顶部工作区伪节点，其下每行一段 SVG strip（穿越竖线 + 进出弧线 + 提交点）
+ *  加文本列（类型徽标 / 主题 / 作者 / 相对时间 / 短哈希）；展开与悬停按需读取文件变更并缓存
+ *  （失败可重试，切换仓库清空），文件清单按插件设置平铺或树状展示；悬停行驻留可配置延时后
+ *  在行缘之外紧贴行弹出提交卡片（作者、相对 / 绝对时间、主题、正文、变更统计、短提交号，
  *  横向对齐指针，放不下自动翻面）；卡片经 portal 挂 body——视口级覆盖面须脱离面板树的
  *  层叠上下文，可移入并选中复制；卡片只属于一次驻留——换到另一行立即收起并重新驻留，
  *  离开行与卡片、点击切换、滚动即隐藏。 */
@@ -573,11 +644,11 @@ export function CommitGraph({
   truncated,
   workingTree,
   hoverDelayMs,
+  fileLayout,
   onClearFilters,
   t,
   formatTime,
   formatRelative,
-  formatMonth,
 }: {
   repo: string
   /** 筛选后的提交；泳道布局在筛选结果上重算（GitLens 同款）。 */
@@ -587,14 +658,14 @@ export function CommitGraph({
   truncated: boolean
   workingTree: GitWorkingTree | undefined
   hoverDelayMs: number
+  /** 文件清单展示方式（插件详情页配置）：平铺 / 树状。 */
+  fileLayout: FileLayout
   onClearFilters: () => void
   t: GitT
   formatTime: (timestampMs: number) => string
   formatRelative: (timestampMs: number) => string
-  formatMonth: (year: number, month: number) => string
 }) {
   const layout = useMemo(() => layoutLanes(commits), [commits])
-  const now = useMemo(() => Date.now(), [commits])
   const [expanded, setExpanded] = useState<string | null>(null)
   const [wtExpanded, setWtExpanded] = useState(false)
   const [filesCache, setFilesCache] = useState<ReadonlyMap<string, FilesView>>(new Map())
@@ -610,21 +681,8 @@ export function CommitGraph({
   })
   const width = layout.laneCount * LANE_WIDTH
   const headLane = layout.rows[0]?.lane ?? 0
-  // 工作区节点与其下 HEAD 提交之间（含首条分隔带）只有一条直线：HEAD 所在泳道
+  // 工作区节点与其下 HEAD 提交之间只有一条直线：HEAD 所在泳道（节点 strip 竖线 + 首行从行顶接到提交点）
   const topLanes = workingTree === undefined || layout.rows.length === 0 ? [] : [headLane]
-
-  const groupLabel = (group: DateGroup): string => {
-    switch (group.kind) {
-      case 'today':
-        return t('group.today')
-      case 'yesterday':
-        return t('group.yesterday')
-      case 'week':
-        return t('group.week')
-      case 'month':
-        return formatMonth(group.year, group.month)
-    }
-  }
 
   // 卡片渲染后同步量实际尺寸、行缘贴合定位：layout effect 跑在绘制前，无闪动。
   // 纵向贴行底（放不下贴行顶），横向对齐指针 x（placeCard 纯函数）。
@@ -775,6 +833,7 @@ export function CommitGraph({
             hasCommits={layout.rows.length > 0}
             width={width}
             expanded={wtExpanded}
+            fileLayout={fileLayout}
             onToggle={() => setWtExpanded((current) => !current)}
             t={t}
           />
@@ -787,37 +846,24 @@ export function CommitGraph({
             </Button>
           </li>
         )}
-        {commits.map((commit, index) => {
-          const row = layout.rows[index]!
-          const group = dateGroup(commit.timestamp * 1000, now)
-          const previous = index === 0 ? null : dateGroup(commits[index - 1]!.timestamp * 1000, now)
-          const separated = previous === null || !sameGroup(previous, group)
-          return (
-            <Fragment key={commit.hash}>
-              {separated && (
-                <Separator
-                  lanes={index === 0 ? topLanes : lanesBelow(layout.rows[index - 1]!)}
-                  width={width}
-                  label={groupLabel(group)}
-                />
-              )}
-              <CommitRow
-                commit={commit}
-                row={row}
-                width={width}
-                incomingFromTop={index === 0 && topLanes.length > 0}
-                expanded={expanded === commit.hash}
-                filesView={expanded === commit.hash ? filesCache.get(commit.hash) : undefined}
-                onToggleExpanded={() => toggle(commit.hash)}
-                onHoverStart={(event) => scheduleHover(commit, event)}
-                onHoverMove={(event) => scheduleHover(commit, event)}
-                onHoverLeave={cancelHover}
-                t={t}
-                formatRelative={formatRelative}
-              />
-            </Fragment>
-          )
-        })}
+        {commits.map((commit, index) => (
+          <CommitRow
+            key={commit.hash}
+            commit={commit}
+            row={layout.rows[index]!}
+            width={width}
+            incomingFromTop={index === 0 && topLanes.length > 0}
+            expanded={expanded === commit.hash}
+            filesView={expanded === commit.hash ? filesCache.get(commit.hash) : undefined}
+            fileLayout={fileLayout}
+            onToggleExpanded={() => toggle(commit.hash)}
+            onHoverStart={(event) => scheduleHover(commit, event)}
+            onHoverMove={(event) => scheduleHover(commit, event)}
+            onHoverLeave={cancelHover}
+            t={t}
+            formatRelative={formatRelative}
+          />
+        ))}
       </ul>
       <footer className={css.footer}>
         <span>

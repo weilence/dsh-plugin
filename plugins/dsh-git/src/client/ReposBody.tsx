@@ -13,6 +13,7 @@ import { readLog, readWorkingTree, scanRepos } from './api'
 import { CommitGraph } from './CommitGraph'
 import { filterCommits, refName, refOptions, type RefKey, type RefOption } from './commits'
 import { getHoverDelay, subscribeHoverDelay } from './hoverDelay'
+import { getFileLayout, subscribeFileLayout } from './fileLayout'
 import type { GitT } from './locales'
 import { useDebouncedValue } from './useDebouncedValue'
 import css from './ReposBody.module.css'
@@ -22,8 +23,6 @@ export interface ReposBodyInjected {
   formatTime: (timestampMs: number) => string
   /** 按宿主语言格式化为相对时间（如「17 小时前」）。 */
   formatRelative: (timestampMs: number) => string
-  /** 按宿主语言格式化年月（月为 0 起），用于日期分隔带的更早分组。 */
-  formatMonth: (year: number, month: number) => string
 }
 
 // 正文同时挂在右侧栏标签体与会话视图两个 seat 上，props 只取两者共有的会话标准份额——
@@ -115,14 +114,7 @@ function RefSelect({
   )
 }
 
-export function ReposBody({
-  sessionId,
-  useSessions,
-  t,
-  formatTime,
-  formatRelative,
-  formatMonth,
-}: ReposBodyProps) {
+export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelative }: ReposBodyProps) {
   const cwd = useSessions((state) => state.byId[sessionId]?.cwd)
   const [scan, setScan] = useState<Scan>({ phase: 'loading' })
   const [selected, setSelected] = useState<string | null>(null)
@@ -132,8 +124,9 @@ export function ReposBody({
   const [query, setQuery] = useState('')
   // 引用筛选只对所选仓库有意义：与仓库根一起存，换仓即失效（派生时比对仓库根）
   const [refPick, setRefPick] = useState<{ repo: string; ref: RefKey } | null>(null)
-  // 悬停弹出延时（毫秒）：插件详情页配置面板编辑，store 同步到本面板
+  // 悬停弹出延时（毫秒）与文件清单展示方式：插件详情页配置面板编辑，store 同步到本面板
   const hoverDelayMs = useSyncExternalStore(subscribeHoverDelay, getHoverDelay, getHoverDelay)
+  const fileLayout = useSyncExternalStore(subscribeFileLayout, getFileLayout, getFileLayout)
   // 请求序号：新请求开始即作废未完成的旧结果，迟到响应不落屏
   const scanEpoch = useRef(0)
   const logEpoch = useRef(0)
@@ -235,8 +228,12 @@ export function ReposBody({
     setRef(null)
   }
 
+  // 会话视图里声明接管 composer 覆盖层（轨迹 / 统计视图同款）：宿主隐藏聊天宽拖拽带——它们贯穿
+  // 对话 body 全高，否则会以聊天列边缘为基准竖着穿过本面板、偷走点击；视图区改为固定高度全幅、
+  // 面板自己滚动，输入框浮在底部（CommitGraph 的 .wrap 为它预留底部空间）。右侧栏位置没有对话根
+  // 祖先，声明不起作用。
   return (
-    <div className={css.body}>
+    <div className={css.body} data-conversation-composer-overlay="">
       <div className={css.tools}>
         <MenuSelect
           rootClassName={css.repoSelect}
@@ -313,11 +310,11 @@ export function ReposBody({
           truncated={log.log.truncated}
           workingTree={status.phase === 'done' ? status.tree : undefined}
           hoverDelayMs={hoverDelayMs}
+          fileLayout={fileLayout}
           onClearFilters={clearFilters}
           t={t}
           formatTime={formatTime}
           formatRelative={formatRelative}
-          formatMonth={formatMonth}
         />
       )}
     </div>

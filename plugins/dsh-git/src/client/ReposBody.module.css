@@ -3,6 +3,8 @@
   flex-direction: column;
   min-height: 0;
   height: 100%;
+  /* 面板内部的 z-index 不外溢：会话视图的标签行压在面板顶边之上，激活条不被面板盖住（轨迹同款） */
+  isolation: isolate;
 }
 
 /*

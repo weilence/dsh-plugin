@@ -4,15 +4,13 @@ import {
   AUTHOR_TONE_COUNT,
   authorInitials,
   authorTone,
+  buildFileTree,
   commitTone,
   commitType,
-  dateGroup,
+  compareFilePaths,
   filterCommits,
-  groupFilesByDir,
   refOptions,
-  sameGroup,
 } from '../../src/client/commits'
-import { lanesBelow, layoutLanes } from '../../src/client/graph'
 
 function commit(overrides: Partial<GitCommitInfo> = {}): GitCommitInfo {
   return {
@@ -50,30 +48,52 @@ describe('提交类型徽标', () => {
   })
 })
 
-describe('日期分组', () => {
-  // 2026-12-16 是周三；本周一为 12-14
-  const at = (day: number, hour = 12): number => new Date(2026, 11, day, hour).getTime()
-  const now = at(16, 15)
-
-  it('今天、昨天、本周（周一起算）、更早按月', () => {
-    expect(dateGroup(at(16, 1), now)).toEqual({ kind: 'today' })
-    expect(dateGroup(at(17, 9), now)).toEqual({ kind: 'today' })
-    expect(dateGroup(at(15), now)).toEqual({ kind: 'yesterday' })
-    expect(dateGroup(at(14, 1), now)).toEqual({ kind: 'week' })
-    expect(dateGroup(at(13, 23), now)).toEqual({ kind: 'month', year: 2026, month: 11 })
-    expect(dateGroup(at(2), now)).toEqual({ kind: 'month', year: 2026, month: 11 })
-    expect(dateGroup(new Date(2026, 10, 20).getTime(), now)).toEqual({ kind: 'month', year: 2026, month: 10 })
+describe('文件排序', () => {
+  it('VS Code 资源管理器同款：逐段比较、大小写不敏感、数字感知，每级目录排在文件之前', () => {
+    const sorted = [
+      'src/file10.ts',
+      'README.md',
+      'src/file2.ts',
+      'src/sub/x.ts',
+      'docs/Guide.md',
+      'docs/guide-old.md',
+      'a.txt',
+      'a/b.txt',
+    ].sort(compareFilePaths)
+    expect(sorted).toEqual([
+      'a/b.txt',
+      'docs/guide-old.md',
+      'docs/Guide.md',
+      'src/sub/x.ts',
+      'src/file2.ts',
+      'src/file10.ts',
+      'a.txt',
+      'README.md',
+    ])
+    expect(compareFilePaths('x.ts', 'x.ts')).toBe(0)
   })
 
-  it('sameGroup：同 kind 即同组，月分组还要同年月', () => {
-    expect(sameGroup({ kind: 'week' }, { kind: 'week' })).toBe(true)
-    expect(sameGroup({ kind: 'today' }, { kind: 'yesterday' })).toBe(false)
-    expect(
-      sameGroup({ kind: 'month', year: 2026, month: 11 }, { kind: 'month', year: 2026, month: 11 }),
-    ).toBe(true)
-    expect(
-      sameGroup({ kind: 'month', year: 2026, month: 11 }, { kind: 'month', year: 2026, month: 10 }),
-    ).toBe(false)
+  it('按路径建树：同级节点同一比较器（目录在前、自然序），重命名按新路径归位', () => {
+    const tree = buildFileTree([
+      { path: 'README.md' },
+      { path: 'src/a.ts' },
+      { path: 'src/deep/b.ts' },
+      { path: 'src/c.ts' },
+      { path: 'docs/x.md' },
+      { path: 'docs/moved.md' },
+    ])
+    const shape = (nodes: ReturnType<typeof buildFileTree<{ path: string }>>): unknown =>
+      nodes.map((node) =>
+        node.kind === 'dir' ? [`d:${node.path}`, shape(node.children)] : `f:${node.file.path}`,
+      )
+    expect(shape(tree)).toEqual([
+      ['d:docs', ['f:docs/moved.md', 'f:docs/x.md']],
+      ['d:src', [['d:src/deep', ['f:src/deep/b.ts']], 'f:src/a.ts', 'f:src/c.ts']],
+      'f:README.md',
+    ])
+    // 空清单 → 空树；无目录的路径直接是根级文件
+    expect(buildFileTree([])).toEqual([])
+    expect(shape(buildFileTree([{ path: 'a.txt' }]))).toEqual(['f:a.txt'])
   })
 })
 
@@ -132,37 +152,5 @@ describe('作者头像', () => {
     expect(authorInitials('weile')).toBe('WE')
     expect(authorInitials('韩梅')).toBe('韩梅')
     expect(authorInitials('')).toBe('?')
-  })
-})
-
-describe('文件分组', () => {
-  it('按目录分组保持输入顺序，根目录为空串', () => {
-    const groups = groupFilesByDir([
-      { path: 'README.md' },
-      { path: 'src/a.ts' },
-      { path: 'src/b.ts' },
-      { path: 'docs/x.md' },
-      { path: 'src/c.ts' },
-    ])
-    expect(groups.map((group) => [group.dir, group.files.map((file) => file.path)])).toEqual([
-      ['', ['README.md']],
-      ['src', ['src/a.ts', 'src/b.ts', 'src/c.ts']],
-      ['docs', ['docs/x.md']],
-    ])
-  })
-})
-
-describe('分隔带泳道', () => {
-  it('lanesBelow = 穿越线 ∪ 出边目标', () => {
-    const { rows } = layoutLanes([
-      { hash: 'a', parents: ['b', 'c'] },
-      { hash: 'b', parents: ['d'] },
-      { hash: 'c', parents: ['d'] },
-      { hash: 'd', parents: [] },
-    ])
-    // 第一行 a：首父 b 留在本泳道、次父 c 开新泳道 → 行底两条线延伸
-    expect(lanesBelow(rows[0]!).sort()).toEqual([0, 1])
-    // 末行 d：无父提交、无穿越 → 行底无线
-    expect(lanesBelow(rows[3]!)).toEqual([])
   })
 })
