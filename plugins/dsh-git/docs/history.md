@@ -1,20 +1,22 @@
 # dsh-git 提交历史
 
-本文件承载 dsh-git 提交历史的规格与陷阱、取舍：提交图 / 文件变更 / 工作区状态 / 写操作链路、泳道渲染、提交行与子行、虚拟节点、右键菜单、悬停卡片、配置面板（显示位置、文件清单、提交图偏好与悬停延时）；仓库发现与面板工具行见 [docs/discovery.md](discovery.md)。
+本文件承载 dsh-git 提交历史的规格与陷阱、取舍：提交图 / 文件变更 / 工作区状态 / 文件差异 / 写操作链路、泳道渲染、提交行与子行、虚拟节点、右键菜单、悬停卡片、配置面板（显示位置、文件清单、提交图偏好与悬停延时）；仓库发现与面板工具行见 [docs/discovery.md](discovery.md)。
 
 ## 定位
 
 - 提交图对齐 VS Code 源代码管理图（本机 1.151.1 的产物实证）：泳道模型、行几何、徽标规则、分页、虚拟节点、右键菜单与悬停卡片内容均以其为准；行内展开是 VS Code 的树形子行形态。
-- 提交图、文件变更、工作区状态与写操作链路由 host half spawn git（依赖 PATH 中的 git，仓库发现链路不需要）。读命令只读（`GIT_OPTIONAL_LOCKS=0`、10s 超时）；写操作（检出 / 创建分支 / 创建标签 / cherry-pick / 删除引用）60s 超时、需要 git 的锁。搜索与引用筛选在 host 侧走 git 参数（固定字符串、不区分大小写），client 侧只做 200ms 防抖。
+- 提交图、文件变更、工作区状态、文件差异与写操作链路由 host half spawn git（依赖 PATH 中的 git，仓库发现链路不需要）。读命令只读（`GIT_OPTIONAL_LOCKS=0`、10s 超时）；写操作（检出 / 创建分支 / 创建标签 / cherry-pick / 删除引用）60s 超时、需要 git 的锁。搜索与引用筛选在 host 侧走 git 参数（固定字符串、不区分大小写），client 侧只做 200ms 防抖。
 
 ## 结构导览
 
 - `src/git.ts`：spawn git 的统一入口（execFile 无 shell、超时、空仓库识别、git 缺失中文原因）。
 - `src/log.ts`：提交图（分页 / 搜索 / 引用筛选）、文件变更（含基准）、传入 / 传出差异与工作区状态链路（`parseStatus` 导出供单测）。
+- `src/diff.ts`：读取单个文件在指定提交 / 工作区两侧的文本，二进制判定与单侧大小上限。
 - `src/actions.ts`：写操作——参数形状校验（路由层）、名称走 `git check-ref-format`、每类动作的 git 参数。
 - `src/client/graph.ts`：泳道布局（`layoutSwimlanes`）、行与子行占位的 SVG 几何（`describeRow` / `describePlaceholder`）、悬停定位纯函数（`placeCard`）；常量 `ROW_HEIGHT` / `LANE_PITCH` / `DOT_RADIUS` / `CORNER_RADIUS`。
 - `src/client/commits.ts`：引用徽标（`groupBadges`）、引用筛选选项（`refOptions` / `refName`）、作者头像（`authorTone` / `authorInitials`）、文件树（`buildFileTree` / `compareFilePaths`）。
 - `src/client/CommitGraph.tsx`：提交图渲染——节点行、树形子行、虚拟节点、引用徽标、右键菜单、创建 / 删除弹窗、悬停卡片。
+- `src/client/DiffTab.tsx` / `DiffTab.module.css` / `diffAddress.ts`：右侧栏「文件差异」标签正文（官方 `DiffBlock` 统一 diff）与资源地址编解码。
 - `src/client/artwork.tsx`：自绘小图标（标签、云——官方图标集没有）。
 - `src/client/CommitGraph.module.css`：提交图样式；泳道色类（`.cHead` / `.cRemote` / `.c0`–`.c4`，SVG 以 `currentColor` 取色）、`.card` 注释含 z-index 层表，`.wrap` 在会话视图里为浮在底部的输入框预留空间（缘由见 docs/discovery.md「仓库面板」）。
 - `src/client/ReposBody.tsx`：标签体——三条读取链路、分页（滚到底加载、刷新按已加载条数重读）、服务端筛选、写操作执行与刷新。
@@ -62,7 +64,7 @@
 - `layoutSwimlanes`（VS Code 同款）单遍扫描拓扑序（子先于父）的提交：每行持有输入 / 输出泳道 `{ id, color }`——当前提交所在的输入泳道替换成它的第一父提交（泳道沿用原色；上游分支头所在的提交把泳道换成 `remote` 色；根提交无父，泳道终止），其余输入泳道原样穿过，其他父提交追加为新泳道（父提交是上游头用 `remote` 色，否则 4 色调色板按序轮转）。HEAD 不换色，只标行种类 `head`（节点靠外环区分）。节点的泳道序号 = 它在输入里的序号（找不到即追加在末尾）。
 - 虚拟节点：工作区 / 传出去插在 HEAD 行上方——把 HEAD 泳道追加给 HEAD 行（HEAD 行自己的泳道若已在输入里，追加的泳道以圆弧并入提交点），传出节点只在 `ahead > 0` 且开关开时出现；传入节点插在上游头所在行上方——上游头的泳道有来源行时来源行的输出改指向传入节点，上游头自己开的泳道则节点从零起线并把泳道追加给该行，合并提交以次父新建的泳道不插节点（VS Code 同款）。传入只在 `behind > 0` 且上游头在已加载提交里时出现。
 - `describeRow(row, expanded)`：穿越线 `M x 0 V ROW_HEIGHT` 直线；本提交泳道的上半段接提交点、下半段交给父提交（展开的节点下半段 3px 粗，指示泳道穿过子行）；次父连线从该泳道左缘水平伸到提交点、再以 1/4 椭圆弧落到泳道中心的行底；重复出现的本提交泳道以圆弧并入；换道的穿越线画圆角折线（`V MID-圆角 A 圆角 圆角 … H … A … V ROW_HEIGHT`）。节点三种形：提交 r5 实心点；HEAD 实心点 + r7 细环、合并提交 r3.5 实心点 + r6.5 细环；工作区 / 传出 / 传入是 r5.5 空心环（后两者虚线描边 `VIRTUAL_DASH`）。环形节点是不透明底色盘 + 描边环两枚圆：底色盘（`.dotBackground`）恒为面板底色、盖住穿过节点的线，不随行高亮变体走——悬停 / 展开的高亮色是半透明色，底色盘跟着变会让线从环里透出来（实际发生过）；描边环的 fill（`.dotTint`）平时透明，悬停 / 展开时填行高亮色，叠在底色盘上与行底色合成一致。节点取接入它那一段的颜色——传入节点因此是 remote 色，而非下方交给上游头的调色板色。
-- 行高固定 26（`ROW_HEIGHT`，经 CSS 变量 `--dsh-git-row-height` 落到列表上）、泳道间距 14、提交点半径 5、线宽 1.5、圆角 6——行不可被内容撑高，图区宽度 `LANE_PITCH × (泳道数 + 1)` 逐行不同，主题起点随之右移，不做列对齐。
+- 提交行行高固定 26（`ROW_HEIGHT`，经 CSS 变量 `--dsh-git-row-height` 落到列表上）；子行行高 22（`DETAIL_ROW_HEIGHT`，经 `--dsh-git-detail-row-height` 落到列表上，`describePlaceholder` 的竖线按此高度生成并逐子行衔接）。泳道间距 14、提交点半径 5、线宽 1.5、圆角 6——行不可被内容撑高，图区宽度 `LANE_PITCH × (泳道数 + 1)` 逐行不同，主题起点随之右移，不做列对齐。
 - `describePlaceholder(lanes, laneIndex)`：子行左侧的泳道竖线，节点所在泳道加粗。
 - 筛选后的结果重算泳道（VS Code 同款）；提交图没有日期分组（用户定）。
 
@@ -71,7 +73,9 @@
 - 节点行（`.node`，`data-kind` / `data-hash`）：`[泳道 SVG][主题占满剩余宽度][右侧元信息组：作者名 ≤100px 省略 + 引用徽标]`，面板放不下时元信息组先于主题让位、组内作者先于徽标让位；行高亮以负外边距贴满面板内容区并带 6px 圆角；HEAD 行主题加粗；虚拟行的主题是「工作区 / 传出更改 / 传入更改」，meta 是文件数 / 冲突 / 领先落后 / 上游或提交数。没有时间列、哈希列与类型徽标（都在悬停卡片）。行悬停 / 展开时节点圆整体放大 1.2（`.dot`：底色盘、描边环、实心点同心缩放，120ms 过渡）；工作区 / 传出 / 传入的细空心环另在环内填 22% 泳道色淡底。
 - 引用徽标（`groupBadges`，VS Code 同款）：引用按 HEAD 分支 → 上游分支 → 其余排序，第一个着色引用出完整徽标（图标 + 名字），其余按色调 + 图标分组为「计数 + 图标」徽标；无色调引用只在「全部」模式显示。完整徽标对应唯一引用，右键出引用菜单。
 - 点击整行切换展开（`role=button`、Enter / Space），可同时展开多行；工作区节点要有变更才可展开，传出 / 传入要有对应计数；干净时不可点、不扮成按钮。提交行左键按下即预取文件清单（按下到松开的时间够本机 git 读完，松开后展开不重复请求）；展开后数据未到时行先高亮，「读取中」说明行延迟 200ms 才出现（`LoadingLine`），读到即换成文件行——几十毫秒的本地读取看不到中间态。
-- 子行（`.change`，`data-detail`）：泳道占位贴行左缘，内容缩进到节点图宽（平铺再加一级缩进，树状按深度）；平铺一行一个文件、完整路径（目录淡色、重命名 `旧 → 新`），树状目录行是可折叠按钮（官方 chevron + `FileTypeIcon kind="folder"`），默认全展开；文件行 = 官方 `FileTypeIcon` + 状态字母（提交一个字母 / 工作区两列 `XY`）+ 文件名，增删行数移到文件行悬停（官方 `Tooltip`，portal；二进制给说明）。读取中 / 失败 / 无变更是同样带占位的说明行。
+- 子行（`.change`，`data-detail`）：行高 22、字号 13（与节点主题同档）、横向 gap 4；泳道占位贴行左缘，内容缩进到节点图宽，平铺再加一级 `TREE_INDENT`（10px），树状每级目录缩进 10px；平铺一行一个文件、完整路径（目录淡色、重命名 `旧 → 新`），树状目录行是可折叠按钮（官方 chevron + `FileTypeIcon kind="folder"`），默认全展开；文件行 = 官方 `FileTypeIcon` + 状态字母（提交一个字母 / 工作区两列 `XY`）+ 文件名 + 行尾两个动作按钮（`IconInspectOutlineRegular` 打开工作区文件、`IconFilesDiffOutlineRegular` 查看差异，均有 `Tooltip` 与 `aria-label`），增删行数移到文件行悬停（官方 `Tooltip`，portal；二进制给说明）。读取中 / 失败 / 无变更是不带动作按钮的说明行。
+- 文件动作：打开文件用 `resolveWorkspacePath(repo, path)` + `fileAddressFor(sessionId, cwd, absolute)` 得到 `dsh-resource://file/...`，交 `ctx.sidebarRight.openResource` 落内置文档预览（工作区文件侧栏）；查看差异把 `{ repo, path, oldPath?, source }` JSON 编码进 `dsh-resource://git-diff/...`，同一请求同一地址，重复点击只定位已有标签。`git-diff` 标签类型在 `client.tsx` 注册（permission/placement 无关），正文从地址解析请求，经 `readFileDiff` 读取并渲染 `DiffBlock`；加载失败可重试，二进制 / 过大 / 内容相同各有说明。
+- 差异接口 `POST /plugins/dsh-git/diff` `{ repo, path, oldPath?, source }`：`source.kind='working'` 比较 `HEAD` 与当前工作区文件（未跟踪 / 无 HEAD 时旧侧为空，删除时新侧为空）；`source.kind='commit'` 新侧为 `hash`，`base` 缺省取第一父提交（根提交旧侧为空），给了 `base` 则用该提交。旧侧按 `oldPath ?? path`、新侧按 `path` 读取；一侧超过 512 KiB 返回 `{ kind: 'too-large' }`，前 8000 字节含 NUL 返回 `{ kind: 'binary' }`，否则 `{ kind: 'text', oldText, newText }`（不存在的侧为 `null`）。读取经 `git cat-file -s/-p`；工作区文件经 Node 文件系统读取。
 - 排序只用 `compareFilePaths`（VS Code 资源管理器同款：逐段、大小写不敏感、数字感知、每级目录在文件之前），平铺与树状共用。
 - 行内文本不可选（`user-select: none`）；行底色只覆盖本行（`.node::before`，悬停 `--dsw-alias-interactive-bg-hover`、展开 `--dsw-alias-interactive-bg-active`，规则排在 `:hover` 之后）；子行无底色。
 
@@ -117,9 +121,9 @@
 ## 取舍（用户已确认）
 
 - 提交图整体对齐 VS Code：输入 / 输出泳道模型、圆弧折线、固定行高、徽标规则、分页（每页 50、滚到底加载）、传入 / 传出虚拟节点、右键菜单与悬停卡片内容；行内展开是 VS Code 的树形子行。
-- 视觉密度按 DSH 面板放宽而不照搬 VS Code：行高 26 / 泳道间距 14 / 线宽 1.5、节点放大；泳道色与状态字母一律取宿主语义色变量（浅色 500 档、深色 400 档），不再硬编码 GitHub 调色板；HEAD 不换色，靠外环区分。
+- 视觉密度按 DSH 面板放宽而不照搬 VS Code：提交行 26 / 子行 22、泳道间距 14 / 线宽 1.5、节点放大；子行字号 13、gap 4、每级缩进 10，避免文件清单显得稀疏；泳道色与状态字母一律取宿主语义色变量（浅色 500 档、深色 400 档），不再硬编码 GitHub 调色板；HEAD 不换色，靠外环区分。
 - 工作区节点保留（VS Code 没有对应物，它的「更改」区我们没有）：空心环实线描边（与传出 / 传入的虚线环区分），展开同为子行，干净时常驻一行说明。
-- 写操作一并实现（检出 / 建分支 / 建标签 / 摘取 / 删除引用），打破早先「全部只读」的边界；不含提交、推送、拉取、合并与 diff 内容查看，「打开提交」多文件 diff 视图不在本次范围。
+- 写操作一并实现（检出 / 建分支 / 建标签 / 摘取 / 删除引用），打破早先「全部只读」的边界；不含提交、推送、拉取、合并。文件行提供两个动作：在侧边栏打开工作区文件、在右侧栏独立「文件差异」标签用官方 `DiffBlock` 查看单文件统一 diff；不嵌入内置「工作区文件」标签，也不做多文件 diff 视图（用户确认：两个图标，官方 DiffBlock 呈现在右侧栏差异标签）。
 - 增删行数与比例条从文件行移到悬停（VS Code 子行只显示图标、状态字母、文件名与目录）。
 - 搜索与引用筛选走服务端（git 参数），分页后客户端筛选只见已加载页；搜索覆盖提交信息与作者（VS Code 同款），不再匹配哈希。
 - 不引入虚拟列表：行高固定、单页 50、累计上限受单次请求 1000 约束，直接渲染足够。

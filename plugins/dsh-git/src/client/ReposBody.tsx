@@ -6,11 +6,13 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import { fileAddressFor, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
 import type {
   GitAction,
   GitCommitInfo,
+  GitDiffRequest,
   GitRefs,
   GitRepoInfo,
   GitRepoScan,
@@ -21,6 +23,7 @@ import { MAX_PAGE_SIZE } from '../shared'
 import { readLog, readWorkingTree, runAction, scanRepos } from './api'
 import { CommitGraph } from './CommitGraph'
 import { refName, refOptions, type RefOption } from './commits'
+import { gitDiffAddress } from './diffAddress'
 import { subscribeGraphSettings, getGraphSettings } from './graphSettings'
 import { getHoverDelay, subscribeHoverDelay } from './hoverDelay'
 import { getFileLayout, subscribeFileLayout } from './fileLayout'
@@ -34,6 +37,8 @@ export interface ReposBodyInjected {
   formatTime: (timestampMs: number) => string
   /** 按宿主语言格式化为相对时间（如「17 小时前」）。 */
   formatRelative: (timestampMs: number) => string
+  /** 在右侧栏打开资源标签（工作区文件预览或差异标签）。 */
+  openResource: (address: string) => void
 }
 
 // 正文同时挂在右侧栏标签体与会话视图两个 seat 上，props 只取两者共有的会话标准份额——
@@ -134,7 +139,14 @@ function RefSelect({
   )
 }
 
-export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelative }: ReposBodyProps) {
+export function ReposBody({
+  sessionId,
+  useSessions,
+  t,
+  formatTime,
+  formatRelative,
+  openResource,
+}: ReposBodyProps) {
   const cwd = useSessions((state) => state.byId[sessionId]?.cwd)
   const [scan, setScan] = useState<Scan>({ phase: 'loading' })
   const [selected, setSelected] = useState<string | null>(null)
@@ -190,6 +202,20 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
   const repos = scan.phase === 'done' ? scan.scan.repos : []
   const effectiveSelected = selectDefault(repos, cwd, selected)
   const selectedRepo = repos.find((repo) => repo.root === effectiveSelected)
+  const openFile = useCallback(
+    (path: string): void => {
+      if (cwd === undefined || effectiveSelected === null) return
+      const absolutePath = resolveWorkspacePath(effectiveSelected, path)
+      openResource(fileAddressFor(sessionId, cwd, absolutePath))
+    },
+    [cwd, effectiveSelected, openResource, sessionId],
+  )
+  const openDiff = useCallback(
+    (request: GitDiffRequest): void => {
+      openResource(gitDiffAddress(request))
+    },
+    [openResource],
+  )
   const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS)
   const ref = refPick !== null && refPick.repo === effectiveSelected ? refPick.ref : null
   const { pageSize } = settings
@@ -421,6 +447,8 @@ export function ReposBody({ sessionId, useSessions, t, formatTime, formatRelativ
           onLoadMore={loadMore}
           onClearFilters={clearFilters}
           filtering={filtering}
+          onOpenFile={openFile}
+          onOpenDiff={openDiff}
           runAction={runGitAction}
           notify={(text) => notices.emit(text)}
           t={t}

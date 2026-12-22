@@ -26,6 +26,8 @@ import {
   IconChevronDownOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCopyOutlineRegular,
+  IconFilesDiffOutlineRegular,
+  IconInspectOutlineRegular,
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   Input,
@@ -39,7 +41,10 @@ import {
 import { errMsg } from '@dsh-plugins/shared'
 import type {
   GitAction,
+  GitCommitFiles,
   GitCommitInfo,
+  GitDiffRequest,
+  GitDiffSource,
   GitFileChange,
   GitStatusLetter,
   GitWorkingTree,
@@ -60,6 +65,7 @@ import {
   type RefBadge,
 } from './commits'
 import {
+  DETAIL_ROW_HEIGHT,
   describePlaceholder,
   describeRow,
   graphWidth,
@@ -78,7 +84,7 @@ import { useAfterMount } from './useAfterMount'
 import css from './CommitGraph.module.css'
 
 /** 树状文件清单每级目录的缩进（像素）。 */
-const TREE_INDENT = 12
+const TREE_INDENT = 10
 /** 展开节点后「读取中」说明行延迟出现的时间（毫秒）：本机 git 几十毫秒就读完，立刻画提示会闪一下。 */
 const LOADING_HINT_DELAY_MS = 200
 
@@ -158,8 +164,14 @@ interface FileItem {
 
 type FilesView =
   | { phase: 'loading' }
-  | { phase: 'done'; files: readonly GitFileChange[] }
+  | { phase: 'done'; files: readonly GitFileChange[]; source: GitDiffSource }
   | { phase: 'failed'; error: string }
+
+function commitDiffSource(result: GitCommitFiles): GitDiffSource {
+  return result.base === undefined
+    ? { kind: 'commit', hash: result.hash }
+    : { kind: 'commit', hash: result.hash, base: result.base }
+}
 
 const commitItems = (files: readonly GitFileChange[]): FileItem[] =>
   files.map((file) => ({
@@ -415,6 +427,8 @@ export function CommitGraph({
   onLoadMore,
   onClearFilters,
   filtering,
+  onOpenFile,
+  onOpenDiff,
   runAction,
   notify,
   t,
@@ -439,6 +453,10 @@ export function CommitGraph({
   onClearFilters: () => void
   /** 搜索词或引用筛选生效中：无结果时给「清除筛选」入口。 */
   filtering: boolean
+  /** 在工作区文件中打开该路径。 */
+  onOpenFile: (path: string) => void
+  /** 在右侧栏打开该文件的差异标签。 */
+  onOpenDiff: (request: GitDiffRequest) => void
   /** 执行写操作，失败抛出带原因的错误；成功后由调用方刷新。 */
   runAction: (action: GitAction) => Promise<void>
   /** 一次性反馈（成功 / 失败），由宿主壳层常驻显示点播成横幅。 */
@@ -504,7 +522,13 @@ export function CommitGraph({
       readCommitFiles(repo, hash, new AbortController().signal)
         .then((result) => {
           if (epoch !== repoEpoch.current) return
-          setFilesCache((cache) => new Map(cache).set(hash, { phase: 'done', files: result.files }))
+          setFilesCache((cache) =>
+            new Map(cache).set(hash, {
+              phase: 'done',
+              files: result.files,
+              source: commitDiffSource(result),
+            }),
+          )
         })
         .catch((error: unknown) => {
           if (epoch !== repoEpoch.current) return
@@ -524,7 +548,14 @@ export function CommitGraph({
       readSyncChanges(repo, { direction, upstream }, new AbortController().signal)
         .then((result) => {
           if (epoch !== repoEpoch.current) return
-          setSyncCache((cache) => ({ ...cache, [direction]: { phase: 'done', files: result.files } }))
+          setSyncCache((cache) => ({
+            ...cache,
+            [direction]: {
+              phase: 'done',
+              files: result.files,
+              source: commitDiffSource(result),
+            },
+          }))
         })
         .catch((error: unknown) => {
           if (epoch !== repoEpoch.current) return
@@ -673,15 +704,29 @@ export function CommitGraph({
         : ((row.kind === 'outgoing' ? ahead : behind) ?? 0) > 0
 
   /** 展开节点的子行数据：工作区直接用状态里的清单，提交用缓存，传入 / 传出去重后映射。 */
-  const itemsFor = (row: GraphRow): { view: FilesView | undefined; items: FileItem[] | null } => {
+  const itemsFor = (
+    row: GraphRow,
+  ): { view: FilesView | undefined; items: FileItem[] | null; source: GitDiffSource | undefined } => {
     if (row.kind === 'working-tree')
-      return { view: { phase: 'done', files: [] }, items: workingTreeItems(workingTree!) }
+      return {
+        view: { phase: 'done', files: [], source: { kind: 'working' } },
+        items: workingTreeItems(workingTree!),
+        source: { kind: 'working' },
+      }
     if (row.commit !== null) {
       const view = filesCache.get(row.key)
-      return { view, items: view?.phase === 'done' ? commitItems(view.files) : null }
+      return {
+        view,
+        items: view?.phase === 'done' ? commitItems(view.files) : null,
+        source: view?.phase === 'done' ? view.source : undefined,
+      }
     }
     const view = syncCache[row.kind as 'incoming' | 'outgoing']
-    return { view, items: view?.phase === 'done' ? commitItems(view.files) : null }
+    return {
+      view,
+      items: view?.phase === 'done' ? commitItems(view.files) : null,
+      source: view?.phase === 'done' ? view.source : undefined,
+    }
   }
 
   const hoverFiles = hover === null ? undefined : filesCache.get(hover.commit.hash)
@@ -749,7 +794,12 @@ export function CommitGraph({
     <div className={css.wrap}>
       <ul
         className={css.commits}
-        style={{ '--dsh-git-row-height': `${ROW_HEIGHT}px` } as CSSProperties}
+        style={
+          {
+            '--dsh-git-row-height': `${ROW_HEIGHT}px`,
+            '--dsh-git-detail-row-height': `${DETAIL_ROW_HEIGHT}px`,
+          } as CSSProperties
+        }
         onScroll={(event) => {
           cancelHover()
           const element = event.currentTarget
@@ -771,7 +821,9 @@ export function CommitGraph({
         )}
         {rows.map((row) => {
           const open = expanded.has(row.key) && canExpand(row)
-          const { view, items } = open ? itemsFor(row) : { view: undefined, items: null }
+          const { view, items, source } = open
+            ? itemsFor(row)
+            : { view: undefined, items: null, source: undefined }
           const changeRows = items === null ? [] : flattenChanges(items, fileLayout, collapsed)
           const indent = graphWidth(Math.max(row.input.length, row.output.length))
           const placeholder = describePlaceholder(row.output, row.lane)
@@ -891,7 +943,7 @@ export function CommitGraph({
                   <NoteLine indent={indent} placeholder={placeholder} role="alert">
                     {view.error}
                   </NoteLine>
-                ) : items === null || changeRows.length === 0 ? (
+                ) : items === null || source === undefined || changeRows.length === 0 ? (
                   <NoteLine indent={indent} placeholder={placeholder}>
                     {t('log.noFiles')}
                   </NoteLine>
@@ -903,6 +955,10 @@ export function CommitGraph({
                       indent={indent}
                       placeholder={placeholder}
                       t={t}
+                      repo={repo}
+                      source={source}
+                      onOpenFile={onOpenFile}
+                      onOpenDiff={onOpenDiff}
                       onToggleDir={() =>
                         setCollapsed((current) => {
                           const next = new Set(current)
@@ -1043,12 +1099,20 @@ function ChangeLine({
   indent,
   placeholder,
   t,
+  repo,
+  source,
+  onOpenFile,
+  onOpenDiff,
   onToggleDir,
 }: {
   change: ChangeRow
   indent: number
   placeholder: RowShape
   t: GitT
+  repo: string
+  source: GitDiffSource
+  onOpenFile: (path: string) => void
+  onOpenDiff: (request: GitDiffRequest) => void
   onToggleDir: () => void
 }) {
   if (change.type === 'dir') {
@@ -1101,6 +1165,35 @@ function ChangeLine({
           )}
         </span>
       </Tooltip>
+      <span className={css.fileActions}>
+        <Tooltip label={t('file.openInSidebar')} portal>
+          <button
+            type="button"
+            className={css.fileAction}
+            aria-label={t('file.openInSidebar')}
+            onClick={() => onOpenFile(item.path)}
+          >
+            <IconInspectOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+        <Tooltip label={t('file.openDiff')} portal>
+          <button
+            type="button"
+            className={css.fileAction}
+            aria-label={t('file.openDiff')}
+            onClick={() =>
+              onOpenDiff({
+                repo,
+                path: item.path,
+                ...(item.oldPath === undefined ? {} : { oldPath: item.oldPath }),
+                source,
+              })
+            }
+          >
+            <IconFilesDiffOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      </span>
     </li>
   )
 }

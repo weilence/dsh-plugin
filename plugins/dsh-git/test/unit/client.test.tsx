@@ -9,6 +9,8 @@ import { DEFAULT_HOVER_DELAY_MS, getHoverDelay, setHoverDelay } from '../../src/
 import { ROW_HEIGHT } from '../../src/client/graph'
 import { DEFAULT_PLACEMENT, getPlacement, setPlacement } from '../../src/client/placement'
 import { notices } from '../../src/client/notices'
+import { gitDiffAddress, parseGitDiffAddress } from '../../src/client/diffAddress'
+import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import {
   ACTION_PATH,
   FILES_PATH,
@@ -25,6 +27,7 @@ import {
 import { makeT } from '../i18n'
 
 const clipboard = vi.hoisted(() => ({ write: vi.fn(async (_text: string) => true) }))
+const sidebar = vi.hoisted(() => ({ openResource: vi.fn() }))
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: (props: ComponentProps<typeof import('@deepseek-ai/dsh-client-ui-primitives/client').Button>) => (
@@ -36,6 +39,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconSearchOutlineRegular: () => null,
   IconCopyOutlineRegular: () => null,
   IconCheckOutlineRegular: () => null,
+  IconFilesDiffOutlineRegular: () => null,
+  IconInspectOutlineRegular: () => null,
   IconPlusOutlineRegular: () => null,
   IconTrashOutlineRegular: () => null,
   Checkbox: ({
@@ -211,7 +216,8 @@ function renderBody(cwd: string | undefined): ReactTestRenderer {
     t,
     formatTime,
     formatRelative,
-  } as ComponentProps<typeof ReposBody>
+    openResource: sidebar.openResource,
+  } as unknown as ComponentProps<typeof ReposBody>
   return create(<ReposBody {...props} />)
 }
 
@@ -352,6 +358,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   clipboard.write.mockClear()
+  sidebar.openResource.mockClear()
   setFileLayout(DEFAULT_FILE_LAYOUT)
   setGraphSettings(DEFAULT_GRAPH_SETTINGS)
   setHoverDelay(DEFAULT_HOVER_DELAY_MS)
@@ -373,6 +380,7 @@ function filePaths(tree: ReactTestRenderer): string[] {
   return tree.root
     .findAll((node: ReactTestInstance) => node.props['data-tooltip'] !== undefined)
     .map((node) => textContent(node))
+    .filter((text) => text.length > 0)
 }
 
 describe('Git 仓库标签体', () => {
@@ -487,6 +495,101 @@ describe('Git 仓库标签体', () => {
     })
     expect(bodies(fetchMock, FILES_PATH)).toHaveLength(1)
     expect(filePaths(tree)).toHaveLength(4)
+  })
+
+  it('文件行两个动作：在侧边栏打开工作区文件，或打开该提交的文件差异标签', async () => {
+    const fetchMock = stubFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    let tree!: ReactTestRenderer
+    await act(async () => {
+      tree = renderBody('/workspace')
+    })
+    await act(async () => {
+      nodeOf(tree, 'head').props.onClick({})
+    })
+    const actions = (label: string) =>
+      tree.root.findAll(
+        (node: ReactTestInstance) => node.type === 'button' && node.props['aria-label'] === label,
+      )
+    expect(actions(t('file.openInSidebar'))).toHaveLength(4)
+    expect(actions(t('file.openDiff'))).toHaveLength(4)
+    await act(async () => {
+      actions(t('file.openInSidebar'))[0]!.props.onClick()
+    })
+    expect(sidebar.openResource).toHaveBeenLastCalledWith(
+      fileAddressFor('session', '/workspace', '/workspace/alpha/src/binary.png'),
+    )
+    // 第三行是重命名文件：差异地址同时带旧路径与提交来源
+    await act(async () => {
+      actions(t('file.openDiff'))[2]!.props.onClick()
+    })
+    expect(parseGitDiffAddress(sidebar.openResource.mock.calls.at(-1)![0] as string)).toEqual({
+      repo: '/workspace/alpha',
+      path: 'src/moved.ts',
+      oldPath: 'src/origin.ts',
+      source: { kind: 'commit', hash: HEAD_HASH },
+    })
+    expect(sidebar.openResource).toHaveBeenLastCalledWith(
+      gitDiffAddress({
+        repo: '/workspace/alpha',
+        path: 'src/moved.ts',
+        oldPath: 'src/origin.ts',
+        source: { kind: 'commit', hash: HEAD_HASH },
+      }),
+    )
+  })
+
+  it('工作区与传出节点的文件动作：来源分别为工作区和带合并基的提交', async () => {
+    const fetchMock = stubFetch({
+      status: {
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 0,
+        files: [{ path: 'src/w.ts', staged: null, unstaged: 'M', untracked: false }],
+      },
+      sync: {
+        hash: 'local-head',
+        base: 'merge-base',
+        files: [{ path: 'src/out.ts', status: 'modified', added: 1 }],
+      },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    let tree!: ReactTestRenderer
+    await act(async () => {
+      tree = renderBody('/workspace')
+    })
+    await act(async () => {
+      nodeOf(tree, 'working-tree').props.onClick({})
+    })
+    await act(async () => {
+      nodeOf(tree, 'outgoing').props.onClick({})
+    })
+    const diffButton = (rawText: string) =>
+      tree.root
+        .findAll(
+          (node: ReactTestInstance) =>
+            node.type === 'li' && node.props['data-detail'] === '' && textContent(node).includes(rawText),
+        )[0]!
+        .findAll(
+          (node: ReactTestInstance) =>
+            node.type === 'button' && node.props['aria-label'] === t('file.openDiff'),
+        )[0]!
+    await act(async () => {
+      diffButton('w.ts').props.onClick()
+    })
+    expect(parseGitDiffAddress(sidebar.openResource.mock.calls.at(-1)![0] as string)).toEqual({
+      repo: '/workspace/alpha',
+      path: 'src/w.ts',
+      source: { kind: 'working' },
+    })
+    await act(async () => {
+      diffButton('out.ts').props.onClick()
+    })
+    expect(parseGitDiffAddress(sidebar.openResource.mock.calls.at(-1)![0] as string)).toEqual({
+      repo: '/workspace/alpha',
+      path: 'src/out.ts',
+      source: { kind: 'commit', hash: 'local-head', base: 'merge-base' },
+    })
   })
 
   it('展开读取不闪「读取中」：按下即预取；数据未到时行先高亮，说明行 200ms 后才出现，读到即换成文件行', async () => {

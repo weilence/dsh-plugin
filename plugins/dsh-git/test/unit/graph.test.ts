@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GitCommitInfo } from '../../src/shared'
 import {
   CORNER_RADIUS,
+  DETAIL_ROW_HEIGHT,
   describePlaceholder,
   describeRow,
   DOT_RADIUS,
@@ -332,9 +333,10 @@ describe('行几何', () => {
       1,
     )
     expect(shape.width).toBe(LANE_PITCH * 3)
+    expect(shape.height).toBe(DETAIL_ROW_HEIGHT)
     expect(shape.paths).toEqual([
-      { d: `M ${LANE_PITCH} 0 V ${ROW_HEIGHT}`, color: 1, width: THIN_STROKE },
-      { d: `M ${LANE_PITCH * 2} 0 V ${ROW_HEIGHT}`, color: 2, width: THICK_STROKE },
+      { d: `M ${LANE_PITCH} 0 V ${DETAIL_ROW_HEIGHT}`, color: 1, width: THIN_STROKE },
+      { d: `M ${LANE_PITCH * 2} 0 V ${DETAIL_ROW_HEIGHT}`, color: 2, width: THICK_STROKE },
     ])
   })
 })

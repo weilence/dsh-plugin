@@ -9,12 +9,13 @@
 
 ## 结构导览
 
-- `src/index.ts`：host half，`apply` 注册 repos / log / files / status 四条桥接路由（log / files / status 链路实现见 docs/history.md）。
+- `src/index.ts`：host half，`apply` 注册 repos / log / files / sync / status / diff / action 七条桥接路由（各读取与写操作链路见 docs/history.md）。
 - `src/scan.ts`：仓库扫描与三类判定（`scanGitRepositories`、`PRUNED_DIRS`）。
 - `src/shared.ts`：host 与 client 共用的路由常量与 wire 类型（与提交历史共用）。
 - `src/client.tsx`：client half——两处入口的注册随 placement store 重建、插件详情页配置面板。
 - `src/client/placement.ts`：显示位置的模块级 store（localStorage 持久化，见 docs/history.md「配置面板」）。
 - `src/client/ReposBody.tsx`：仓库面板主体——扫描、仓库选择、工具行（仓库选择器 / 引用选择器 / 搜索）、自动刷新、工作区状态与提交图的容器，两处入口共用。
+- `src/client/DiffTab.tsx` / `diffAddress.ts`：右侧栏文件差异标签正文与 `dsh-resource://git-diff/...` 地址编解码。
 - `src/client/ReposBody.module.css`：仓库面板样式。
 - `src/client/api.ts`：client 侧经 `@dsh-plugins/shared/api` 对 host 四条路由的请求封装（与提交历史共用）。
 
@@ -28,14 +29,14 @@
 
 ## 路由与 wire 契约
 
-- 四条路由：`POST /plugins/dsh-git/repos`（扫描）、`POST /plugins/dsh-git/log`（提交图）、`POST /plugins/dsh-git/files`（单提交文件变更）、`POST /plugins/dsh-git/status`（工作区状态）。
+- 七条路由：`POST /plugins/dsh-git/repos`（扫描）、`POST /plugins/dsh-git/log`（提交图）、`POST /plugins/dsh-git/files`（单提交文件变更）、`POST /plugins/dsh-git/sync`（传入 / 传出差异清单）、`POST /plugins/dsh-git/status`（工作区状态）、`POST /plugins/dsh-git/diff`（单文件差异内容）、`POST /plugins/dsh-git/action`（写操作）。
 - 路由统一经共享包 `registerBridgeRoute` 注册：认证由宿主路由默认 `required` 准入在分发前完成（`requestRejection` 已并入该准入），插件侧随后校验回环 Host 头 → 方法 → 可信来源（`sec-fetch-site`）与子协议头（POST 校验 `x-dsh-git: 1`）。
-- 目录参数先 `stat` 预检；log 的 limit 非法直接 400；files 的 hash 校验 4–40 位十六进制；status 入参 `{ repo }` → `GitWorkingTree`（上游 / 领先落后 / 文件两列状态，形状见 docs/history.md「工作区状态链路」）。
+- 目录参数先 `stat` 预检；log 的 limit 非法直接 400；files 的 hash 校验 4–40 位十六进制；diff 要求仓库相对文件路径（按 `/` 分段，拒绝前导 `/`、空段、`.` / `..` 与 NUL；反斜杠按 POSIX 合法文件名字符保留，工作区读取另做仓库根包含校验）及 `{ kind: 'working' }` 或 `{ kind: 'commit', hash, base? }` 来源；status 入参 `{ repo }` → `GitWorkingTree`（上游 / 领先落后 / 文件两列状态，形状见 docs/history.md「工作区状态链路」）。
 - host 与 client 的路由常量和 wire 类型集中在 `src/shared.ts`；client 侧封装在 `src/client/api.ts`（请求头区分子协议的机制见根 docs/architecture.md）。
 
 ## 仓库面板（ReposBody）
 
-- 两处入口、一个正文：右侧栏走两段式注册——标签类型进 `ctx.sidebarRightTabs.register`（`extension` 优先带缺省，指南入口 order 40 排在官方 files / terminal / browser 之后），正文进 keyed 槽位 `sidebar.right.pane.tab`（key = 类型 id `@weilence/dsh-git`）；会话视图进 list 槽位 `conversation.view`（条目 id = 类型 kind `git-repos`，order 10 排在 Chat 之后，`label` thunk 跟随宿主语言）。两处都由同一个 `injectBody` 注入 `formatTime` / `formatRelative`。
+- 两处入口、一个正文：右侧栏走两段式注册——标签类型进 `ctx.sidebarRightTabs.register`（`extension` 优先带缺省，指南入口 order 40 排在官方 files / terminal / browser 之后），正文进 keyed 槽位 `sidebar.right.pane.tab`（key = 类型 id `@weilence/dsh-git`）；会话视图进 list 槽位 `conversation.view`（条目 id = 类型 kind `git-repos`，order 10 排在 Chat 之后，`label` thunk 跟随宿主语言）。两处都由同一个 `injectBody` 注入 `formatTime` / `formatRelative` / `openResource`（后者转发 `ctx.sidebarRight.openResource`）。另注册 `git-diff` 标签类型（id `@weilence/dsh-git/diff`，匹配 `dsh-resource://git-diff/**`）与同键正文，不受 placement 影响。
 - 入口随 placement store 重建：`ctx.effect` 内订阅，变化时**只重建变化的一处**（右侧栏 = 标签类型 + `slots.inject` 正文，会话视图 = `slots.inject` 条目）——未变的一处若也释放重注，宿主名单会先去掉再加回该条目，已激活的视图随之卸载重挂。标签类型决定 `openTab` 认不认这个 kind，会话视图条目决定标签行有没有这一格——两处都不能靠正文渲染空壳替代。
 - `ReposBody` 的 props 只取 `ScopeStandardProps<'session'>` 的 `sessionId` / `useSessions`：`SlotComponent` 是普通函数类型、参数逆变，带某一 seat 专属 owner props 的宽类型注册不进另一个 seat。
 - 会话视图标签行由宿主在注册视图 ≥ 2 时显示（Chat 固定首位），只渲染激活的视图，每会话的视图偏好由宿主持久化；`.viewArea` 与右栏标签体同为 flex 纵向列，正文 `height: 100%` 布局两处通用。

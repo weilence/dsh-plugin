@@ -24,11 +24,13 @@ function firstLine(text: string): string {
  * 在仓库目录 spawn git（execFile 无 shell、args 数组直传），返回 stdout。
  * 失败抛出带 git 首行 stderr 的 Error；git 缺失给明确的中文原因。
  */
-export async function runGit(
+async function execGit(
   repo: string,
   args: readonly string[],
   options: { write?: boolean } = {},
-): Promise<string> {
+): Promise<
+  { stdout: string } | { failure: { code: string | number | undefined; stderr: string; message: string } }
+> {
   try {
     const { stdout } = await exec('git', ['-C', repo, ...args], {
       encoding: 'utf8',
@@ -36,12 +38,39 @@ export async function runGit(
       maxBuffer: MAX_BUFFER,
       env: gitEnv(!options.write),
     })
-    return stdout
+    return { stdout }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'ENOENT') throw new Error('git 不可用：PATH 中未找到 git 可执行文件')
     const stderr = (error as { stderr?: string } | null)?.stderr ?? ''
-    if (stderr.includes('does not have any commits yet')) throw new NoCommitsError()
-    throw new Error(firstLine(stderr) || (error instanceof Error ? error.message : String(error)))
+    return {
+      failure: {
+        code,
+        stderr,
+        message:
+          code === 'ENOENT'
+            ? 'git 不可用：PATH 中未找到 git 可执行文件'
+            : firstLine(stderr) || (error instanceof Error ? error.message : String(error)),
+      },
+    }
   }
+}
+
+export async function runGit(
+  repo: string,
+  args: readonly string[],
+  options: { write?: boolean } = {},
+): Promise<string> {
+  const result = await execGit(repo, args, options)
+  if ('stdout' in result) return result.stdout
+  if (result.failure.stderr.includes('does not have any commits yet')) throw new NoCommitsError()
+  throw new Error(result.failure.message)
+}
+
+/** 只读存在性探测：git 以非零退出表达「没有这个对象 / 引用」时返回 null；git 不可用仍抛出。 */
+export async function probeGit(repo: string, args: readonly string[]): Promise<string | null> {
+  const result = await execGit(repo, args)
+  if ('stdout' in result) return result.stdout
+  if (result.failure.code === 'ENOENT') throw new Error(result.failure.message)
+  if (typeof result.failure.code === 'number') return null
+  throw new Error(result.failure.message)
 }

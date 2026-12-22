@@ -7,6 +7,7 @@ import { apply } from '../../src/index'
 import { InvalidRefNameError } from '../../src/actions'
 import {
   ACTION_PATH,
+  DIFF_PATH,
   FILES_PATH,
   LOG_PATH,
   REPOS_PATH,
@@ -25,7 +26,9 @@ const log = vi.hoisted(() => ({
   readWorkingTree: vi.fn(),
 }))
 const actions = vi.hoisted(() => ({ runGitAction: vi.fn() }))
+const fileDiff = vi.hoisted(() => ({ readFileDiff: vi.fn() }))
 vi.mock('../../src/log', () => log)
+vi.mock('../../src/diff', () => fileDiff)
 vi.mock('../../src/actions', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/actions')>()),
   ...actions,
@@ -88,13 +91,14 @@ describe('Git 插件宿主路由', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('注册扫描、提交图、文件变更、同步差异、工作区状态与写操作六条路由', () => {
+  it('注册扫描、提交图、文件变更、同步差异、工作区状态、文件差异与写操作七条路由', () => {
     expect([...handlers.keys()]).toEqual([
       REPOS_PATH,
       LOG_PATH,
       FILES_PATH,
       SYNC_PATH,
       STATUS_PATH,
+      DIFF_PATH,
       ACTION_PATH,
     ])
   })
@@ -223,6 +227,86 @@ describe('Git 插件宿主路由', () => {
     expect(log.readWorkingTree).toHaveBeenCalledWith(root)
 
     expect((await request({ repo: join(root, 'missing') }, {}, 'POST', STATUS_PATH)).status).toBe(400)
+  })
+
+  it('文件差异路由校验相对路径与比较来源后读取差异', async () => {
+    const done = { kind: 'text', oldText: 'old', newText: 'new' }
+    fileDiff.readFileDiff.mockResolvedValue(done)
+    const { status, body } = await request(
+      {
+        repo: root,
+        path: 'src/a.ts',
+        oldPath: 'src/b.ts',
+        source: { kind: 'commit', hash: 'a1b2c3d', base: '00ff11' },
+      },
+      {},
+      'POST',
+      DIFF_PATH,
+    )
+    expect(status).toBe(200)
+    expect(body).toEqual(done)
+    expect(fileDiff.readFileDiff).toHaveBeenCalledWith(root, {
+      path: 'src/a.ts',
+      oldPath: 'src/b.ts',
+      source: { kind: 'commit', hash: 'a1b2c3d', base: '00ff11' },
+    })
+    expect(
+      (await request({ repo: root, path: 'a.ts', source: { kind: 'working' } }, {}, 'POST', DIFF_PATH))
+        .status,
+    ).toBe(200)
+    expect(fileDiff.readFileDiff).toHaveBeenLastCalledWith(root, {
+      path: 'a.ts',
+      source: { kind: 'working' },
+    })
+    for (const path of ['', '../a.ts', '/a.ts', 'a/../b.ts', 'a//b.ts', 'a\0b.ts']) {
+      expect(
+        (await request({ repo: root, path, source: { kind: 'working' } }, {}, 'POST', DIFF_PATH)).status,
+      ).toBe(400)
+    }
+    expect(
+      (
+        await request(
+          {
+            repo: root,
+            path: 'a.ts',
+            oldPath: '../b.ts',
+            source: { kind: 'working' },
+          },
+          {},
+          'POST',
+          DIFF_PATH,
+        )
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          { repo: root, path: 'a.ts', source: { kind: 'branch', name: 'main' } },
+          {},
+          'POST',
+          DIFF_PATH,
+        )
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          { repo: root, path: 'a.ts', source: { kind: 'commit', hash: 'zz' } },
+          {},
+          'POST',
+          DIFF_PATH,
+        )
+      ).status,
+    ).toBe(400)
+    fileDiff.readFileDiff.mockRejectedValueOnce(new Error('git 读取失败'))
+    const failed = await request(
+      { repo: root, path: 'a.ts', source: { kind: 'working' } },
+      {},
+      'POST',
+      DIFF_PATH,
+    )
+    expect(failed.status).toBe(500)
+    expect(failed.body).toEqual({ error: 'git 读取失败' })
   })
 
   it('写操作路由按类型校验参数：合法即执行并返回 ok，输入错误 400，git 失败 500', async () => {

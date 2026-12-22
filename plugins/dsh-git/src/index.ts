@@ -6,10 +6,12 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { InvalidRefNameError, isHash, isRefKey, runGitAction } from './actions'
+import { readFileDiff } from './diff'
 import { readCommitFiles, readGitLog, readSyncChanges, readWorkingTree } from './log'
 import { scanGitRepositories } from './scan'
 import {
   ACTION_PATH,
+  DIFF_PATH,
   FILES_PATH,
   GIT_HEADER,
   LOG_PATH,
@@ -18,6 +20,8 @@ import {
   STATUS_PATH,
   SYNC_PATH,
   type GitAction,
+  type GitDiffRequest,
+  type GitDiffSource,
 } from './shared'
 
 export const inject = ['webServer']
@@ -71,6 +75,29 @@ function nameField(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 200 || value.startsWith('-'))
     throw new HttpError(400, '缺少有效的 name')
   return value
+}
+
+function relativePathField(value: unknown, field: string): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 4096 ||
+    value.includes('\0') ||
+    value.startsWith('/') ||
+    value.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+  )
+    throw new HttpError(400, `缺少有效的 ${field}`)
+  return value
+}
+
+function diffSourceField(value: unknown): GitDiffSource {
+  if (typeof value !== 'object' || value === null) throw new HttpError(400, '缺少有效的 source')
+  const source = value as Record<string, unknown>
+  if (source.kind === 'working') return { kind: 'working' }
+  if (source.kind !== 'commit') throw new HttpError(400, '缺少有效的 source.kind')
+  const hash = hashField(source.hash, 'hash')
+  if (source.base === undefined) return { kind: 'commit', hash }
+  return { kind: 'commit', hash, base: hashField(source.base, 'base') }
 }
 
 /** 写操作的参数按类型逐一校验；名称的引用规则交给 git check-ref-format（见 actions.ts）。 */
@@ -153,6 +180,22 @@ export function apply(ctx: Context): void {
     header: GIT_HEADER,
     ...GUARD,
     handle: async ({ body }) => readWorkingTree(await existingDirectory(body.repo, 'repo')),
+  })
+
+  registerBridgeRoute(ctx, {
+    path: DIFF_PATH,
+    method: 'POST',
+    header: GIT_HEADER,
+    ...GUARD,
+    handle: async ({ body }) => {
+      const repo = await existingDirectory(body.repo, 'repo')
+      const request: Omit<GitDiffRequest, 'repo'> = {
+        path: relativePathField(body.path, 'path'),
+        source: diffSourceField(body.source),
+      }
+      if (body.oldPath !== undefined) request.oldPath = relativePathField(body.oldPath, 'oldPath')
+      return readFileDiff(repo, request)
+    },
   })
 
   registerBridgeRoute(ctx, {

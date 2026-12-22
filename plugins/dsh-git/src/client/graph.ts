@@ -7,6 +7,8 @@ import type { GitCommitInfo } from '../shared'
 
 /** 行高（像素）：泳道几何、行高亮与悬停锚点的基准；行不可被内容撑高。 */
 export const ROW_HEIGHT = 26
+/** 子行行高（像素）：文件清单与说明行独立压紧，节点泳道竖线按此高度逐子行衔接。 */
+export const DETAIL_ROW_HEIGHT = 22
 /** 泳道间距（像素）：第 n 条泳道的中心在 (n + 1) × LANE_PITCH。 */
 export const LANE_PITCH = 14
 /** 提交点（实心）半径（像素）；环形的半径由此推出——HEAD 外环 +2、合并外环 +1.5、虚拟节点空心环 +0.5。 */
@@ -360,9 +362,9 @@ export function describeRow(row: GraphRow, expanded = false): RowShape {
 export function describePlaceholder(lanes: readonly Swimlane[], laneIndex: number): RowShape {
   return {
     width: graphWidth(lanes.length),
-    height: ROW_HEIGHT,
+    height: DETAIL_ROW_HEIGHT,
     paths: lanes.map((lane, index) => ({
-      d: `M ${x(index)} 0 V ${ROW_HEIGHT}`,
+      d: `M ${x(index)} 0 V ${DETAIL_ROW_HEIGHT}`,
       color: lane.color,
       width: index === laneIndex ? THICK_STROKE : THIN_STROKE,
     })),

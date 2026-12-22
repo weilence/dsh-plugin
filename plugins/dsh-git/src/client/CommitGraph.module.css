@@ -244,11 +244,11 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: var(--dsh-git-row-height);
+  height: var(--dsh-git-detail-row-height);
   min-width: 0;
-  gap: 6px;
-  font-size: 12px;
-  line-height: var(--dsh-git-row-height);
+  gap: 4px;
+  font-size: 13px;
+  line-height: var(--dsh-git-detail-row-height);
   user-select: none;
 }
 
@@ -268,6 +268,40 @@
 /* 路径里的目录部分（含末尾 `/`）与重命名箭头：淡色 */
 .fileDir {
   color: var(--dsw-alias-label-tertiary);
+}
+
+.fileActions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+  padding-inline-start: 2px;
+}
+
+.fileAction {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.fileAction:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.fileAction:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
 }
 
 .status {
@@ -318,7 +352,7 @@
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   padding: 0;
   border: none;
@@ -336,7 +370,7 @@
 }
 
 .filesNote {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--dsw-alias-label-secondary);
 }
 

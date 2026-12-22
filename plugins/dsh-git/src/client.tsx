@@ -11,6 +11,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { ResidentNoticeSlotEntry } from '@dsh-plugins/client-ui'
 import { ConfigSection } from './client/ConfigSection'
+import { DiffTab } from './client/DiffTab'
+import { diffFileName, parseGitDiffAddress } from './client/diffAddress'
 import { GuideArtworkGit } from './client/GuideArtworkGit'
 import { notices } from './client/notices'
 import { getPlacement, subscribePlacement } from './client/placement'
@@ -21,8 +23,10 @@ import { en, NS, zh } from './client/locales'
 const GIT_KIND = 'git-repos'
 /** 实现标识，是标签类型在 tab 系统里的身份，同时是正文在 keyed 槽位上的注册键。 */
 const GIT_ID = '@weilence/dsh-git'
+const DIFF_KIND = 'git-diff'
+const DIFF_ID = '@weilence/dsh-git/diff'
 
-export const inject = ['slots', 'locale', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight']
 
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-git: locale')
@@ -54,7 +58,32 @@ export function apply(ctx: Context): void {
       }
       return formatter.format(0, 'second')
     },
+    openResource: (address) => ctx.sidebarRight.openResource(address),
   })
+
+  ctx.effect(
+    () =>
+      ctx.sidebarRightTabs.register({
+        id: DIFF_ID,
+        kind: DIFF_KIND,
+        patterns: ['dsh-resource://git-diff/**'],
+        title: (address) => {
+          const request = parseGitDiffAddress(address)
+          return request === undefined ? t('diff.title') : t('diff.tabTitle', { name: diffFileName(request) })
+        },
+      }),
+    'dsh-git: diff tab type',
+  )
+  ctx.slots.inject('sidebar.right.pane.tab', () =>
+    ctx.slots.register(
+      {
+        name: 'sidebar.right.pane.tab',
+        key: DIFF_ID,
+        locale: NS,
+      },
+      DiffTab,
+    ),
+  )
 
   // 入口随配置增删：placement 变化即按当前值重建——标签类型决定 openTab 认不认这个 kind，
   // 会话视图条目决定标签行有没有这一格，两处都不是正文渲染空壳能替代的

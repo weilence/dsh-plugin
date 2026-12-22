@@ -1,6 +1,7 @@
 import { createBridgeClient } from '@dsh-plugins/shared/api'
 import {
   ACTION_PATH,
+  DIFF_PATH,
   FILES_PATH,
   GIT_HEADER,
   LOG_PATH,
@@ -9,6 +10,8 @@ import {
   SYNC_PATH,
   type GitAction,
   type GitCommitFiles,
+  type GitDiffRequest,
+  type GitFileDiff,
   type GitLog,
   type GitLogRequest,
   type GitRepoScan,
@@ -55,6 +58,15 @@ export function readSyncChanges(
   signal: AbortSignal,
 ): Promise<GitCommitFiles> {
   return bridge.request(SYNC_PATH, { method: 'POST', body: JSON.stringify({ ...request, repo }), signal })
+}
+
+/** 单个文件的差异内容：文本给两侧全文，二进制 / 过大只给说明类型。 */
+export function readFileDiff(request: GitDiffRequest, signal: AbortSignal): Promise<GitFileDiff> {
+  return bridge.request(DIFF_PATH, {
+    method: 'POST',
+    body: JSON.stringify(request),
+    signal,
+  })
 }
 
 /** 写操作：失败抛出带服务端原因（git stderr 首行）的错误。 */

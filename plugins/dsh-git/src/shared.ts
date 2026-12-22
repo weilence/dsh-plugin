@@ -4,6 +4,7 @@ export const FILES_PATH = '/plugins/dsh-git/files'
 export const SYNC_PATH = '/plugins/dsh-git/sync'
 export const STATUS_PATH = '/plugins/dsh-git/status'
 export const ACTION_PATH = '/plugins/dsh-git/action'
+export const DIFF_PATH = '/plugins/dsh-git/diff'
 export const GIT_HEADER = 'x-dsh-git'
 
 /** 提交图分页：每页条数默认 50（VS Code 同款），单次请求上限 1000。 */
@@ -187,3 +188,22 @@ export interface GitWorkingTree {
 export interface GitWorkingTreeRequest {
   repo: string
 }
+
+/** 文件差异的比较来源：提交（可显式给基准）或 HEAD 对当前工作区。 */
+export type GitDiffSource = { kind: 'commit'; hash: string; base?: string } | { kind: 'working' }
+
+/** 打开单个文件差异所需的全部坐标；同时编码在右侧栏 `git-diff` 资源地址里。 */
+export interface GitDiffRequest {
+  repo: string
+  /** 变更后的仓库相对路径（`/` 分隔）。 */
+  path: string
+  /** 重命名的旧路径；非重命名缺省。 */
+  oldPath?: string
+  source: GitDiffSource
+}
+
+/** 单个文件的文本比较结果；二进制 / 过大只返回说明类型，不携带内容。 */
+export type GitFileDiff =
+  | { kind: 'text'; oldText: string | null; newText: string | null }
+  | { kind: 'binary' }
+  | { kind: 'too-large' }
