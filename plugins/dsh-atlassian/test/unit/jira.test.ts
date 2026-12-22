@@ -108,6 +108,36 @@ describe('createJiraClient.search', () => {
     expect(result.total).toBeNull()
     expect(result.truncated).toBe(true)
   })
+
+  it('fields 作为附加字段并入请求，响应在 issue.fields 映射中保留原始值', async () => {
+    const { fetchImpl, inits } = capture([
+      {
+        issues: [
+          {
+            key: 'P-1',
+            fields: {
+              summary: 'S',
+              fixVersions: [{ id: '12', name: '3.6.10-RC7' }],
+              resolution: { id: '1', name: '已解决' },
+            },
+          },
+        ],
+        total: 1,
+      },
+    ])
+    const client = createJiraClient(cloud, 'tok', fetchImpl)
+    const result = await client.search('project = P', 10, {
+      fields: ['fixVersions', 'resolution', 'fixVersions'],
+    })
+    const body = JSON.parse(String(inits[0]?.body)) as { fields: string[] }
+    expect(body.fields).toContain('fixVersions')
+    expect(body.fields).toContain('resolution')
+    expect(body.fields.filter((field) => field === 'fixVersions')).toHaveLength(1)
+    expect(result.issues[0]?.fields).toEqual({
+      fixVersions: [{ id: '12', name: '3.6.10-RC7' }],
+      resolution: { id: '1', name: '已解决' },
+    })
+  })
 })
 
 describe('createJiraClient.issue', () => {
@@ -281,6 +311,130 @@ describe('createJiraClient.issue', () => {
     expect(detail.description).toHaveLength(50)
     expect(detail.descriptionTruncated).toBe(true)
     expect(detail.descriptionTotalChars).toBe(300)
+  })
+
+  it('详情补齐 resolution / fixVersions / versions / priority / parent / subtasks / issuelinks 与账号标识', async () => {
+    const { fetchImpl } = serveComments(
+      {
+        key: 'P-9',
+        fields: {
+          summary: '详情',
+          status: { name: '已处理' },
+          assignee: { displayName: '张三', accountId: 'acc-1' },
+          reporter: { displayName: '李四', name: 'lisi' },
+          resolution: { name: '已解决' },
+          fixVersions: [{ name: '3.6.10-RC7' }],
+          versions: [{ name: '3.6.9' }],
+          priority: { name: 'P1' },
+          parent: { key: 'P-0', fields: { summary: '父单', status: { name: '进行中' } } },
+          subtasks: [{ key: 'P-10', fields: { summary: '子单', status: { name: '待办' } } }],
+          issuelinks: [
+            {
+              type: { name: 'Blocks' },
+              outwardIssue: { key: 'P-11', fields: { summary: '被阻塞', status: { name: '待办' } } },
+            },
+          ],
+          customfield_10010: 'custom-value',
+        },
+      },
+      [],
+    )
+    const client = createJiraClient(server, 'pat', fetchImpl)
+    const detail = await client.issue('P-9', {
+      comments: 0,
+      maxDescriptionChars: 100,
+      fields: ['customfield_10010'],
+    })
+    expect(detail.resolution).toBe('已解决')
+    expect(detail.fixVersions).toEqual(['3.6.10-RC7'])
+    expect(detail.versions).toEqual(['3.6.9'])
+    expect(detail.priority).toBe('P1')
+    expect(detail.assigneeId).toBe('acc-1')
+    expect(detail.reporterId).toBe('lisi')
+    expect(detail.parent).toEqual({ key: 'P-0', summary: '父单', status: '进行中' })
+    expect(detail.subtasks).toEqual([{ key: 'P-10', summary: '子单', status: '待办' }])
+    expect(detail.issuelinks).toEqual([
+      { type: 'Blocks', direction: 'outward', key: 'P-11', summary: '被阻塞', status: '待办' },
+    ])
+    expect(detail.issuelinksTotal).toBe(1)
+    expect(detail.fields).toEqual({ customfield_10010: 'custom-value' })
+  })
+})
+
+describe('createJiraClient 写与元数据', () => {
+  it('transitions 返回 id / 名称 / 目标状态与屏幕字段；屏幕字段为空是合法事实', async () => {
+    const { fetchImpl, urls } = capture([
+      {
+        transitions: [
+          { id: '5', name: '解决问题', to: { id: '6', name: '已处理' }, fields: {} },
+          {
+            id: '7',
+            name: '关闭',
+            to: { id: '8', name: '关闭' },
+            fields: { resolution: { name: '解决结果', required: true } },
+          },
+        ],
+      },
+    ])
+    const client = createJiraClient(server, 'pat', fetchImpl)
+    const transitions = await client.transitions('P-1')
+    expect(urls[0]).toContain('/rest/api/2/issue/P-1/transitions?expand=transitions.fields')
+    expect(transitions[0]).toMatchObject({
+      id: '5',
+      name: '解决问题',
+      to: { id: '6', name: '已处理' },
+      hasFieldScreen: false,
+      screenFields: [],
+    })
+    expect(transitions[1]).toMatchObject({
+      hasFieldScreen: true,
+      screenFields: [{ id: 'resolution', name: '解决结果', required: true }],
+    })
+  })
+
+  it('transition 一次发送 transition + fields 原生字段，不做 screenFields 预判', async () => {
+    const calls: { url: string; init: RequestInit }[] = []
+    const fetchImpl: FetchLike = async (url, init) => {
+      calls.push({ url, init })
+      return new Response(null, { status: 204 })
+    }
+    const client = createJiraClient(cloud, 'tok', fetchImpl)
+    await client.transition('P-1', '5', {
+      resolution: { name: '已解决' },
+      fixVersions: [{ name: '3.6.10-RC7' }],
+    })
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      transition: { id: '5' },
+      fields: { resolution: { name: '已解决' }, fixVersions: [{ name: '3.6.10-RC7' }] },
+    })
+  })
+
+  it('update 用 PUT 发 fields，versions 返回合法版本值', async () => {
+    const calls: { url: string; init: RequestInit }[] = []
+    const fetchImpl: FetchLike = async (url, init) => {
+      calls.push({ url, init })
+      if (url.includes('/project/P/versions')) {
+        return new Response(
+          JSON.stringify([
+            { id: '12', name: '3.6.10-RC7', released: false, releaseDate: '2026-12-31' },
+            { id: '11', name: '3.6.9', released: true },
+          ]),
+          { status: 200 },
+        )
+      }
+      return new Response(null, { status: 204 })
+    }
+    const client = createJiraClient(cloud, 'tok', fetchImpl)
+    await client.update('P-1', { fixVersions: [{ name: '3.6.10-RC7' }] })
+    expect(calls[0]?.init.method).toBe('PUT')
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      fields: { fixVersions: [{ name: '3.6.10-RC7' }] },
+    })
+    await expect(client.versions('P')).resolves.toEqual([
+      { id: '12', name: '3.6.10-RC7', released: false, releaseDate: '2026-12-31' },
+      { id: '11', name: '3.6.9', released: true },
+    ])
   })
 })
 

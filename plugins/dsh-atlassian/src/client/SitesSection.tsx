@@ -40,6 +40,7 @@ interface FormState {
   jiraToken: string
   confluenceToken: string
   default: boolean
+  allowWrites: boolean
 }
 
 interface FormErrors {
@@ -95,6 +96,7 @@ function draftOf(state: FormState): SiteDraft {
     const authors = parseAuthors(state.commentExcludeAuthors)
     if (authors.length > 0) draft.commentExcludeAuthors = authors
     if (state.default) draft.default = true
+    if (state.allowWrites) draft.allowWrites = true
     return draft
   }
   const draft: SiteDraft = {
@@ -110,6 +112,7 @@ function draftOf(state: FormState): SiteDraft {
   const authors = parseAuthors(state.commentExcludeAuthors)
   if (authors.length > 0) draft.commentExcludeAuthors = authors
   if (state.default) draft.default = true
+  if (state.allowWrites) draft.allowWrites = true
   return draft
 }
 
@@ -133,6 +136,7 @@ function draftOfView(site: SiteView): SiteDraft {
     workspaces: site.workspaces,
     commentExcludeAuthors: site.commentExcludeAuthors,
     default: site.default,
+    allowWrites: site.allowWrites,
   }
 }
 
@@ -269,6 +273,7 @@ function SiteCard(props: {
           <span className={styles.badges}>
             <Pill text={site.kind === 'cloud' ? t('site.kindCloud') : t('site.kindServer')} />
             {site.default === true ? <Pill text={t('site.defaultBadge')} tone="brand" /> : null}
+            {site.allowWrites === true ? <Pill text={t('site.writesBadge')} tone="warn" /> : null}
             {site.kind === 'cloud' ? (
               <TokenPill
                 state={site.token}
@@ -404,6 +409,7 @@ function SiteForm(props: {
     jiraToken: '',
     confluenceToken: '',
     default: initial.default === true,
+    allowWrites: initial.allowWrites === true,
   })
   const [errors, setErrors] = useState<FormErrors>({})
   const patch = (partial: Partial<FormState>): void => setForm({ ...form, ...partial })
@@ -635,6 +641,15 @@ function SiteForm(props: {
           onChange={(checked) => patch({ default: checked })}
         />
         <p className={styles.hint}>{t('form.defaultHint')}</p>
+      </div>
+      <div className={styles.full}>
+        <Checkbox
+          checked={form.allowWrites}
+          disabled={busy}
+          label={t('form.allowWrites')}
+          onChange={(checked) => patch({ allowWrites: checked })}
+        />
+        <p className={styles.hint}>{t('form.allowWritesHint')}</p>
       </div>
       <div className={styles.formActions}>
         <Button variant="primary" type="submit" disabled={busy}>

@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-tools'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { createGatedTools } from '@dsh-plugins/shared/tools'
@@ -10,6 +11,7 @@ import { createJiraClient } from './jira'
 import { registerCommands } from './commands'
 import { buildTools } from './tools'
 import { createSitesManager, validateSiteDraft, type SitesManager } from './sites'
+import { needsHostApproval } from './write-safety'
 import {
   API_HEADER,
   confluenceProductOf,
@@ -33,7 +35,7 @@ export const inject: string[] = ['credentials', 'tools', 'agents', 'commands', '
 
 /**
  * Atlassian 集成的 host half：多站点配置（本插件行 config）+ 凭据（宿主凭据库，
- * 引用名可回落环境变量），注册五个只读模型工具与 /jira、/conf 两个斜杠命令，
+ * 引用名可回落环境变量），注册读取与受控写工具以及 /jira、/conf 两个斜杠命令，
  * 另挂六条设置面板路由（sites / cwd 桥 / save / delete / clear-token / test）。
  * 所有读写均为现读现解析，不在进程里长期持有 token。
  */
@@ -42,7 +44,7 @@ export async function apply(ctx: Context): Promise<void> {
   await sites.refresh()
 
   // 0.3.0 移除 register(tool, { when })：没有任何站点配好凭据的 Agent 看不到这
-  // 五个工具；站点集合变化（保存 / 删除 / 清凭据，内部均已 refresh）后由路由
+  // 组工具；站点集合变化（保存 / 删除 / 清凭据，内部均已 refresh）后由路由
   // 调 syncAll 重算，Agent 创建与预设切换由 provider 自行重算。
   const { syncAll: syncAllAgents } = createGatedTools(
     ctx,
@@ -50,6 +52,22 @@ export async function apply(ctx: Context): Promise<void> {
     () => sites.usableCount() > 0,
     'dsh-atlassian: read tools',
   )
+
+  // 写工具执行前的人工审批：dryRun 不触发，只有带有效 confirmation 的真实写调用才弹。
+  // 站点 allowWrites 与摘要校验仍在工具体里；这里把「模型自律」变成宿主约束。
+  ctx.effect(() => {
+    return ctx.on('tools/pre-execute', async (exec, next) => {
+      if (!needsHostApproval(exec.name, exec.arguments)) return next()
+      return {
+        kind: 'ask',
+        reason: `Atlassian write operation: ${exec.name}`,
+        displayReason: {
+          en: `Allow this Atlassian write operation? (${exec.name})`,
+          zh: `允许执行这次 Atlassian 写操作吗？(${exec.name})`,
+        },
+      }
+    })
+  }, 'dsh-atlassian: write approval')
 
   ctx.effect(() => {
     registerCommands(ctx, sites)

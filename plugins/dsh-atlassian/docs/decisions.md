@@ -8,3 +8,6 @@
 - 多站点歧义 fail explicitly：未指明 `site` 且工作区与项目键都未唯一命中且无默认站点时，报错并列出可选站点名，不要改成猜第一个；`projects` 键只有唯一命中才自动选站，歧义一律回落默认站点或报错（选站顺序见 [spec.md](spec.md)「站点与凭据模型」）。
 - 命令 handler 禁止网络调用：它是人类直达通道，不是模型代理（强制约定见 [spec.md](spec.md)「强制约定」）；校验输入后组织一句提示经 `agent.steer()` 提交，查询与展示全部由模型用工具完成。
 - 正文转换降级不做无损往返：复杂 Confluence 宏（嵌套表格、面板宏等）与未识别的 ADF 节点回退文本提取——读取场景要的是可读正文，不是无损往返（转换行为见 [spec.md](spec.md)「结构导览」`src/markup.ts`）。
+- 写操作采用三层护栏：站点 `allowWrites`（默认关闭）、`dryRun` 预览摘要绑定精确请求、宿主人审 `tools/pre-execute` 的 `ask`。摘要只证明同一请求，不能替代用户同意。
+- 写工具命名对齐 mcp-atlassian（`jira_get_transitions` / `jira_transition_issue` / `jira_update_issue` / `jira_add_comment`），便于手册在 ZCode 与 DSH 共用；`jira_get_issue` 补齐流转后可核对的关键字段。
+- 写方向转换只承诺常用 Markdown 子集，不追求无损往返；未识别语法按普通文本发送，未闭合代码块显式失败（取舍同读取方向）。

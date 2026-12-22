@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-atlassian",
   "version": "0.1.0",
-  "description": "Jira & Confluence integration for DeepSeek Harness: multi-site REST access with read tools, /jira and /conf commands, site panel, and tool cards.",
+  "description": "Jira & Confluence integration for DeepSeek Harness: multi-site REST access with read tools, controlled Jira write tools and a same-origin REST escape hatch, /jira and /conf commands, site panel, and tool cards.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",

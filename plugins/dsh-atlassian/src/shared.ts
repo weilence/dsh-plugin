@@ -50,6 +50,11 @@ export interface SiteDraft {
   commentExcludeAuthors?: string[]
   /** 多站点时的缺省站点；全表至多一个为 true。 */
   default?: boolean
+  /**
+   * 是否允许模型执行写操作。缺省关闭；关闭时只读工具照常可用，
+   * 所有写工具与 rest 逃生口的写方法都在发送前拒绝。
+   */
+  allowWrites?: boolean
 }
 
 /** 单产品的连接事实：地址已按 kind 归一（cloud 两产品同根），凭据由调用方按产品解析。 */
@@ -151,8 +156,15 @@ export interface TestResponse {
 export const TOOL_JIRA_SEARCH = 'jira_search'
 export const TOOL_JIRA_GET_ISSUE = 'jira_get_issue'
 export const TOOL_JIRA_GET_ATTACHMENT = 'jira_get_attachment'
+export const TOOL_JIRA_GET_TRANSITIONS = 'jira_get_transitions'
+export const TOOL_JIRA_TRANSITION_ISSUE = 'jira_transition_issue'
+export const TOOL_JIRA_UPDATE_ISSUE = 'jira_update_issue'
+export const TOOL_JIRA_ADD_COMMENT = 'jira_add_comment'
+export const TOOL_JIRA_GET_VERSIONS = 'jira_get_versions'
+export const TOOL_JIRA_REQUEST = 'jira_request'
 export const TOOL_CONF_SEARCH = 'confluence_search'
 export const TOOL_CONF_GET_PAGE = 'confluence_get_page'
+export const TOOL_CONF_REQUEST = 'confluence_request'
 
 export const COMMAND_JIRA = 'jira'
 export const COMMAND_CONF = 'conf'

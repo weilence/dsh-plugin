@@ -46,6 +46,15 @@ interface JiraAttachmentMeta {
   filename: string
 }
 
+interface AtlassianActionMeta {
+  kind: 'atlassian-action'
+  title: string
+  state?: string
+  status?: string
+  url?: string
+  facts?: string[]
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
@@ -130,6 +139,22 @@ function asAttachmentMeta(meta: unknown): JiraAttachmentMeta | null {
     site: optional(record, 'site'),
     id: record['id'],
     filename: record['filename'],
+  }
+}
+
+function asActionMeta(meta: unknown): AtlassianActionMeta | null {
+  const record = metaOfKind(meta, 'atlassian-action')
+  if (record === null || typeof record['title'] !== 'string') return null
+  const facts = Array.isArray(record['facts'])
+    ? record['facts'].filter((fact): fact is string => typeof fact === 'string' && fact !== '')
+    : []
+  return {
+    kind: 'atlassian-action',
+    title: record['title'],
+    state: optional(record, 'state'),
+    status: optional(record, 'status'),
+    url: optional(record, 'url'),
+    ...(facts.length === 0 ? {} : { facts }),
   }
 }
 
@@ -283,6 +308,21 @@ export function JiraAttachmentCard(props: ToolCallViewProps): ReactNode {
           : clip(meta.filename, 60) + (meta.site === undefined ? '' : ` · ${meta.site}`)
       }
       link={undefined}
+      failed={props.block.isError || meta === null}
+    />
+  )
+}
+
+/** 写操作、预览与新增列表工具的通用卡片：事实全部来自 presentationMeta。 */
+export function AtlassianActionCard(props: ToolCallViewProps): ReactNode {
+  if (props.phase !== 'result') return <PendingRow toolCallViewProps={props} />
+  const meta = asActionMeta(props.block.meta)
+  return (
+    <SettledCard
+      toolCallViewProps={props}
+      title={meta === null ? argsTitle(callRaw(props)) || 'atlassian action' : meta.title}
+      link={meta?.url}
+      status={meta?.status ?? meta?.state}
       failed={props.block.isError || meta === null}
     />
   )

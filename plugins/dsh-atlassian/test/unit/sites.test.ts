@@ -66,6 +66,12 @@ describe('validateSiteDraft', () => {
     expect(validateSiteDraft({ ...cloudSite }).default).toBeUndefined()
   })
 
+  it('allowWrites 默认不落字段；显式 true 才开启，非布尔值拒绝', () => {
+    expect(validateSiteDraft({ ...cloudSite, allowWrites: false }).allowWrites).toBeUndefined()
+    expect(validateSiteDraft({ ...cloudSite, allowWrites: true }).allowWrites).toBe(true)
+    expect(() => validateSiteDraft({ ...cloudSite, allowWrites: 'yes' })).toThrow(/allowWrites/)
+  })
+
   it('非法输入逐项拒绝（cloud）', () => {
     expect(() => validateSiteDraft(null)).toThrow(/对象/)
     expect(() => validateSiteDraft({ ...cloudSite, name: 'Acme' })).toThrow(/站点名/)

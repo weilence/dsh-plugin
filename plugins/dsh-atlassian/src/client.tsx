@@ -11,14 +11,22 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import { ResidentNoticeSlotEntry } from '@dsh-plugins/client-ui'
 import {
   TOOL_CONF_GET_PAGE,
+  TOOL_CONF_REQUEST,
   TOOL_CONF_SEARCH,
+  TOOL_JIRA_ADD_COMMENT,
   TOOL_JIRA_GET_ATTACHMENT,
   TOOL_JIRA_GET_ISSUE,
+  TOOL_JIRA_GET_TRANSITIONS,
+  TOOL_JIRA_GET_VERSIONS,
+  TOOL_JIRA_REQUEST,
   TOOL_JIRA_SEARCH,
+  TOOL_JIRA_TRANSITION_ISSUE,
+  TOOL_JIRA_UPDATE_ISSUE,
 } from './shared'
 import { AtlassianStore } from './client/store'
 import { SitesSection, type AtlassianSectionInjected } from './client/SitesSection'
 import {
+  AtlassianActionCard,
   ConfPageCard,
   ConfSearchCard,
   JiraAttachmentCard,
@@ -75,13 +83,21 @@ export function apply(ctx: ClientContext): void {
     )
   })
 
-  // 工具卡片按 wire 名分发：五个只读工具各占一个 keyed 视图，未注册名回落宿主通用卡。
+  // 工具卡片按 wire 名分发：原五个只读各有专用视图，新增的动作/列表共用一张；
+  // 未注册名回落宿主通用卡。
   const toolViews = [
     [TOOL_JIRA_SEARCH, JiraSearchCard],
     [TOOL_JIRA_GET_ISSUE, JiraIssueCard],
     [TOOL_JIRA_GET_ATTACHMENT, JiraAttachmentCard],
     [TOOL_CONF_SEARCH, ConfSearchCard],
     [TOOL_CONF_GET_PAGE, ConfPageCard],
+    [TOOL_JIRA_GET_TRANSITIONS, AtlassianActionCard],
+    [TOOL_JIRA_GET_VERSIONS, AtlassianActionCard],
+    [TOOL_JIRA_REQUEST, AtlassianActionCard],
+    [TOOL_CONF_REQUEST, AtlassianActionCard],
+    [TOOL_JIRA_ADD_COMMENT, AtlassianActionCard],
+    [TOOL_JIRA_TRANSITION_ISSUE, AtlassianActionCard],
+    [TOOL_JIRA_UPDATE_ISSUE, AtlassianActionCard],
   ] as const
   for (const [key, component] of toolViews) {
     ctx.slots.inject('tool.call.toolview', () =>

@@ -4,21 +4,23 @@
 
 ## 运行方式
 
-- 单测：`pnpm --filter @weilence/dsh-atlassian test`（128 例）。
+- 单测：`pnpm --filter @weilence/dsh-atlassian test`（156 例）。
 - 集成测试手动执行：`pnpm --filter @weilence/dsh-atlassian test:integration`。
 
 ## 单测覆盖
 
 - markup：转换与截断。
+- markdown：写方向 Markdown → ADF / wiki markup（标题、列表、引用、代码块、行内标记）；未闭合围栏显式失败。
+- write-safety：URL 归一化与同源 / base path / 编码路径拦截、请求体上限、`allowWrites`、摘要绑定与键序稳定、宿主审批判定。
 - commands：命令语法与 steer 文本。
 - sites：凭据引用派生（cloud / server 两套）。
 - 草稿校验：按 kind 分形（交叉字段拒绝、评论过滤名单归一）；`chooseSite` 选站顺序（工作区 / 项目键 / 默认）与 manager 的 cwd 状态。
-- rest：认证头与错误映射（ProductSite 入参）。
+- rest：认证头与错误映射（ProductSite 入参）、Jira `errors` 字段级原文、204 空响应、通用请求 32 KiB 截断。
 - attachments：附件缓存层——文件名消毒 / id 前缀路径 / tmp+rename 落盘。
-- jira / confluence client：假 fetch 捕获 URL / init / 响应；jira 评论用分页感知假 fetch 模拟 `orderBy` / `startAt` 语义；附件元数据与二进制下载断言认证头。
-- tools execute：假 deps + stubGlobal fetch——产物 lossless、meta 形状、产物对 output schema 的形状走查与 hint 传参、过滤名单合并、附件下载落盘到注入根目录与超限拒绝。
+- jira / confluence client：假 fetch 捕获 URL / init / 响应；jira 评论用分页感知假 fetch 模拟 `orderBy` / `startAt` 语义；附件元数据与二进制下载断言认证头；附加 fields、详情新字段、transitions、versions、transition / update 写请求。
+- tools execute：假 deps + stubGlobal fetch——产物 lossless、meta 形状、全部 P0 工具产物对 output schema 的形状走查与 hint 传参、过滤名单合并、附件下载落盘到注入根目录与超限拒绝；写开关、dryRun 不发网、摘要不匹配拒绝、同摘要执行 PUT/POST 并重查、评论 ADF/wiki 分支、通用 GET 与跨源拒绝。
 - store：mock api 模块，含 workspaceCwd 随附。
-- host 六路由：假 ctx / credentials / configEditor 全链路 + 信任边界 + cwd 桥 + server 双凭据写入与按产品清除 + 过滤名单落盘 + 改名迁移凭据（未重填迁两份 / 重填只清旧引用）。
+- host 六路由：假 ctx / credentials / configEditor 全链路 + 信任边界 + cwd 桥 + server 双凭据写入与按产品清除 + 过滤名单落盘 + 改名迁移凭据（未重填迁两份 / 重填只清旧引用） + `tools/pre-execute` 只对真实写弹 `ask`。
 
 ## 集成测试
 

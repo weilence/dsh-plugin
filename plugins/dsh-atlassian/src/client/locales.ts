@@ -30,6 +30,7 @@ export const zh = {
   'site.kindCloud': 'Cloud',
   'site.kindServer': 'Server / DC',
   'site.defaultBadge': '默认',
+  'site.writesBadge': '允许写入',
   'site.workspacesBadge': '工作区 ×{count}',
   'site.commentFilterBadge': '评论过滤 ×{count}',
   'site.tokenConfigured': 'token 已配置',
@@ -76,6 +77,9 @@ export const zh = {
   'form.tokenConfluenceStored': '已保存（不回显）；留空保持不变',
   'form.default': '设为默认站点',
   'form.defaultHint': '多站点时，工作区与项目键都未唯一命中的调用落到默认站点',
+  'form.allowWrites': '允许写操作',
+  'form.allowWritesHint':
+    '默认关闭。开启后模型才能调用评论、流转、改字段与 REST 写请求；每次真实写入还会弹出宿主审批',
 
   'validate.name': '站点名需匹配 ^[a-z0-9][a-z0-9-]{0,31}$，如 acme',
   'validate.duplicate': '站点名「{name}」已存在',
@@ -127,6 +131,7 @@ export const en: { [Key in AtlassianKey]: string } = {
   'site.kindCloud': 'Cloud',
   'site.kindServer': 'Server / DC',
   'site.defaultBadge': 'Default',
+  'site.writesBadge': 'Writes enabled',
   'site.workspacesBadge': '{count} workspace(s)',
   'site.commentFilterBadge': '{count} filter(s)',
   'site.tokenConfigured': 'token configured',
@@ -177,6 +182,9 @@ export const en: { [Key in AtlassianKey]: string } = {
   'form.tokenConfluenceStored': 'Stored (not echoed); leave empty to keep',
   'form.default': 'Set as default site',
   'form.defaultHint': 'Calls matching no workspace and no project key land here in multi-site setups',
+  'form.allowWrites': 'Allow writes',
+  'form.allowWritesHint':
+    'Off by default. Enables comments, transitions, field updates and REST writes for this site; every real write also requires host approval',
 
   'validate.name': 'Site name must match ^[a-z0-9][a-z0-9-]{0,31}$, e.g. acme',
   'validate.duplicate': 'Site name "{name}" already exists',

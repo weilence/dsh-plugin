@@ -7,11 +7,15 @@
 - Jira Cloud 搜索走新端点 `/rest/api/3/search/jql`（旧 `/search` 已被 Atlassian 移除），且不保证返回 `total`——截断判定在 total 缺席时改看 `nextPageToken`。
 - Jira 评论端点默认最旧在前，且没有按作者过滤的服务端参数——只能用 `orderBy=-created` 从最新往回逐页扫描（`startAt` 翻页、扫描上限 200 条防机器人刷屏拖垮），排除名单在扫描时过滤。
 - Confluence 检索必须 v1（`/rest/api/search`，cloud 带 `/wiki`）——v2 尚无等价检索面。
+- Jira 流转列表的 `fields`（含 `expand=transitions.fields`）只是屏幕配置提示，不能当作 POST 可否带字段的依据；实测列表为空时带 `fields` 的 POST 仍可 204 生效。不要因 `hasFieldScreen: false` 拒绝请求。
+- Jira 字段级错误在响应 `errors` 映射（如 `Field 'resolution' cannot be set. It is not on the appropriate screen`），不在 `errorMessages`；`statusError` 必须把两者原文透出。
+- Jira 的流转（204）与字段更新（204）成功时没有 JSON 体：REST 层不能对空 body 直接 `response.json()`；否则成功写会被误报告成解析失败。
+- Jira Cloud ADF 与 Server wiki markup 是写方向的两套正文；`jira_add_comment` 必须按 `site.kind` 分支，不能把 ADF 发给 Server。
 
 ## schema 与产物链路
 
 - 宿主统一 schema DSL 的 object 节点**必须显式 `additionalProperties`**；`required` 编写时是每个属性上的注解，defineTool 归一化后在 output.schema 里变成键名数组；产物类型由 schema 推断，execute 返回 `JSON.parse(JSON.stringify(x))` 的 any 恰好对齐推断与 JsonValue 双重要求。
-- 宿主管道对工具产物按 output schema **强校验**，缺字段整个调用直接失败（事故记录：`missing required property "value.site"` 即 jira `issue()` 曾漏 `site`）；client 五个方法的返回值必须逐字段满足 schema；tools 单测的形状走查器是防漂移护栏，新增工具必须把 execute 产物纳进去。
+- 宿主管道对工具产物按 output schema **强校验**，缺字段整个调用直接失败（事故记录：`missing required property "value.site"` 即 jira `issue()` 曾漏 `site`）；client 的返回值必须逐字段满足 schema；tools 单测的形状走查器是防漂移护栏，新增工具必须把 execute 产物纳进去。
 
 ## 易错点与禁止事项
 
@@ -21,6 +25,10 @@
 - `agent.steer(createUserMessage({ content, source: { kind: 'user' } }))` 是命令提交模型的唯一通道（`dsh-plan-mode` 先例）；`agent.inject` 不唤醒 agent。
 - 命令 handler 禁止网络调用（强制约定见 [spec.md](spec.md)「强制约定」，取舍理由见 [decisions.md](decisions.md)）。
 - 附件下载链路易漏点：`issue()` 的 fields 要显式带 `attachment`（同 description 的裁剪语义）；附件 id 无项目键线索，多站点时 `site` 参数要显式传（fail explicitly）。
+- 写请求的安全边界不能靠模型自律：`allowWrites` 缺省关闭、非 GET 必须先 `dryRun` 拿 `confirmation`、执行前再重算摘要并挂宿主 `ask`。只校验摘要只能证明「预览过同一请求」，不能证明「用户批准过」，所以三层都要在。
+- `confirmation` 必须绑定站点、baseUrl、方法、归一化 path 与 body；别只哈希 body，否则能预览一个请求、执行另一个路径。path 用 URL 归一化后再检查 origin / base path，并额外检查解码后的路径防止 `%2e%2e` 越过上下文路径。
+- 写成功后的读回失败（如缺读权限）不等于写失败：必须显式返回 `verificationError` 并说明写已成功，否则模型会重试造成重复写入。
+- 站点开关的 UI 只在 `allowWrites === true` 时落字段；不要往 `SiteDraft` 里落 `allowWrites: false`，避免与「未配置＝关闭」双口径。
 - 工作区关联的 cwd 依赖 Web 客户端上报，勿改成猜进程 cwd——与 dsh-mcp 工作区档同前提（客户端未连时的回落行为见 [spec.md](spec.md)「站点与凭据模型」）。
 - 「测试连接」与工具走同一 client 构造（入参已归一的 `ProductSite`），别在路由里单独拼 URL；Server / DC 两个应用的令牌不通用，别跨产品复用。
 - 卡片要加固定文案必须引入 locale seat 并同步 zh / en——现状是零固定文案（取舍见 [decisions.md](decisions.md)；词典机制见仓库根 [docs/i18n.md](../../../docs/i18n.md)）。

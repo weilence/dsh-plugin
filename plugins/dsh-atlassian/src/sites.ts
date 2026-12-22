@@ -169,6 +169,10 @@ export function validateSiteDraft(raw: unknown): SiteDraft {
     if (typeof raw_['default'] !== 'boolean') throw new HttpError(400, 'default 必须是布尔值')
     if (raw_['default'] === true) site.default = true
   }
+  if (raw_['allowWrites'] !== undefined) {
+    if (typeof raw_['allowWrites'] !== 'boolean') throw new HttpError(400, 'allowWrites 必须是布尔值')
+    if (raw_['allowWrites'] === true) site.allowWrites = true
+  }
   // kind 分支已保证对应地址存在（cloud 的 atlassianUrl / server 的 jiraUrl + confluenceUrl）。
   return site as SiteDraft
 }

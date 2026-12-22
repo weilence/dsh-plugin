@@ -48,6 +48,7 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
   const commands: { name: string }[] = []
   // AgentToolRegistry.set 以对象身份为 Agent 记名，假 Agent 即可驱动门控断言。
   const agents: object[] = [{ id: 'test-agent' }]
+  const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
   const rowConfig: Record<string, unknown> = { sites: initialSites }
   const entry = { options: { id: ROW_ID, name: '@weilence/dsh-atlassian' } }
   const creds = new Map<string, string>(Object.entries(initialTokens))
@@ -72,7 +73,12 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
         registry = included
       },
     },
-    on: (_event: string, _handler: unknown) => () => {},
+    on: (event: string, handler: (...args: unknown[]) => unknown) => {
+      const list = handlers.get(event) ?? []
+      list.push(handler)
+      handlers.set(event, list)
+      return () => {}
+    },
     agents: {
       list: () => agents,
       get: () => undefined,
@@ -155,6 +161,7 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
     creds,
     setCalls,
     unsetCalls,
+    handlers,
   }
 }
 
@@ -182,7 +189,7 @@ beforeEach(() => {
 })
 
 describe('apply 装配', () => {
-  it('注册五个工具（经 AgentToolRegistry 门控）与 jira/conf 两个命令', async () => {
+  it('注册 P0 工具（经 AgentToolRegistry 门控）与 jira/conf 两个命令', async () => {
     const made = await harness([seedSite], { ATLASSIAN_ACME_TOKEN: 'tok' })
     expect(
       made.registry
@@ -191,10 +198,17 @@ describe('apply 装配', () => {
         .sort(),
     ).toEqual([
       'confluence_get_page',
+      'confluence_request',
       'confluence_search',
+      'jira_add_comment',
       'jira_get_attachment',
       'jira_get_issue',
+      'jira_get_transitions',
+      'jira_get_versions',
+      'jira_request',
       'jira_search',
+      'jira_transition_issue',
+      'jira_update_issue',
     ])
     expect(made.registry?.get('jira_search', made.agent)).toBeDefined()
     expect(made.commands.map((command) => command.name).sort()).toEqual(['conf', 'jira'])
@@ -203,6 +217,32 @@ describe('apply 装配', () => {
   it('没有任何站点可用时 Agent 看不到工具', async () => {
     const made = await harness([seedSite])
     expect(made.registry?.get('jira_search', made.agent)).toBeUndefined()
+  })
+
+  it('tools/pre-execute 只对带 confirmation 的非 dryRun 写调用 ask；预览/GET 走 next', async () => {
+    const made = await harness([seedSite], { ATLASSIAN_ACME_TOKEN: 'tok' })
+    const handler = made.handlers.get('tools/pre-execute')?.[0]
+    expect(handler).toBeTypeOf('function')
+    const next = vi.fn(async () => ({ kind: 'allow' }))
+    const ask = await handler?.(
+      { name: 'jira_update_issue', arguments: { key: 'P-1', fields: {}, confirm: 'abc' } },
+      next,
+    )
+    expect(ask).toMatchObject({ kind: 'ask' })
+    expect(next).not.toHaveBeenCalled()
+
+    const preview = await handler?.(
+      { name: 'jira_update_issue', arguments: { key: 'P-1', fields: {}, dryRun: true } },
+      next,
+    )
+    expect(preview).toEqual({ kind: 'allow' })
+    expect(next).toHaveBeenCalledTimes(1)
+
+    await handler?.(
+      { name: 'jira_request', arguments: { method: 'GET', path: '/rest/api/3/serverInfo' } },
+      next,
+    )
+    expect(next).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -74,6 +74,44 @@ describe('createRestClient', () => {
     await expect(rest2.get('/x')).rejects.toThrow(/速率受限/)
   })
 
+  it('Jira 字段级 errors 原文透传，不被 errorMessages 的优先级吞掉', async () => {
+    const deny: FetchLike = async () =>
+      new Response(
+        JSON.stringify({
+          errorMessages: [],
+          errors: { resolution: "Field 'resolution' cannot be set. It is not on the appropriate screen" },
+        }),
+        { status: 400 },
+      )
+    const rest = createRestClient(server, 't', deny)
+    await expect(rest.put('/rest/api/2/issue/P-1', { fields: {} })).rejects.toThrow(
+      /Field 'resolution' cannot be set\. It is not on the appropriate screen/,
+    )
+  })
+
+  it('204 空响应可正常返回 undefined', async () => {
+    const rest = createRestClient(server, 't', async () => new Response(null, { status: 204 }))
+    await expect(
+      rest.post('/rest/api/2/issue/P-1/transitions', { transition: { id: '5' } }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('通用请求返回状态与有界原文，超过 32 KiB 标记截断', async () => {
+    const rest = createRestClient(
+      server,
+      't',
+      async () =>
+        new Response('x'.repeat(40 * 1024), {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+    )
+    const result = await rest.request('GET', '/rest/api/2/x')
+    expect(result.status).toBe(200)
+    expect(result.truncated).toBe(true)
+    expect(result.text.length).toBeLessThanOrEqual(32 * 1024)
+  })
+
   it('调用方取消原样抛出（不包装成 HttpError）', async () => {
     const controller = new AbortController()
     const slow: FetchLike = (_url, init) =>

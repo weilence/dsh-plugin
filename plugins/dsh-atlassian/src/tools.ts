@@ -1,9 +1,9 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { defaultAttachmentsRoot, saveAttachment } from './attachments'
 import { createConfluenceClient } from './confluence'
 import { createJiraClient } from './jira'
 import type { SitesManager } from './sites'
+import { buildWriteTools } from './write-tools'
 import {
   confluenceProductOf,
   jiraProductOf,
@@ -11,6 +11,8 @@ import {
   TOOL_CONF_SEARCH,
   TOOL_JIRA_GET_ATTACHMENT,
   TOOL_JIRA_GET_ISSUE,
+  TOOL_JIRA_GET_TRANSITIONS,
+  TOOL_JIRA_GET_VERSIONS,
   TOOL_JIRA_SEARCH,
   type SiteDraft,
 } from './shared'
@@ -39,6 +41,7 @@ const PAGE_CHARS_MIN = 2_000
 const PAGE_CHARS_MAX = 50_000
 /** 单附件下载上限：防误下巨档拖垮调用与磁盘。 */
 const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+const EXTRA_FIELDS_MAX = 50
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
 
@@ -54,14 +57,28 @@ const sizeOf = (bytes: number): string => {
 
 // 工具产物进入宿主管道前须是 lossless JSON：可选字段经一次 JSON 往返剔除
 // undefined；JSON.parse 的 any 恰好同时满足 schema 推断产物与 JsonValue。
-const lossless = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value))
+const lossless = (value: unknown) => JSON.parse(JSON.stringify(value))
+
+/** 调用方附加字段的轻校验：字段 id 只允许字母数字 / _ / . / -，去重后限 50 个。 */
+function parseFieldList(value: readonly string[] | undefined): string[] {
+  if (value === undefined) return []
+  const fields = [...new Set(value.map((item) => item.trim()).filter((item) => item !== ''))]
+  if (fields.length > EXTRA_FIELDS_MAX) {
+    throw new Error(`fields 最多 ${EXTRA_FIELDS_MAX} 个`)
+  }
+  const invalid = fields.find((field) => !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(field))
+  if (invalid !== undefined) {
+    throw new Error(`字段 id「${invalid}」不合法：只允许字母、数字、下划线、点和连字符`)
+  }
+  return fields
+}
 
 export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
   const attachmentsRoot = options.attachmentsRoot ?? defaultAttachmentsRoot()
   const jiraSearch = defineTool({
     name: TOOL_JIRA_SEARCH,
     description:
-      '用 JQL 检索 Jira 工单，返回 key、标题、状态、负责人等摘要与浏览器链接。读取单个工单用 jira_get_issue。',
+      '用 JQL 检索 Jira 工单，返回 key、标题、状态、负责人等摘要与浏览器链接。可用 fields 追加 fixVersions、resolution 等原始字段；读取单个工单用 jira_get_issue。',
     parameters: {
       jql: {
         type: 'string',
@@ -74,6 +91,12 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
           '站点名（插件详情页配置的站点名）；缺省时按 JQL 里的项目键自动匹配唯一站点，再落默认站点或唯一站点',
       },
       limit: { type: 'integer', description: `返回条数上限（1-${JIRA_SEARCH_LIMIT_MAX}，缺省 15）` },
+      fields: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          "附加返回的 Jira 字段 id 数组（如 ['fixVersions','resolution']），最多 50 个；摘要默认字段始终会取，附加字段在各 issue 的 fields 映射中返回",
+      },
     },
     output: {
       schema: {
@@ -96,7 +119,10 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
                 type: { type: 'string' },
                 status: { type: 'string' },
                 assignee: { type: 'string' },
+                reporter: { type: 'string' },
                 updated: { type: 'string' },
+                fields: { type: 'object', additionalProperties: true },
+                fieldsTruncated: { type: 'boolean' },
               },
             },
           },
@@ -121,13 +147,15 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
       const token = await deps.jiraTokenOf(site)
       const client = createJiraClient(jiraProductOf(site), token)
       const limit = clamp(args.limit ?? 15, 1, JIRA_SEARCH_LIMIT_MAX)
-      return JSON.parse(JSON.stringify(await client.search(args.jql, limit, exec.signal)))
+      const fields = parseFieldList(args.fields)
+      return JSON.parse(JSON.stringify(await client.search(args.jql, limit, { fields, signal: exec.signal })))
     },
   })
 
   const jiraGetIssue = defineTool({
     name: TOOL_JIRA_GET_ISSUE,
-    description: '读取单个 Jira 工单：标题、状态、负责人、描述（markdown 化）与最近评论、浏览器链接。',
+    description:
+      '读取单个 Jira 工单：标题、状态、负责人、描述（markdown 化）与最近评论、浏览器链接；并带 resolution、fixVersions、影响版本、priority、parent/subtasks/issuelinks 与 assignee/reporter 标识。',
     parameters: {
       key: { type: 'string', required: true, description: '工单号，如 PROJ-123' },
       site: {
@@ -141,6 +169,12 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
         items: { type: 'string' },
         description:
           '临时追加排除的评论作者（displayName 大小写不敏感子串匹配），与站点配置的评论过滤名单合并',
+      },
+      fields: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          "附加返回的 Jira 字段 id 数组（如 ['customfield_10010']）；原始值进产物的 fields 映射，可用来核对未内建的字段",
       },
     },
     output: {
@@ -188,9 +222,63 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
           type: { type: 'string' },
           status: { type: 'string' },
           assignee: { type: 'string' },
+          assigneeId: { type: 'string' },
           reporter: { type: 'string' },
+          reporterId: { type: 'string' },
           created: { type: 'string' },
           updated: { type: 'string' },
+          resolution: { type: 'string' },
+          fixVersions: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+          },
+          versions: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+          },
+          priority: { type: 'string' },
+          parent: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              key: { type: 'string', required: true },
+              summary: { type: 'string' },
+              status: { type: 'string' },
+            },
+          },
+          subtasks: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                key: { type: 'string', required: true },
+                summary: { type: 'string' },
+                status: { type: 'string' },
+              },
+            },
+          },
+          issuelinks: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                type: { type: 'string', required: true },
+                direction: { type: 'string', enum: ['inward', 'outward'], required: true },
+                key: { type: 'string', required: true },
+                summary: { type: 'string' },
+                status: { type: 'string' },
+              },
+            },
+          },
+          issuelinksTotal: { type: 'integer', required: true },
+          fields: { type: 'object', additionalProperties: true },
+          fieldsTruncated: { type: 'boolean' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderJiraIssue(value) }],
@@ -214,13 +302,19 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
       const token = await deps.jiraTokenOf(site)
       const client = createJiraClient(jiraProductOf(site), token)
       const comments = clamp(args.comments ?? DEFAULT_ISSUE_COMMENTS, 0, 20)
+      const fields = parseFieldList(args.fields)
       // 站点配置的过滤名单是常设事实，调用参数临时追加：合并后交给 client 在扫描时过滤。
       const excludeAuthors = [...(site.commentExcludeAuthors ?? []), ...(args.excludeAuthors ?? [])]
       return JSON.parse(
         JSON.stringify(
           await client.issue(
             args.key.trim(),
-            { comments, maxDescriptionChars: DEFAULT_DESCRIPTION_CHARS, excludeAuthors },
+            {
+              comments,
+              maxDescriptionChars: DEFAULT_DESCRIPTION_CHARS,
+              excludeAuthors,
+              fields,
+            },
             exec.signal,
           ),
         ),
@@ -428,7 +522,169 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
     },
   })
 
-  return [jiraSearch, jiraGetIssue, jiraGetAttachment, confSearch, confGetPage]
+  const jiraGetTransitions = defineTool({
+    name: TOOL_JIRA_GET_TRANSITIONS,
+    description:
+      '查询 Jira 工单当前可用的流转动作：id、名称、目标状态与屏幕字段提示。screenFields 只是提示，字段为空也不代表不能带 fields；Jira 拒绝时透传原文。',
+    parameters: {
+      key: { type: 'string', required: true, description: '工单号，如 PROJ-123' },
+      site: {
+        type: 'string',
+        description: '站点名；缺省时按工单号项目键自动匹配唯一站点，再落默认站点或唯一站点',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          site: { type: 'string', required: true },
+          key: { type: 'string', required: true },
+          url: { type: 'string', required: true },
+          transitions: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                to: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    id: { type: 'string' },
+                    name: { type: 'string' },
+                  },
+                },
+                hasFieldScreen: { type: 'boolean', required: true },
+                screenFields: {
+                  type: 'array',
+                  required: true,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      id: { type: 'string', required: true },
+                      name: { type: 'string' },
+                      required: { type: 'boolean', required: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: renderJiraTransitions(value) }],
+      presentationMeta: (_args, value) =>
+        JSON.parse(
+          JSON.stringify({
+            kind: 'atlassian-action',
+            title: `${value.key} · ${value.transitions.length} transitions`,
+            state: 'read',
+            url: value.url,
+            facts: value.transitions.map(
+              (transition) =>
+                `${transition.id} · ${transition.name} → ${transition.to?.name ?? '-'}${
+                  transition.hasFieldScreen ? ` · ${transition.screenFields.length} fields` : ''
+                }`,
+            ),
+          }),
+        ),
+    },
+    isConcurrencySafe: () => true,
+    timeoutMs: 35_000,
+    async execute(args, exec) {
+      const site = deps.requireSite(args.site, args.key)
+      const token = await deps.jiraTokenOf(site)
+      const client = createJiraClient(jiraProductOf(site), token)
+      const transitions = await client.transitions(args.key.trim(), exec.signal)
+      return lossless({
+        site: site.name,
+        key: args.key.trim(),
+        url: client.issueUrl(args.key.trim()),
+        transitions,
+      })
+    },
+  })
+
+  const jiraGetVersions = defineTool({
+    name: TOOL_JIRA_GET_VERSIONS,
+    description:
+      '读取 Jira 项目的版本列表：id、name、released、releaseDate 等，用来确定 fixVersions 的合法值（以项目近期现值判断，不靠猜）。',
+    parameters: {
+      project: {
+        type: 'string',
+        required: true,
+        description: 'Jira 项目键，如 PROJ',
+      },
+      site: {
+        type: 'string',
+        description: '站点名；缺省时按项目键自动匹配唯一站点，再落默认站点或唯一站点',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          site: { type: 'string', required: true },
+          project: { type: 'string', required: true },
+          versions: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                released: { type: 'boolean', required: true },
+                releaseDate: { type: 'string' },
+                archived: { type: 'boolean' },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: renderJiraVersions(value) }],
+      presentationMeta: (_args, value) =>
+        JSON.parse(
+          JSON.stringify({
+            kind: 'atlassian-action',
+            title: `${value.project} · ${value.versions.length} versions`,
+            state: 'read',
+            facts: value.versions.slice(0, 12).map((version) => version.name),
+          }),
+        ),
+    },
+    isConcurrencySafe: () => true,
+    timeoutMs: 35_000,
+    async execute(args, exec) {
+      const project = args.project.trim()
+      const site = deps.requireSite(args.site, project)
+      const token = await deps.jiraTokenOf(site)
+      const client = createJiraClient(jiraProductOf(site), token)
+      return lossless({
+        site: site.name,
+        project,
+        versions: await client.versions(project, exec.signal),
+      })
+    },
+  })
+
+  return [
+    jiraSearch,
+    jiraGetIssue,
+    jiraGetAttachment,
+    confSearch,
+    confGetPage,
+    jiraGetTransitions,
+    jiraGetVersions,
+    ...buildWriteTools(deps),
+  ]
 }
 
 // —— 产物消费视图：字段与上方 schema 一致（推断值结构对齐 client 的返回类型）——
@@ -444,7 +700,10 @@ interface JiraSearchValue {
     type?: string
     status?: string
     assignee?: string
+    reporter?: string
     updated?: string
+    fields?: Record<string, unknown>
+    fieldsTruncated?: boolean
   }[]
 }
 
@@ -464,9 +723,27 @@ interface JiraIssueValue {
   type?: string
   status?: string
   assignee?: string
+  assigneeId?: string
   reporter?: string
+  reporterId?: string
   created?: string
   updated?: string
+  resolution?: string
+  fixVersions: string[]
+  versions: string[]
+  priority?: string
+  parent?: { key: string; summary?: string; status?: string }
+  subtasks: { key: string; summary?: string; status?: string }[]
+  issuelinks: {
+    type: string
+    direction: 'inward' | 'outward'
+    key: string
+    summary?: string
+    status?: string
+  }[]
+  issuelinksTotal: number
+  fields?: Record<string, unknown>
+  fieldsTruncated?: boolean
 }
 
 interface ConfSearchValue {
@@ -498,6 +775,31 @@ interface ConfPageValue {
   updated?: string
 }
 
+interface JiraTransitionsValue {
+  site: string
+  key: string
+  url: string
+  transitions: {
+    id: string
+    name: string
+    to?: { id?: string; name?: string }
+    hasFieldScreen: boolean
+    screenFields: { id: string; name?: string; required: boolean }[]
+  }[]
+}
+
+interface JiraVersionsValue {
+  site: string
+  project: string
+  versions: {
+    id: string
+    name: string
+    released: boolean
+    releaseDate?: string
+    archived?: boolean
+  }[]
+}
+
 function renderJiraSearch(value: JiraSearchValue): string {
   const head = `站点 ${value.site}：${value.total === null ? '总数未知' : `共 ${value.total} 条`}，返回 ${value.issues.length} 条`
   const lines = value.issues.map((issue) => {
@@ -505,22 +807,71 @@ function renderJiraSearch(value: JiraSearchValue): string {
       issue.type,
       issue.status,
       issue.assignee === undefined ? undefined : `负责人: ${issue.assignee}`,
+      issue.reporter === undefined ? undefined : `报告人: ${issue.reporter}`,
     ]
       .filter((item): item is string => item !== undefined)
       .join(' · ')
-    return `\n- [${issue.key}] ${issue.summary}${extras === '' ? '' : `（${extras}）`}\n  ${issue.url}`
+    const fields =
+      issue.fields === undefined
+        ? ''
+        : `\n  附加字段: ${clipLine(formatFieldValues(issue.fields), 600)}${
+            issue.fieldsTruncated === true ? '（部分值过长，已压缩展示）' : ''
+          }`
+    return `\n- [${issue.key}] ${issue.summary}${extras === '' ? '' : `（${extras}）`}\n  ${issue.url}${fields}`
   })
   const tail = value.truncated ? '\n\n结果未完全返回：可收窄 JQL 或增大 limit 后重查。' : ''
   return [head, ...lines].join('') + tail
 }
 
+function formatFieldValues(fields: Record<string, unknown>): string {
+  return Object.entries(fields)
+    .map(([field, value]) => `${field}=${formatFieldValue(value)}`)
+    .join('; ')
+}
+
+function formatFieldValue(value: unknown): string {
+  if (value === null) return 'null'
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((item) =>
+        typeof item === 'object' && item !== null && 'name' in item
+          ? String((item as { name?: unknown }).name ?? '')
+          : formatFieldValue(item),
+      )
+      .join(', ')}]`
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    if (record['truncated'] === true && typeof record['preview'] === 'string') {
+      return `[过长 ${String(record['chars'] ?? '?')} 字符] ${clipLine(record['preview'], 240)}`
+    }
+    if (typeof record['name'] === 'string') return record['name']
+    return clipLine(JSON.stringify(record), 500)
+  }
+  return String(value)
+}
+
 function renderJiraIssue(value: JiraIssueValue): string {
+  const assignee =
+    value.assignee === undefined
+      ? undefined
+      : `负责人: ${value.assignee}${value.assigneeId === undefined ? '' : ` (${value.assigneeId})`}`
+  const reporter =
+    value.reporter === undefined
+      ? undefined
+      : `报告人: ${value.reporter}${value.reporterId === undefined ? '' : ` (${value.reporterId})`}`
   const facts = [
     `站点: ${value.site}`,
     value.type === undefined ? undefined : `类型: ${value.type}`,
     value.status === undefined ? undefined : `状态: ${value.status}`,
-    value.assignee === undefined ? undefined : `负责人: ${value.assignee}`,
-    value.reporter === undefined ? undefined : `报告人: ${value.reporter}`,
+    assignee,
+    reporter,
+    value.resolution === undefined ? undefined : `解决结果: ${value.resolution}`,
+    `修复版本: ${(value.fixVersions ?? []).join(', ') || '-'}`,
+    `影响版本: ${(value.versions ?? []).join(', ') || '-'}`,
+    value.priority === undefined ? undefined : `优先级: ${value.priority}`,
     `标签: ${value.labels.length > 0 ? value.labels.join(', ') : '-'}`,
   ].filter((item): item is string => item !== undefined)
   const sections = [
@@ -560,7 +911,72 @@ function renderJiraIssue(value: JiraIssueValue): string {
       ),
     )
   }
+  if (value.parent !== undefined) {
+    sections.push(
+      `## 父工单\n- ${value.parent.key} · ${value.parent.summary ?? ''}${
+        value.parent.status === undefined ? '' : `（${value.parent.status}）`
+      }`,
+    )
+  }
+  if ((value.subtasks ?? []).length > 0) {
+    sections.push(
+      `## 子任务\n${(value.subtasks ?? [])
+        .map(
+          (subtask) =>
+            `- ${subtask.key} · ${subtask.summary ?? ''}${
+              subtask.status === undefined ? '' : `（${subtask.status}）`
+            }`,
+        )
+        .join('\n')}`,
+    )
+  }
+  if ((value.issuelinks ?? []).length > 0) {
+    sections.push(
+      `## 关联工单（${value.issuelinks.length}/${value.issuelinksTotal}）\n${value.issuelinks
+        .map(
+          (link) =>
+            `- ${link.type} · ${link.direction} · ${link.key} · ${link.summary ?? ''}${
+              link.status === undefined ? '' : `（${link.status}）`
+            }`,
+        )
+        .join('\n')}`,
+    )
+  }
+  if (value.fields !== undefined) {
+    sections.push(
+      `## 附加字段\n${formatFieldValues(value.fields)}${
+        value.fieldsTruncated === true ? '\n（部分附加字段过长，已压缩展示）' : ''
+      }`,
+    )
+  }
   return sections.join('\n\n')
+}
+
+function renderJiraTransitions(value: JiraTransitionsValue): string {
+  const lines = value.transitions.map((transition) => {
+    const fields =
+      transition.screenFields.length === 0
+        ? '屏幕字段: 列表未返回（不代表不能带 fields，Jira 会最终裁决）'
+        : `屏幕字段: ${transition.screenFields
+            .map((field) => `${field.name ?? field.id}${field.required ? '（必填）' : ''} [${field.id}]`)
+            .join('、')}`
+    return `- ${transition.id} · ${transition.name} → ${transition.to?.name ?? '-'}${transition.to?.id === undefined ? '' : ` [${transition.to.id}]`}\n  ${fields}`
+  })
+  return [
+    `${value.key} 当前可用流转（${value.transitions.length}）`,
+    ...lines,
+    'screenFields / hasFieldScreen 只作提示：即使显示为空，jira_transition_issue 仍可传 fields，由 Jira 返回是否允许。',
+  ].join('\n')
+}
+
+function renderJiraVersions(value: JiraVersionsValue): string {
+  const lines = value.versions.map(
+    (version) =>
+      `- ${version.name}（id=${version.id}${version.released ? '，已发布' : '，未发布'}${
+        version.releaseDate === undefined ? '' : `，发布日期 ${version.releaseDate}`
+      }${version.archived === true ? '，已归档' : ''}）`,
+  )
+  return [`${value.project} 的版本（${value.versions.length}）`, ...lines].join('\n')
 }
 
 function renderConfSearch(value: ConfSearchValue): string {

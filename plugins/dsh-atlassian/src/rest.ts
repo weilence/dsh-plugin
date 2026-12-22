@@ -5,6 +5,8 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
 
 /** 单次 Atlassian REST 请求的软超时；配合工具管道的协作取消语义。 */
 const REQUEST_TIMEOUT_MS = 30_000
+/** 通用 REST 响应透出给模型的上限：避免未识别的长尾端点把整段 JSON 灌进上下文。 */
+const RAW_RESPONSE_MAX_BYTES = 32 * 1024
 
 export function authHeaders(site: ProductSite, token: string): Record<string, string> {
   if (site.kind === 'cloud') {
@@ -23,11 +25,24 @@ async function statusError(response: Response, path: string): Promise<HttpError>
   const raw = await response.text().catch(() => '')
   let detail = ''
   try {
-    const parsed = JSON.parse(raw) as { errorMessages?: unknown; message?: unknown }
-    if (textOf(parsed.message) !== '') detail = textOf(parsed.message)
-    else if (Array.isArray(parsed.errorMessages)) {
-      detail = parsed.errorMessages.filter((item) => typeof item === 'string').join('；')
+    const parsed = JSON.parse(raw) as {
+      errorMessages?: unknown
+      message?: unknown
+      errors?: unknown
     }
+    if (textOf(parsed.message) !== '') detail = textOf(parsed.message)
+    const details: string[] = []
+    if (Array.isArray(parsed.errorMessages)) {
+      details.push(...parsed.errorMessages.filter((item): item is string => typeof item === 'string'))
+    }
+    if (typeof parsed.errors === 'object' && parsed.errors !== null && !Array.isArray(parsed.errors)) {
+      // Jira 字段级错误在 errors 映射里（如 Field 'resolution' cannot be set. ...）。
+      // 原文透出，不压缩成固定的「请求失败」。
+      for (const [field, message] of Object.entries(parsed.errors as Record<string, unknown>)) {
+        if (typeof message === 'string' && message !== '') details.push(`${field}: ${message}`)
+      }
+    }
+    if (details.length > 0) detail = details.join('；')
   } catch {
     detail = raw.slice(0, 200)
   }
@@ -76,7 +91,63 @@ export function createRestClient(site: ProductSite, token: string, fetchImpl: Fe
 
   async function request(path: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
     const response = await send(`${base}${path}`, init, signal)
-    return (await response.json()) as unknown
+    const raw = await response.text()
+    // 成功响应允许 204/空体（Jira 的流转、更新就是这个形态）；其它空响应同样返回 undefined。
+    if (raw.trim() === '') return undefined
+    try {
+      return JSON.parse(raw) as unknown
+    } catch {
+      throw new HttpError(
+        502,
+        `Atlassian 返回了无法解析的 JSON（HTTP ${response.status}）：${raw.slice(0, 200)}`,
+      )
+    }
+  }
+
+  /** 通用长尾请求：保留 HTTP 状态、原文与截断事实；响应读取有字节上限。 */
+  async function rawRequest(
+    path: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<{
+    status: number
+    contentType?: string
+    text: string
+    truncated: boolean
+  }> {
+    const response = await send(`${base}${path}`, init, signal)
+    const contentType = response.headers.get('content-type') ?? undefined
+    if (response.body === null) {
+      return { status: response.status, contentType, text: '', truncated: false }
+    }
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    let truncated = false
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (total + value.byteLength > RAW_RESPONSE_MAX_BYTES) {
+          const remaining = RAW_RESPONSE_MAX_BYTES - total
+          if (remaining > 0) chunks.push(value.slice(0, remaining))
+          total = RAW_RESPONSE_MAX_BYTES
+          truncated = true
+          await reader.cancel().catch(() => {})
+          break
+        }
+        chunks.push(value)
+        total += value.byteLength
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    return {
+      status: response.status,
+      contentType,
+      text: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8'),
+      truncated,
+    }
   }
 
   return {
@@ -89,6 +160,27 @@ export function createRestClient(site: ProductSite, token: string, fetchImpl: Fe
         { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
         signal,
       )
+    },
+    async put(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+      return request(
+        path,
+        { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
+        signal,
+      )
+    },
+    /** 通用请求入口：调用方负责限定 path 与选择 HTTP 方法，这里仍施加上限与认证。 */
+    async request(
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+      path: string,
+      body?: unknown,
+      signal?: AbortSignal,
+    ): Promise<{ status: number; contentType?: string; text: string; truncated: boolean }> {
+      const init: RequestInit = { method }
+      if (body !== undefined && method !== 'GET') {
+        init.body = JSON.stringify(body)
+        init.headers = { 'content-type': 'application/json' }
+      }
+      return rawRequest(path, init, signal)
     },
     /** 二进制下载：附件 content 是绝对 URL（认证在宿主域内），返回 Buffer。 */
     async getBinary(url: string, signal?: AbortSignal): Promise<Buffer> {
