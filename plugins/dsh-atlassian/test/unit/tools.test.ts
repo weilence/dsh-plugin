@@ -770,3 +770,256 @@ function assertConforms(schema: unknown, value: unknown, path: string): void {
       return
   }
 }
+
+describe('presentationMeta 卡片事实', () => {
+  const tools = buildTools(fakeDeps())
+  const metaOf = (name: string, args: unknown, value: unknown): Record<string, unknown> => {
+    const tool = tools.find((entry) => entry.name === name)
+    return tool?.output.presentationMeta?.(args, value as never) as Record<string, unknown>
+  }
+
+  it('检索与附件补齐查询语句与本地文件事实', () => {
+    const search = metaOf(
+      'jira_search',
+      { jql: 'project = P' },
+      {
+        site: 'acme',
+        total: 2,
+        truncated: false,
+        issues: [{ key: 'P-1', summary: 'S', url: 'https://acme.atlassian.net/browse/P-1' }],
+      },
+    )
+    expect(search).toMatchObject({
+      kind: 'jira-search',
+      jql: 'project = P',
+      total: 2,
+      truncated: false,
+      issues: [{ key: 'P-1', summary: 'S' }],
+    })
+
+    const confSearch = metaOf(
+      'confluence_search',
+      { cql: 'text ~ "部署"' },
+      {
+        site: 'acme',
+        total: 1,
+        truncated: false,
+        results: [{ id: '7', title: '页', space: 'DEV', url: 'https://acme.atlassian.net/wiki/x' }],
+      },
+    )
+    expect(confSearch).toMatchObject({
+      kind: 'confluence-search',
+      cql: 'text ~ "部署"',
+      results: [{ id: '7', title: '页', space: 'DEV' }],
+    })
+
+    const attachment = metaOf(
+      'jira_get_attachment',
+      { id: '100' },
+      {
+        site: 'acme',
+        id: '100',
+        filename: 'a.png',
+        size: 12,
+        path: '/cache/100-a.png',
+        mimeType: 'image/png',
+      },
+    )
+    expect(attachment).toMatchObject({
+      kind: 'jira-attachment',
+      filename: 'a.png',
+      site: 'acme',
+      path: '/cache/100-a.png',
+      size: 12,
+      mimeType: 'image/png',
+    })
+  })
+
+  it('流转与版本列表保留结构化条目而非预拼文案', () => {
+    const transitions = metaOf(
+      'jira_get_transitions',
+      { key: 'P-1' },
+      {
+        site: 'acme',
+        key: 'P-1',
+        url: 'https://acme.atlassian.net/browse/P-1',
+        transitions: [
+          {
+            id: '5',
+            name: '解决问题',
+            to: { id: '6', name: '已处理' },
+            hasFieldScreen: false,
+            screenFields: [],
+          },
+        ],
+      },
+    )
+    expect(transitions).toMatchObject({
+      kind: 'jira-transitions',
+      key: 'P-1',
+      url: 'https://acme.atlassian.net/browse/P-1',
+      transitions: [{ id: '5', name: '解决问题', to: { name: '已处理' } }],
+    })
+    expect(transitions).not.toHaveProperty('title')
+
+    const versions = metaOf(
+      'jira_get_versions',
+      { project: 'P' },
+      {
+        site: 'acme',
+        project: 'P',
+        versions: [{ id: '12', name: '3.6.10-RC7', released: false }],
+      },
+    )
+    expect(versions).toMatchObject({
+      kind: 'jira-versions',
+      project: 'P',
+      versions: [{ id: '12', name: '3.6.10-RC7', released: false }],
+    })
+    expect(versions).not.toHaveProperty('facts')
+  })
+
+  it('写工具：dryRun 带请求预览与确认摘要，执行后带响应或快照', () => {
+    const requestPreview = metaOf(
+      'jira_request',
+      { method: 'POST', path: '/rest/api/3/x' },
+      {
+        site: 'acme',
+        product: 'jira',
+        dryRun: true,
+        executed: false,
+        request: {
+          method: 'POST',
+          path: '/rest/api/3/x',
+          url: 'https://acme.atlassian.net/rest/api/3/x',
+          body: { a: 1 },
+        },
+        confirmation: 'abc',
+      },
+    )
+    expect(requestPreview).toMatchObject({
+      kind: 'atlassian-action',
+      action: 'jira-request',
+      state: 'dryRun',
+      request: {
+        method: 'POST',
+        path: '/rest/api/3/x',
+        url: 'https://acme.atlassian.net/rest/api/3/x',
+        body: { a: 1 },
+      },
+      confirmation: 'abc',
+    })
+    expect(requestPreview).not.toHaveProperty('httpStatus')
+
+    const requestDone = metaOf(
+      'confluence_request',
+      { method: 'GET', path: '/rest/api/content/7' },
+      {
+        site: 'acme',
+        product: 'confluence',
+        dryRun: false,
+        executed: true,
+        request: {
+          method: 'GET',
+          path: '/rest/api/content/7',
+          url: 'https://acme.atlassian.net/wiki/rest/api/content/7',
+        },
+        status: 200,
+        contentType: 'application/json',
+        response: { ok: true },
+        responseTruncated: false,
+      },
+    )
+    expect(requestDone).toMatchObject({
+      action: 'confluence-request',
+      state: 'done',
+      httpStatus: 200,
+      contentType: 'application/json',
+      response: { ok: true },
+      responseTruncated: false,
+    })
+
+    const commentPreview = metaOf(
+      'jira_add_comment',
+      { key: 'P-1', body: '**粗体**' },
+      {
+        site: 'acme',
+        key: 'P-1',
+        dryRun: true,
+        request: {
+          method: 'POST',
+          path: '/rest/api/3/issue/P-1/comment',
+          url: 'https://acme.atlassian.net/rest/api/3/issue/P-1/comment',
+          body: { body: { type: 'doc' } },
+        },
+        confirmation: 'abc',
+      },
+    )
+    expect(commentPreview).toMatchObject({
+      action: 'jira-add-comment',
+      state: 'dryRun',
+      key: 'P-1',
+      commentBody: '**粗体**',
+      confirmation: 'abc',
+    })
+
+    const transitionDone = metaOf(
+      'jira_transition_issue',
+      { key: 'P-1', transition: '解决问题' },
+      {
+        site: 'acme',
+        key: 'P-1',
+        dryRun: false,
+        transition: { id: '5', name: '解决问题' },
+        issue: {
+          key: 'P-1',
+          summary: 'S',
+          status: '已处理',
+          fixVersions: [],
+          url: 'https://acme.atlassian.net/browse/P-1',
+        },
+      },
+    )
+    expect(transitionDone).toMatchObject({
+      action: 'jira-transition-issue',
+      state: 'done',
+      transition: { id: '5', name: '解决问题' },
+      issue: { status: '已处理', summary: 'S' },
+    })
+    expect(transitionDone).not.toHaveProperty('request')
+
+    const updatePreview = metaOf(
+      'jira_update_issue',
+      { key: 'P-1', fields: { resolution: '已解决', labels: ['a'] } },
+      {
+        site: 'acme',
+        key: 'P-1',
+        dryRun: true,
+        request: {
+          method: 'PUT',
+          path: '/rest/api/3/issue/P-1',
+          url: 'https://acme.atlassian.net/rest/api/3/issue/P-1',
+          body: { fields: {} },
+        },
+        confirmation: 'abc',
+      },
+    )
+    expect(updatePreview).toMatchObject({
+      action: 'jira-update-issue',
+      state: 'dryRun',
+      fieldNames: ['resolution', 'labels'],
+    })
+
+    const verificationFailed = metaOf(
+      'jira_update_issue',
+      { key: 'P-1', fields: { labels: ['a'] } },
+      { site: 'acme', key: 'P-1', dryRun: false, verificationError: 'HTTP 403' },
+    )
+    expect(verificationFailed).toMatchObject({
+      action: 'jira-update-issue',
+      state: 'done',
+      verificationError: 'HTTP 403',
+    })
+    expect(verificationFailed).not.toHaveProperty('issue')
+  })
+})

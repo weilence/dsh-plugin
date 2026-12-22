@@ -23,16 +23,16 @@
 - `src/markup.ts`：正文转换层——ADF → markdown（块级遍历，未知节点回退文本提取）、storage XHTML → markdown（顺序替换 + CDATA 解包 + 嵌套列表摊平，复杂宏降级）、Jira wiki markup → markdown（轻转换）、字符级截断。
 - `src/markdown.ts`：写方向的轻量 Markdown → ADF / wiki markup（常用标题、列表、引用、代码块与行内标记；未识别语法按文本发送，未闭合代码块显式报错）。
 - `src/write-safety.ts`：`allowWrites` 判定、REST path 同源与 base path 归一化、请求体上限、`confirmation` 摘要（绑定 site + method + path + body）、宿主审批判定与 `tools/pre-execute` 的 ask 接线（在 `src/index.ts`）。
-- `src/tools.ts`：原有五个只读工具 + `jira_get_transitions` + `jira_get_versions`。output schema 用宿主统一 DSL；产物经一次 JSON 往返剔除 undefined（lossless JSON 要求）；`presentationMeta` 投影卡片事实（kind 判别：jira-issue / jira-attachment / jira-search / confluence-search / confluence-page / atlassian-action），持久化在 tool/result 上供卡片回放读取。
-- `src/write-tools.ts`：`jira_request` / `confluence_request`、`jira_add_comment`、`jira_transition_issue`、`jira_update_issue` 的 schema、dryRun 预览、摘要校验与写后快照。
+- `src/tools.ts`：原有五个只读工具 + `jira_get_transitions` + `jira_get_versions`。output schema 用宿主统一 DSL；产物经一次 JSON 往返剔除 undefined（lossless JSON 要求）；`presentationMeta` 投影卡片事实（kind 判别：jira-issue / jira-attachment / jira-search / confluence-search / confluence-page / jira-transitions / jira-versions / atlassian-action），持久化在 tool/result 上供卡片回放读取。检索 meta 带 `jql` / `cql`；附件 meta 带 `path` / `size` / `mimeType`；流转与版本列表 meta 带结构化条目。
+- `src/write-tools.ts`：`jira_request` / `confluence_request`、`jira_add_comment`、`jira_transition_issue`、`jira_update_issue` 的 schema、dryRun 预览、摘要校验与写后快照；`presentationMeta` 以 `action` 判别 5 个写入口，dryRun 带 `request` / `confirmation`（评论另带 `commentBody`，更新带 `fieldNames`），执行后带 `httpStatus` / `response` 或 `issue` 快照 / `verificationError`，不存预拼的标题或事实文案。
 - `src/attachments.ts`：附件本地缓存层——落 `dshCachePath('dsh-atlassian', 'attachments')`（官方 cache 语义：派生数据、可重下、可手删）；`sanitizeFilename` 替换路径分隔符与控制字符防目录穿越；缓存文件名带附件 id 前缀保证唯一（同 id 覆盖即刷新）；tmp + rename 原子落盘；`buildTools(deps, options)` 的 `options.attachmentsRoot` 供测试注入临时目录。
 - `src/commands.ts`：命令语法与装配——`parseJiraLine`（首段匹配工单号形态 → issue，否则整行 free）、`parseConfLine`；命令不带站点参数，站点由配置自动关联（见下方「站点与凭据模型」）；steer 文本模板面向模型（约定工具用法 + 多文档读取要求 + 引用清单格式）；handler 校验失败返回 error 文本，成功 `agent.steer(createUserMessage(...))` 后返回 success 摘要。
-- `src/client.tsx`：client apply——plugins.bundle.config（keyed 包名，自家插件详情页配置分区）+ 五个原有 `tool.call.toolview` keyed 注册 + 七个新增 wire 名共用 `AtlassianActionCard`；`inject` 声明含 `sessions`，订阅官方 `sessions.list` 快照，把主视图会话 cwd（`retainedBy.mainView > 0`）经 `/dsh-atlassian/cwd` 上报 host 并同步进 store（工作区关联事实源；上报失败静默，list 请求携带 cwd 兜底，dsh-mcp 同模式）。
+- `src/client.tsx`：client apply——plugins.bundle.config（keyed 包名，自家插件详情页配置分区）+ 12 个 wire 名各自的 `tool.call.toolview` keyed 注册（检索、实体、列表专属视图；5 个写入口共用 `ActionCard` 行壳，按 action 区分图标/标题/展开内容）；`inject` 声明含 `sessions`，订阅官方 `sessions.list` 快照，把主视图会话 cwd（`retainedBy.mainView > 0`）经 `/dsh-atlassian/cwd` 上报 host 并同步进 store（工作区关联事实源；上报失败静默，list 请求携带 cwd 兜底，dsh-mcp 同模式）。
 - `src/client/locales.ts`：本插件词典，命名空间 `dsh-atlassian`；词典组织与注册机制见仓库根 [docs/i18n.md](../../../docs/i18n.md)。
 - `src/client/api.ts`：bridge client，自定义头 `x-dsh-atlassian`（子协议头惯例见仓库根 [docs/architecture.md](../../../docs/architecture.md)）。
 - `src/client/store.ts`：useSyncExternalStore 三件套；store 只持事实，一次性操作反馈经 `notices`（NoticeRelay）通道送壳层常驻显示点显示——通知机制见仓库根 [docs/panel.md](../../../docs/panel.md)。
 - `src/client/SitesSection.tsx`：站点卡片 + 行内表单 + 测试结果 + ConfirmDialog。
-- `src/client/tool-cards.tsx`：五个专用卡片 + 通用 `atlassian-action` 卡片（meta 驱动），语义见下方「卡片语义」；locale seat 注入见仓库根 [docs/i18n.md](../../../docs/i18n.md)。
+- `src/client/tool-cards.tsx`：原生行壳 `CardShell`（宿主 `DisclosureRow` + `TextShimmer` 自动扫光 + 状态 `Tag` + 外链图标 + 展开后 `InspectButton`）与按 kind / action 分发的结构化展开视图（`MarkdownText`、检索/流转/版本列表、请求预览、HTTP 响应、工单快照、核对失败告警）；meta 缺失或旧记录回落工具原文，语义见下方「卡片语义」；locale seat 注入见仓库根 [docs/i18n.md](../../../docs/i18n.md)。
 
 ## 站点与凭据模型
 
@@ -79,10 +79,12 @@
 
 ## 卡片语义
 
-- 工单、检索、附件、页面各有自定义 `tool.call.toolview` 卡片：工单卡（key · 标题 · 状态胶囊）、检索卡（预览行显示 Jira / Confluence 与命中条数，点击展开模型渲染原文）、附件卡（文件名 · 站点）、页面卡。
-- 流转、版本、写操作与通用 REST 共用 `atlassian-action` 卡（标题、状态、dryRun / 完成态、链接全部来自 `presentationMeta`，零固定文案）；七个新增 wire 名都注册同一组件。
-- 工单与页面卡的链接在新标签页打开 Jira / Confluence 原页面；未注册名回落宿主通用卡。
-- 卡片 meta 驱动、零固定文案：标题全部来自 meta 数据，失败态红点 + 错误原文（取舍见 [decisions.md](decisions.md)）；`presentationMeta` 持久化在 tool/result 上，历史回放可读。
+- 所有卡片共用宿主原生 24px 行壳（无边框、前置 16px 图标、本地化动作标题、灰色摘要、状态 `Tag` 尾注、外链图标独立点击打开新标签页，悬停/聚焦出展开箭头，执行中走 `TextShimmer`，失败态红点 + 错误首行，展开后出 `InspectButton`）。未注册名回落宿主通用卡。
+- 检索卡（`jira_search` / `confluence_search`）：标题为本地化动作短语，摘要为 JQL / CQL，尾注为命中数与「已截断」Tag；收起行仍只显示条数与查询——命中条目不逐条进预览行（既有产品决策不变）。展开区逐条列出结果：Jira 为 key · 标题链接 · 类型/状态/负责人；Confluence 为标题链接 · 空间/类型/更新时间 · 摘要片段；截断时显示收窄查询提示。
+- 实体卡：`jira_get_issue` 为 `KEY · 标题` + 状态 Tag + 外链图标，展开区 `MarkdownText` 渲染完整正文；`confluence_get_page` 为页面标题 + 空间摘要 + 外链图标，展开区 Markdown 渲染正文与续取提示；`jira_get_attachment` 为文件名 + 站点，展开区给出本地路径（点击走宿主 `openFile`）及大小 / MIME。
+- 列表卡：`jira_get_transitions` 标题「可用流转 · KEY」+ `N 项` + 外链图标，展开区逐条 `#id · 名称 → 目标状态` 与屏幕字段芯片（`*` 必填，底部保留「仅作提示」说明）；`jira_get_versions` 标题「项目版本 · PROJECT」+ `N 个版本`，展开区列出名称、已发布/未发布、已归档与发布日期。
+- 写回执 / REST 卡（`jira_request`、`confluence_request`、`jira_add_comment`、`jira_transition_issue`、`jira_update_issue`）：动作标题 + 对象 / `METHOD path`，尾注为「预览」Tag 或 HTTP 状态 / 工单状态 Tag /「已执行 · 未核对」Tag；dryRun 展开 URL、请求体代码块、确认摘要与提示（评论另显示 Markdown 正文），`jira_request` / `confluence_request` 完成态展示 HTTP 状态、内容类型与格式化响应（文本响应原样代码块，截断带提示），三个工单写操作完成态展示评论 / 流转 / 更新字段信息、工单快照与 `verificationError` 告警；工单写操作与工单 / 页面卡的外链图标在新标签页打开原页面。
+- 进行中（preparing / start）统一为同图标 + 本地化动作标题 + `TextShimmer`，摘要从流式参数读取（key / JQL / CQL / id / project / `METHOD path` / `key → transition`），不再把截断的参数 JSON 当标题。界面固定文案全部经宿主 locale（zh / en）；业务事实来自 payload 的 `presentationMeta`，持久化在 tool/result 上，历史回放可读；旧记录或畸形 meta 回落工具原文展示，不伪造错误状态。
 
 ## 生效链路
 

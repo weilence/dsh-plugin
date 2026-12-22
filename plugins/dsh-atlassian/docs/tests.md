@@ -4,7 +4,7 @@
 
 ## 运行方式
 
-- 单测：`pnpm --filter @weilence/dsh-atlassian test`（156 例）。
+- 单测：`pnpm --filter @weilence/dsh-atlassian test`（165 例）。
 - 集成测试手动执行：`pnpm --filter @weilence/dsh-atlassian test:integration`。
 
 ## 单测覆盖
@@ -18,7 +18,8 @@
 - rest：认证头与错误映射（ProductSite 入参）、Jira `errors` 字段级原文、204 空响应、通用请求 32 KiB 截断。
 - attachments：附件缓存层——文件名消毒 / id 前缀路径 / tmp+rename 落盘。
 - jira / confluence client：假 fetch 捕获 URL / init / 响应；jira 评论用分页感知假 fetch 模拟 `orderBy` / `startAt` 语义；附件元数据与二进制下载断言认证头；附加 fields、详情新字段、transitions、versions、transition / update 写请求。
-- tools execute：假 deps + stubGlobal fetch——产物 lossless、meta 形状、全部 P0 工具产物对 output schema 的形状走查与 hint 传参、过滤名单合并、附件下载落盘到注入根目录与超限拒绝；写开关、dryRun 不发网、摘要不匹配拒绝、同摘要执行 PUT/POST 并重查、评论 ADF/wiki 分支、通用 GET 与跨源拒绝。
+- tools execute：假 deps + stubGlobal fetch——产物 lossless、meta 形状、全部 P0 工具产物对 output schema 的形状走查与 hint 传参、过滤名单合并、附件下载落盘到注入根目录与超限拒绝；写开关、dryRun 不发网、摘要不匹配拒绝、同摘要执行 PUT/POST 并重查、评论 ADF/wiki 分支、通用 GET 与跨源拒绝。`presentationMeta` 卡片事实有专门用例：检索补 jql/cql、附件补 path/size/mimeType、流转与版本用结构化列表 kind、5 个写入口按 `action` 区分 dryRun 请求预览 / 完成态 HTTP 响应 / 工单快照 / 核对失败，并确认旧字段（预拼标题、facts）已移除。
+- tool-cards（`test/unit/tool-cards.test.tsx`）：`renderToStaticMarkup` + mock 宿主原语，覆盖 12 个工具的收起行/展开区：检索卡收起只显示查询与命中数、展开才逐条列结果；实体卡的标题/状态尾注/外链/Markdown 渲染；附件路径与大小；流转/版本结构化列表；写操作 dryRun 预览、HTTP 响应、工单快照与核对失败告警；进行中扫光摘要、失败态错误首行与旧 meta 回落原文。
 - store：mock api 模块，含 workspaceCwd 随附。
 - host 六路由：假 ctx / credentials / configEditor 全链路 + 信任边界 + cwd 桥 + server 双凭据写入与按产品清除 + 过滤名单落盘 + 改名迁移凭据（未重填迁两份 / 重填只清旧引用） + `tools/pre-execute` 只对真实写弹 `ask`。
 

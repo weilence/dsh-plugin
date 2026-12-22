@@ -130,6 +130,26 @@ function requestView(prepared: PreparedRequest): {
   }
 }
 
+/** 写方向卡片 meta：请求预览（dryRun）与回执（done）共用的结构化请求事实。 */
+function presentationRequest(
+  request:
+    | {
+        method: string
+        path: string
+        url: string
+        body?: JsonValue
+      }
+    | undefined,
+): Record<string, JsonValue> | undefined {
+  if (request === undefined) return undefined
+  return {
+    method: request.method,
+    path: request.path,
+    url: request.url,
+    ...(request.body === undefined ? {} : { body: request.body }),
+  }
+}
+
 function jsonText(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
@@ -361,14 +381,16 @@ function buildRawRequestTool(
       presentationMeta: (_args, value) =>
         lossless({
           kind: 'atlassian-action',
-          title: `${value.product}.request · ${value.request.method} ${value.request.path}`,
+          action: options.product === 'jira' ? 'jira-request' : 'confluence-request',
           state: value.dryRun ? 'dryRun' : 'done',
-          facts: value.dryRun
-            ? [value.request.url]
-            : [
-                `HTTP ${value.status ?? '?'}`,
-                `${value.responseTruncated === true ? 'truncated' : 'bounded'}`,
-              ],
+          site: value.site,
+          request: presentationRequest(value.request),
+          confirmation: value.dryRun ? value.confirmation : undefined,
+          httpStatus: value.dryRun ? undefined : value.status,
+          contentType: value.dryRun ? undefined : value.contentType,
+          response: value.dryRun ? undefined : value.response,
+          responseText: value.dryRun ? undefined : value.responseText,
+          responseTruncated: value.dryRun ? undefined : value.responseTruncated === true,
         }),
     },
     isConcurrencySafe: (args) => args.method === 'GET',
@@ -482,16 +504,19 @@ export function buildWriteTools(deps: ToolDeps) {
                 .join('\n'),
         },
       ],
-      presentationMeta: (_args, value) =>
+      presentationMeta: (args, value) =>
         lossless({
           kind: 'atlassian-action',
-          title: `${TOOL_JIRA_ADD_COMMENT} · ${value.key}`,
+          action: 'jira-add-comment',
           state: value.dryRun ? 'dryRun' : 'done',
-          url: value.issue?.url,
-          status: value.issue?.status,
-          facts: value.dryRun
-            ? [value.request?.path ?? '', value.request?.method ?? '']
-            : [value.comment === undefined ? '' : `comment ${value.comment.id}`, value.issue?.status ?? ''],
+          site: value.site,
+          key: value.key,
+          request: value.dryRun ? presentationRequest(value.request) : undefined,
+          confirmation: value.dryRun ? value.confirmation : undefined,
+          commentBody: value.dryRun ? args.body : undefined,
+          comment: value.dryRun ? undefined : value.comment,
+          issue: value.dryRun ? undefined : value.issue,
+          verificationError: value.dryRun ? undefined : value.verificationError,
         }),
     },
     isConcurrencySafe: () => false,
@@ -591,11 +616,15 @@ export function buildWriteTools(deps: ToolDeps) {
       presentationMeta: (_args, value) =>
         lossless({
           kind: 'atlassian-action',
-          title: `${TOOL_JIRA_TRANSITION_ISSUE} · ${value.key} → ${value.transition.name}`,
+          action: 'jira-transition-issue',
           state: value.dryRun ? 'dryRun' : 'done',
-          url: value.issue?.url,
-          status: value.issue?.status,
-          facts: [value.transition.id, value.transition.name, value.issue?.status ?? ''],
+          site: value.site,
+          key: value.key,
+          transition: value.transition,
+          request: value.dryRun ? presentationRequest(value.request) : undefined,
+          confirmation: value.dryRun ? value.confirmation : undefined,
+          issue: value.dryRun ? undefined : value.issue,
+          verificationError: value.dryRun ? undefined : value.verificationError,
         }),
     },
     isConcurrencySafe: () => false,
@@ -714,15 +743,24 @@ export function buildWriteTools(deps: ToolDeps) {
                 .join('\n'),
         },
       ],
-      presentationMeta: (_args, value) =>
-        lossless({
+      presentationMeta: (args, value) => {
+        const fieldNames =
+          typeof args.fields === 'object' && args.fields !== null && !Array.isArray(args.fields)
+            ? Object.keys(args.fields)
+            : []
+        return lossless({
           kind: 'atlassian-action',
-          title: `${TOOL_JIRA_UPDATE_ISSUE} · ${value.key}`,
+          action: 'jira-update-issue',
           state: value.dryRun ? 'dryRun' : 'done',
-          url: value.issue?.url,
-          status: value.issue?.status,
-          facts: value.issue === undefined ? [] : [value.issue.status ?? '', value.issue.resolution ?? ''],
-        }),
+          site: value.site,
+          key: value.key,
+          fieldNames,
+          request: value.dryRun ? presentationRequest(value.request) : undefined,
+          confirmation: value.dryRun ? value.confirmation : undefined,
+          issue: value.dryRun ? undefined : value.issue,
+          verificationError: value.dryRun ? undefined : value.verificationError,
+        })
+      },
     },
     isConcurrencySafe: () => false,
     timeoutMs: 35_000,

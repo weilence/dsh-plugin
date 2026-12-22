@@ -129,11 +129,12 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderJiraSearch(value) }],
-      presentationMeta: (_args, value) =>
+      presentationMeta: (args, value) =>
         JSON.parse(
           JSON.stringify({
             kind: 'jira-search',
             site: value.site,
+            jql: args.jql,
             total: value.total,
             truncated: value.truncated,
             issues: value.issues,
@@ -366,6 +367,9 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
             site: value.site,
             id: value.id,
             filename: value.filename,
+            size: value.size,
+            path: value.path,
+            mimeType: value.mimeType,
           }),
         ),
     },
@@ -442,11 +446,12 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderConfSearch(value) }],
-      presentationMeta: (_args, value) =>
+      presentationMeta: (args, value) =>
         JSON.parse(
           JSON.stringify({
             kind: 'confluence-search',
             site: value.site,
+            cql: args.cql,
             total: value.total,
             truncated: value.truncated,
             results: value.results,
@@ -581,16 +586,11 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
       presentationMeta: (_args, value) =>
         JSON.parse(
           JSON.stringify({
-            kind: 'atlassian-action',
-            title: `${value.key} · ${value.transitions.length} transitions`,
-            state: 'read',
+            kind: 'jira-transitions',
+            site: value.site,
+            key: value.key,
             url: value.url,
-            facts: value.transitions.map(
-              (transition) =>
-                `${transition.id} · ${transition.name} → ${transition.to?.name ?? '-'}${
-                  transition.hasFieldScreen ? ` · ${transition.screenFields.length} fields` : ''
-                }`,
-            ),
+            transitions: value.transitions,
           }),
         ),
     },
@@ -653,10 +653,10 @@ export function buildTools(deps: ToolDeps, options: ToolOptions = {}) {
       presentationMeta: (_args, value) =>
         JSON.parse(
           JSON.stringify({
-            kind: 'atlassian-action',
-            title: `${value.project} · ${value.versions.length} versions`,
-            state: 'read',
-            facts: value.versions.slice(0, 12).map((version) => version.name),
+            kind: 'jira-versions',
+            site: value.site,
+            project: value.project,
+            versions: value.versions,
           }),
         ),
     },
