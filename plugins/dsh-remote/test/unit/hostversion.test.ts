@@ -1,7 +1,7 @@
 // 宿主运行时版本探测：必须从宿主入口解析宿主实际加载的 app-boot，不能命中
 // 本插件 devDependencies 里的旧副本；解析不到返回 null（调用方显式中止）。
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -58,5 +58,20 @@ describe('readHostDshVersion', () => {
     await mkdir(join(root, 'lib'), { recursive: true })
     await writeFile(entry, 'export {}\n')
     expect(readHostDshVersion(entry)).toBeNull()
+  })
+
+  it('宿主入口经符号链接暴露时，按真实路径读到宿主实际加载的 app-boot', async () => {
+    // pnpm 全局安装的布局：顶层 node_modules 只有指向包目录的符号链接，app-boot
+    // 只出现在链接目标的同级目录里，从顶层的链接路径解析会找不到它。
+    const hostPackage = join(root, 'store', 'dsh')
+    await writeAppBoot(hostPackage, '0.3.0-rc.4')
+    await mkdir(join(hostPackage, 'lib'), { recursive: true })
+    await writeFile(join(hostPackage, 'lib', 'index.js'), 'export {}\n')
+    const topLevel = join(root, 'bin', 'node_modules', '@deepseek-ai', 'dsh')
+    await mkdir(join(topLevel, '..'), { recursive: true })
+    await symlink(hostPackage, topLevel, process.platform === 'win32' ? 'junction' : 'dir')
+    const hostEntry = join(topLevel, 'lib', 'index.js')
+
+    expect(readHostDshVersion(hostEntry)).toBe('0.3.0-rc.4')
   })
 })

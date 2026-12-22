@@ -5,7 +5,7 @@
 ## 结构
 
 - `src/index.ts`：部署相关路由 `GET /dsh-remote/version`（实例运行身份自报）、`POST /dsh-remote/upgrade`（与 connect 同构的契约：未知 id 404 / 缺 id 400 / 缺口令 409 / op 在途 409）与 `POST /dsh-remote/restart`（手动重启实例，同一收尾形态）；部署的本机侧准备动作在此接线（`localDshVersion` / `currentDshVersion` / `localPluginVersion` 探测、`packPlugin` / `packPackage` 经 `pnpm pack` 打包、`pushFile` 把**部署段**的 tgz 二进制经 ssh stdin 落盘——部署段是同步域之外保留 ssh 的传输通道，插件同步的 payload 上传已切实例路由）。
-- `src/hostversion.ts`：本机 dsh 运行时版本探测——从宿主入口（`process.argv[1]`）解析宿主实际加载的 `@deepseek-ai/dsh-app-boot` 包并读其 `package.json`；不得从插件自己的 `import('@deepseek-ai/dsh-app-boot')` 取版本（workspace link 时先命中的是 devDependency 旧副本，见「陷阱」）。
+- `src/hostversion.ts`：本机 dsh 运行时版本探测——从宿主入口（`process.argv[1]`）的真实路径解析宿主实际加载的 `@deepseek-ai/dsh-app-boot` 包并读其 `package.json`（pnpm 全局安装的入口是顶层符号链接，链接路径下只暴露直接依赖，链接目标同级目录里才放着 app-boot）；不得从插件自己的 `import('@deepseek-ai/dsh-app-boot')` 取版本（workspace link 时先命中的是 devDependency 旧副本，见「陷阱」）。
 - `src/engine.ts`：`runConnect` 的部署段（探查 → dsh 对齐 → 自装 → systemd → 就绪等待）与实例版本判定；`startUpgradeRemote`（op kind `upgrade`）。
 - `src/service.ts`：systemd 托管装配层——单元内容与启动 / 停止 / 轮询 / 端口探测 / 端口读取 / 网卡地址探查 / 存活核实七条远端命令的确定性构建（单测直接断言文本）；失败经标记行（`__NOSYSTEMD__` / `__LINGERFAIL__` / `__NOBUS__` / `__STARTFAIL__` / `__STOPFAIL__`）分类报错。
 - `src/launch.ts`：远端启动行 `dsh web: <url>` 的宽松解析（端口 + token）与访问 URL 组装（`buildAccessUrl`，IPv6 加方括号）。

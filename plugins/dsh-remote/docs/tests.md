@@ -14,7 +14,7 @@
 - `shared.test.ts`：一致性谓词与 canonicalJson；MCP 行配置签名（`editableMcpConfig` 口径 / `mcpSignature`）、`mcpStatus` 四态（任侧签名缺失为 unknown）、凭据前缀归一 `mcpRefKey` 与摘要 `mcpRowSummary`；`compareDshVersion` 的 semver 序（prerelease 逐标识、前导 v 与 build 元数据不参与、畸形回 null）与 `dshDrift` 三态；`accessHostDisplay` 的 IPv6 方括号。
 - `localenv.test.ts`：技能摘要折叠（`foldSkillDigest`）；勾选技能文件收集（`collectSkillFiles` 目录包与单文件并集、base64 编码、隐藏段跳过）；MCP 行扫描与草稿映射（`scanMcpRows` 识别官方行插件的 insert 行 / 覆盖行 fold / `unsupported` 三类禁选归类 / 配置不合法回退行 id，`mcpConfigToDraft` 的 stdio / http 映射与 args 归一）。
 - `localproc.test.ts`：`decodeLocalOutput`（win32 + 936 的 GBK 字节解出原文、UTF-8 不被回退误转、65001 / 未知 / null 码页保持 UTF-8、非 win32 不回退）；`codepageLabel` 常见码页映射与 65001 / 未知归 null；`parseCodepageOutput` 从 chcp 本地化输出解析数字（无数字 / 空回 null）；`resolveWindowsCommand` 目录优先于扩展名、跳过缺失项与空目录段、全缺回 null；`resolveWindowsPnpm` 按 PATH 找绝对路径、找不到 / PATH 缺失回 null。
-- `hostversion.test.ts`：`readHostDshVersion` 从宿主入口解析宿主 app-boot 版本（同机另一目录的旧副本不影响）、入口缺省 / 包缺版本回 null。
+- `hostversion.test.ts`：`readHostDshVersion` 从宿主入口解析宿主 app-boot 版本（同机另一目录的旧副本不影响）、pnpm 符号链接布局下按真实路径解析、入口缺省 / 包缺版本回 null。
 - `service.test.ts`：单元内容与启动 / 停止 / 轮询 / 端口探测 / 端口读取 / 网卡地址探查 / 存活核实命令的确定性文本断言——Type=exec、登录 PATH 注入、显式 `--host` 与可选 `--trusted-host`、显式 --port、% 与引号转义、标记行、候选端口表、核实命令只读不 start/restart/stop。
 - `sshconfig.test.ts`：Host 字段、通配与 Match 截断、同名合并、Include 展开与环、缺失文件。
 - `ssh.test.ts`：`buildSshInvocation` 的三种目标与 extra 参数位置；口令场景无 BatchMode；失败分类含 host-key；askpass 环境与 hook 自检真跑子进程。
