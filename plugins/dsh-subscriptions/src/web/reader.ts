@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { WebError } from '@deepseek-ai/dsh-web'
+import { callWithTransientRetry, toolErrorText } from './retry'
 import { describeShape } from './shared'
 
 const READER_URL = 'https://open.bigmodel.cn/api/mcp/web_reader/mcp'
@@ -38,10 +39,7 @@ export function parseReaderContent(result: {
   content: readonly { type: string; text?: string }[]
 }): string {
   if (result.isError) {
-    const detail = result.content
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text)
-      .join('\n')
+    const detail = toolErrorText(result)
     throw readerError(`智谱网页阅读失败：${detail || '远端工具未提供错误详情'}`)
   }
   let data: unknown
@@ -109,9 +107,13 @@ export function createZhipuReader(resolveToken: () => Promise<string>, endpoint 
       ) {
         throw readerError(`智谱网页阅读工具 ${tool.name} 的 url 参数不符合预期`)
       }
-      const result = await client.callTool(
-        { name: tool.name, arguments: { url } },
-        { signal, timeout: REQUEST_TIMEOUT_MS, toolDefinition: tool },
+      const result = await callWithTransientRetry(
+        () =>
+          client.callTool(
+            { name: tool.name, arguments: { url } },
+            { signal, timeout: REQUEST_TIMEOUT_MS, toolDefinition: tool },
+          ),
+        signal,
       )
       return parseReaderContent(result)
     } catch (error) {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createZhipuSearch, parseSearchResult } from '../src/web/search'
 
 const mocks = vi.hoisted(() => ({
@@ -170,5 +170,79 @@ describe('智谱搜索核心', () => {
       code: 'WEB_ABORTED',
     })
     expect(mocks.connect).toHaveBeenCalledOnce()
+  })
+})
+
+describe('智谱搜索瞬时失败与内容过滤', () => {
+  const transient = {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: 'MCP error -500: 500 Internal Server Error: "{"error":{"code":"1234","message":"网络错误，错误id：2026122322594333c8156d34ba45fa，请稍后重试"}}"',
+      },
+    ],
+  }
+  const contentFilter = {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: 'MCP error -400: {"contentFilter":[{"level":1,"role":"search"}],"error":{"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。"}}',
+      },
+    ],
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('瞬时 -500 重试一次后成功', async () => {
+    vi.useFakeTimers()
+    mocks.callTool
+      .mockResolvedValueOnce(transient)
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '[]' }] })
+    const search = createZhipuSearch(async () => 'test-key')
+    const pending = search('测试')
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(pending).resolves.toEqual({ sources: [], truncated: false })
+    expect(mocks.callTool).toHaveBeenCalledTimes(2)
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('传输层 5xx 抛错重试一次后成功', async () => {
+    vi.useFakeTimers()
+    mocks.callTool
+      .mockRejectedValueOnce(Object.assign(new Error('服务暂不可用'), { status: 503 }))
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '[]' }] })
+    const search = createZhipuSearch(async () => 'test-key')
+    const pending = search('测试')
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(pending).resolves.toEqual({ sources: [], truncated: false })
+    expect(mocks.callTool).toHaveBeenCalledTimes(2)
+  })
+
+  it('内容安全 1301 不重试并提示改写查询或切换提供方', async () => {
+    mocks.callTool.mockResolvedValue(contentFilter)
+    const search = createZhipuSearch(async () => 'test-key')
+    await expect(search('开源社群')).rejects.toThrow(
+      /智谱搜索被内容安全策略拦截（错误码 1301）[\s\S]*系统检测到[\s\S]*请改写查询，或在「网页搜索与获取」设置中切换其他搜索提供方/,
+    )
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('等待重试期间取消不再发起第二次请求', async () => {
+    vi.useFakeTimers()
+    mocks.callTool.mockResolvedValueOnce(transient)
+    const controller = new AbortController()
+    const search = createZhipuSearch(async () => 'test-key')
+    const pending = search('取消', controller.signal)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'WEB_ABORTED' })
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    expect(mocks.close).toHaveBeenCalledOnce()
   })
 })

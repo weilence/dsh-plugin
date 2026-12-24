@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { WebSearchResult, WebSearchSource } from '@deepseek-ai/dsh-web'
+import { callWithTransientRetry, isContentFilterRejection, toolErrorText } from './retry'
 import { describeShape } from './shared'
 
 const SEARCH_URL = 'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp'
@@ -10,6 +11,12 @@ const MAX_RESULT_CHARS = 200_000
 
 function searchError(message: string, cause?: unknown): WebError {
   return new WebError(message, 'WEB_PROVIDER_ERROR', cause === undefined ? undefined : { cause })
+}
+
+const CONTENT_FILTER_HINT = '请改写查询，或在「网页搜索与获取」设置中切换其他搜索提供方。'
+
+function contentFilterMessage(detail: string): string {
+  return `智谱搜索被内容安全策略拦截（错误码 1301）：${detail || '远端未提供错误详情'}。${CONTENT_FILTER_HINT}`
 }
 
 function safeSearchText(value: string): string {
@@ -56,10 +63,8 @@ export function parseSearchResult(result: {
   content: readonly { type: string; text?: string }[]
 }): WebSearchResult {
   if (result.isError) {
-    const detail = result.content
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text)
-      .join('\n')
+    const detail = toolErrorText(result)
+    if (isContentFilterRejection(detail)) throw searchError(contentFilterMessage(detail))
     throw searchError(`智谱搜索失败：${detail || '远端工具未提供错误详情'}`)
   }
   // 实测稳定契约：单一 text 块承载来源数组，且被再包了一层 JSON 字符串
@@ -126,14 +131,20 @@ export function createZhipuSearch(resolveToken: () => Promise<string>, endpoint 
       ) {
         throw searchError(`智谱搜索工具 ${tool.name} 的 search_query 参数不符合预期`)
       }
-      const result = await client.callTool(
-        { name: tool.name, arguments: { search_query: query } },
-        { signal, timeout: REQUEST_TIMEOUT_MS, toolDefinition: tool },
+      const result = await callWithTransientRetry(
+        () =>
+          client.callTool(
+            { name: tool.name, arguments: { search_query: query } },
+            { signal, timeout: REQUEST_TIMEOUT_MS, toolDefinition: tool },
+          ),
+        signal,
       )
       return parseSearchResult(result)
     } catch (error) {
       if (signal?.aborted) throw new WebError('智谱搜索已取消', 'WEB_ABORTED', { cause: error })
       if (error instanceof WebError) throw error
+      const detail = error instanceof Error ? error.message : String(error)
+      if (isContentFilterRejection(detail)) throw searchError(contentFilterMessage(detail), error)
       throw searchError(`智谱搜索请求失败：${String(error)}`, error)
     } finally {
       await client.close()

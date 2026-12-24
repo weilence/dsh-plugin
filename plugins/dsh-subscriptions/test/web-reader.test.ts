@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createZhipuReader, parseReaderContent } from '../src/web/reader'
 
 const mocks = vi.hoisted(() => ({
@@ -128,5 +128,78 @@ describe('智谱网页阅读核心', () => {
       code: 'WEB_ABORTED',
     })
     expect(mocks.connect).toHaveBeenCalledOnce()
+  })
+})
+
+describe('智谱网页阅读瞬时失败重试', () => {
+  const transient = {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: 'MCP error -500: 500 Internal Server Error: "{"error":{"code":"1234","message":"网络错误，错误id：2026122322594333c8156d34ba45fa，请稍后重试"}}"',
+      },
+    ],
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('同一会话内对 -500 网络错误重试一次后成功', async () => {
+    vi.useFakeTimers()
+    mocks.callTool
+      .mockResolvedValueOnce(transient)
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '正文' }] })
+    const read = createZhipuReader(async () => 'test-key')
+    const pending = read('https://example.com')
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(pending).resolves.toBe('正文')
+    expect(mocks.connect).toHaveBeenCalledOnce()
+    expect(mocks.listTools).toHaveBeenCalledOnce()
+    expect(mocks.callTool).toHaveBeenCalledTimes(2)
+    expect(mocks.callTool.mock.calls[1]?.[0]).toEqual({
+      name: 'webReader',
+      arguments: { url: 'https://example.com' },
+    })
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('重试仍返回瞬时失败时只尝试两次并保留原始错误与错误 id', async () => {
+    vi.useFakeTimers()
+    mocks.callTool.mockResolvedValue(transient)
+    const read = createZhipuReader(async () => 'test-key')
+    const pending = expect(read('https://example.com')).rejects.toThrow(
+      /智谱网页阅读失败：MCP error -500[\s\S]*2026122322594333c8156d34ba45fa/,
+    )
+    await vi.advanceTimersByTimeAsync(200)
+    await pending
+    expect(mocks.callTool).toHaveBeenCalledTimes(2)
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('非瞬时 isError（4xx）不重试，原样失败', async () => {
+    mocks.callTool.mockResolvedValueOnce({
+      isError: true,
+      content: [{ type: 'text', text: 'MCP error -400: 目标 URL 无效' }],
+    })
+    const read = createZhipuReader(async () => 'test-key')
+    await expect(read('https://example.com')).rejects.toThrow('MCP error -400: 目标 URL 无效')
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('等待重试期间取消不再发起第二次请求', async () => {
+    vi.useFakeTimers()
+    mocks.callTool.mockResolvedValueOnce(transient)
+    const controller = new AbortController()
+    const read = createZhipuReader(async () => 'test-key')
+    const pending = read('https://example.com', controller.signal)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'WEB_ABORTED' })
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    expect(mocks.close).toHaveBeenCalledOnce()
   })
 })
