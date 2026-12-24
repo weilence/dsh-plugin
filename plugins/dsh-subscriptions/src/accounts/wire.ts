@@ -41,9 +41,9 @@ export interface AccountWire {
   models: readonly AccountModelWire[] | undefined
   /** 暂用 pi-ai 内置目录时带原因；正常加载没有。 */
   degraded: { code: ListingDegradedCode; detail: string | undefined } | undefined
-  /** 在模型目录中隐藏的模型 id；可以暂时不在当前清单中，按路由键保存。 */
+  /** 当前清单内的有效隐藏模型 id；清单外的持久化偏好不下发，降级兜底清单期间不清理。 */
   hiddenModels: readonly string[]
-  /** hiddenModels 的修订号；写入时须带回读取时的修订号。 */
+  /** 持久化隐藏偏好的修订号；写入时须带回读取时的修订号。 */
   hiddenRevision: number
 }
 

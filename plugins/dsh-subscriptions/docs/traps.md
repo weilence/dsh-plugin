@@ -28,6 +28,8 @@
 - 宿主给第三方路由的名字是注册那一刻定下的单个字符串（`LlmProviderInfo.name`，官方 `prepareRoutes` 只在注册 / `replace` 时读 `providerInfo()`），模型选择器原样显示；宿主只对自己的 `deepseek-account` 按词典本地化，没有可覆盖分组标签的插槽，宿主侧也没有语言服务（`ctx.locale` 只存在于 client 包）——第三方路由名要随界面语言，只能 client 上报语言、Host 换名后 `replace`。
 - pi-ai 给 Provider 起的是 API 目录名（`zai-coding-cn` 叫 Z.AI Coding CN、`openai-codex` 叫 OpenAI Codex (legacy)），不适合订阅场景；智谱国内（models.dev `zhipuai-coding-plan`，open.bigmodel.cn）与国际（`zai-coding-plan`，api.z.ai）是智谱 / Z.ai 两个品牌，不能混用。
 - 官方 web seam 的 provider `id` 是能力内唯一的自由字符串（注册 / 注销各自发 `web/providers-changed`，设置页下拉动态刷新）；`title` 是单字符串快照、插件 provider 无多语言路径，界面语言变化要注销重注册；`available()` 必须廉价且不发网络；`ready` 缺省即就绪，按账号签发 PAT 的失败留给调用时报错。
+- 智谱 `web_reader` 实测（2026-12-23）：新 URL 首次抓取会间歇返回工具结果 `isError=true`，文本是 `MCP error -500: 500 Internal Server Error: "{"error":{"code":"1234","message":"网络错误，错误id：...，请稍后重试"}}"`；同一 URL 立即重试（同一 MCP 会话）常以数百毫秒命中缓存成功——8 个新 URL 中 4 个首次失败、首次重试全部恢复。不能按 URL / 鉴权 / 参数问题处理，也不能无限重试（宿主网页工具默认总预算 30 秒）；插件只重试一次，等待 200ms 且尊重取消信号。
+- 智谱 `web_search_prime` 实测（2026-12-23）：内容安全拒绝是工具结果 `isError=true`、`MCP error -400` 加 `contentFilter` 的 `code 1301`；同一 query 连续 3 次均失败、换 query 可成功，重试无益。宿主 `@deepseek-ai/dsh-tool-web` 对一次 `web_search` 的多个 `queries` 并发执行，任一 query 失败即取消其余并整体抛错——一个被过滤 query 会表现为整批搜索失败。
 - 默认推理档的两个语义层不要混：`LlmModelInfo`（listModels）没有 `reasoning` 字段，选择器的默认档来自 `resolveModel` 的精确路由信息；pi-ai 把不带 effort 的请求当 `off`，不经选择器的路径（预设直连模型的 agent）要靠 provider 级 `profile.reasoning` 兜底，而它只接受单值——异族模型组硬设会让官方 seam 大面积退回「无默认」。
 
 ## 易错点
@@ -49,7 +51,7 @@
 - Codex 用量实现耦合 pi-ai 的私有凭据记录格式与 OAuth 刷新契约——升级宿主时须复核。
 - 智谱用量的降级判据是传输类失败：`fetchZhipuQuota` 遇 fetch 抛 TypeError / DOMException（没拿到应答）原样抛出交服务层降级；拿到应答后的失败（JSON.parse 的 SyntaxError、响应超体积、`success:false`）归 `ok:false` 如实上报，不得回退旧数据。
 - 用量服务的缓存判断里失败节流必须优先于成功缓存（有失败记录且节流过期就重试；降级回退的对象是缓存里的旧引用，不得回写、不得刷新成功时刻）——否则失败过后新鲜的成功缓存会短路，网络恢复后最多多等一个成功 TTL（4 分钟）才重试。
-- 隐藏模型只能过滤 `AccountAdapter.listModels` 的返回值，不能从 profile 的 `piProvider.getModels()` 里删——后者同时是 `resolveModel` 与请求使用的模型清单，删掉会让已有会话与已保存的默认模型报模型不存在。写偏好成功后必须发 `llm/models-updated`，否则模型选择器不会重拉目录。
+- 隐藏模型只能过滤 `AccountAdapter.listModels` 的返回值，不能从 profile 的 `piProvider.getModels()` 里删——后者同时是 `resolveModel` 与请求使用的模型清单，删掉会让已有会话与已保存的默认模型报模型不存在。目录下发的 `hiddenModels` 必须是当前清单内的有效隐藏集合（不能直接下发持久化原集），否则清单外旧 id 混进隐藏数量、面板又没有对应行可取消；失效偏好的清理只在正常清单上做，降级兜底清单下删除会让临时目录故障变成永久丢失偏好。写偏好成功后必须发 `llm/models-updated`，否则模型选择器不会重拉目录。
 
 ## 禁止事项
 

@@ -13,7 +13,7 @@
 
 ## 实现约束
 
-- 隐藏模型是账号路由键上的显示偏好，由 `storageDomain` 的 `dsh_subscriptions` 域 `hidden_models` 表持久化（`{ models, revision }`），与凭据记录及 loader 配置分开；写入按账号在宿主内串行、以读取时的 revision 作乐观并发栅栏，成功后广播 `llm/models-updated`。它只在 `AccountAdapter.listModels` 的模型目录里过滤，不阻止 `resolveModel` / 请求，也不改 `allowedModels` 等显式引用。`storageDomain` 是账号运行时的依赖之一（标准 `dsh-base` 已提供）。
+- 隐藏模型是账号路由键上的显示偏好，由 `storageDomain` 的 `dsh_subscriptions` 域 `hidden_models` 表持久化（`{ models, revision }`），与凭据记录及 loader 配置分开；写入按账号在宿主内串行、以读取时的 revision 作乐观并发栅栏，成功后广播 `llm/models-updated`。目录下发与适配器过滤统一使用存储集合与当前模型清单的交集（有效隐藏集合）；正常清单加载完成后清理清单外的失效偏好并递增修订号，降级兜底清单不清理，写入只接受当前清单中的 id。它只在 `AccountAdapter.listModels` 的模型目录里过滤，不阻止 `resolveModel` / 请求，也不改 `allowedModels` 等显式引用。`storageDomain` 是账号运行时的依赖之一（标准 `dsh-base` 已提供）。
 - 凭据绝不下发浏览器：API Key、PAT、订阅令牌只留在 host；账号目录与登录事件流只含展示数据，Host 错误消息不含响应正文与令牌。
 - 账号 = 一条凭据记录 `dsh-subscriptions/<routeKey>`，载荷是 `AccountEnvelope`（`accounts/credential-store.ts`）；账号集合以记录为准——任何变更经 `credentials/record-updated` → `sync()` 重建，不在内存里另存账号状态。
 - 路由键自动编号（`<providerId>`、`-2`、`-3`…）：添加账号不让用户起名，凭据键不按用户名生成（键在登录开始前必须确定，且字符集放不下用户名）；路由名 = Provider 的界面语言名 + 括号后缀（登录用户名优先，没有则键后缀）；路由冲突（`DUPLICATE_ADAPTER`）按账号报告原因，禁止静默改名。
@@ -28,14 +28,14 @@
 ## 结构导览（每文件一行）
 
 - `src/index.ts`：host half 入口——models.dev 镜像、账号 HTTP 面挂接；`ctx.inject(['llm','credentials','authorization'])` 内构造 `AccountRuntime`，任一服务缺席时运行时不启动、接口给出 503 原因。
-- `src/accounts/runtime.ts`：`AccountRuntime`——账号集合（按凭据记录重建）、路由提交（`commitRoutes`，只在集合变化时重建 profiles / 注册）、登录尝试（同一时刻一个）、清单加载（保质期 10 分钟）、PAT 缓存；`AccountAdapter` 继承官方 `PiAiAdapter`，在请求前确保清单已加载、`AUTH` 失败作废 PAT，并在 `listModels` 过滤该账号隐藏的模型；`setHiddenModels` 校验并写隐藏偏好。
+- `src/accounts/runtime.ts`：`AccountRuntime`——账号集合（按凭据记录重建）、路由提交（`commitRoutes`，只在集合变化时重建 profiles / 注册）、登录尝试（同一时刻一个）、清单加载（保质期 10 分钟）、PAT 缓存；`AccountAdapter` 继承官方 `PiAiAdapter`，在请求前确保清单已加载、`AUTH` 失败作废 PAT，并在 `listModels` 过滤该账号的有效隐藏模型；正常清单重载后清理失效隐藏偏好，`setHiddenModels` 按当前清单校验并写隐藏偏好。
 - `src/accounts/bridge.ts`：账号 HTTP 面（10 个 exact 路由，明细见「HTTP 面与 wire 契约」）；GET 校验 Host，POST 另校验 `sec-fetch-site`。
 - `src/accounts/credential-store.ts`：`AccountEnvelope` 解析与 pi-ai `CredentialStore` 适配——pi-ai 的 `Models.login` / `getAuth` 经它读写 `dsh-subscriptions/<key>` 记录，`modify` 按「待写入目标」建信封；`closedAuthContext` 让环境变量里的同名 Key 不能让账号路由通过鉴权。
 - `src/accounts/relay.ts`：`AuthAttemptRelay`——flow 交互 ↔ 事件缓冲中继（seq 跨尝试单调递增；answer / decline / 撤回 / 结算各有事件）。
 - `src/accounts/flows.ts`：pi-ai 登录事件 → seam 通知、pi-ai 问题 → seam 问题的转写（Host 补的默认提示带 `hint`）。
 - `src/accounts/keys.ts`：路由键（自动编号、键后缀）与路由名的纯函数。
 - `src/accounts/listing.ts`：清单来源——有模型列表接口时接口 id 定成员；models.dev 目录按 id 提供模型信息、协议族（npm）、端点（api）与推理档位（reasoning_options），没有接口直接用目录；models.dev 没有该 Provider 数据时由 pi-ai 内置目录兜底（模型列表与模型信息）；pi-ai 内置模型还提供协议实现模板（同协议族同 id 优先 / 同族模板合成）。
-- `src/accounts/hidden-models.ts`：隐藏模型的持久化——storage domain `dsh_subscriptions` 的 `hidden_models` 表（键是账号路由键，值是 `{ models, revision }`）与宿主内串行、带修订号栅栏的写入。
+- `src/accounts/hidden-models.ts`：隐藏模型的持久化——storage domain `dsh_subscriptions` 的 `hidden_models` 表（键是账号路由键，值是 `{ models, revision }`）与宿主内串行、带修订号栅栏的写入；清单外失效项由运行时在正常清单加载后清理。
 - `src/accounts/pi-ai.ts`：定位宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai 并加载其 `providers/all`（失败退回插件自带副本）。
 - `src/accounts/names.ts`：Provider 的界面语言名表（中 / 英）与语言标签归并成取名语言（zh 系 → 中文，其余 → 英文）；未收录的 Provider 由调用方回退 pi-ai Provider 名。
 - `src/accounts/wire.ts`：Host↔client 的 isomorphic wire 契约与路径常量（client 经 type-only 引用共享）。
@@ -45,7 +45,7 @@
 - `src/mirror.ts`：models.dev 目录镜像——GET + If-None-Match、6 小时周期、退避重试、快照持久化到 `$DSH_HOME/cache/dsh-subscriptions/`；快照变化（装载持久化快照 / 远端更新）经 `onChange` 通知清单层重建，目录本体不下发给 client。
 - `src/catalog/`：models.dev wire 解析（parse）与类型（types）。
 - `src/usage/`：按账号路由键查询的 Provider 分型用量（zhipu / codex / copilot 适配 + 服务层缓存，语义见「用量适配与展示语义」）。
-- `src/web/`：按账号的网页搜索 / 阅读——`search.ts` / `reader.ts`（智谱 MCP 端点调用与严格结果解析，凭据按账号解析）、`providers.ts`（web 服务接口适配）、`registry.ts`（对账注册：增注册、退注销、换名注销重注册）、`shared.ts`（provider id / 标题基名 / 选中说明 / 未知形状描述）。
+- `src/web/`：按账号的网页搜索 / 阅读——`search.ts` / `reader.ts`（智谱 MCP 端点调用与严格结果解析，凭据按账号解析）、`retry.ts`（瞬时 5xx / 传输失败分类、内容过滤识别与同会话单次重试）、`providers.ts`（web 服务接口适配）、`registry.ts`（对账注册：增注册、退注销、换名注销重注册）、`shared.ts`（provider id / 标题基名 / 选中说明 / 未知形状描述）。
 - `src/client/index.ts`：client half 入口——词典注册、`AccountStore`、界面语言上报、四个 slot（`main` 全局面板页 + `sidebar.panellist` 侧栏入口、`conversation.input.right` 用量胶囊、`shell.overlay` 常驻通知）——本插件 client half 在 `src/client/` 目录而非 `src/client.tsx`（与[根 docs/architecture.md](../../../docs/architecture.md)「双 half 架构」的缺省形态不同）。
 - `src/client/language.ts`：`reportUiLanguage`——启动、语言快照变化与连接重建时向 Host 上报界面语言（串行上报，失败不记为已上报），Host 换名后刷新账号目录。
 - `src/client/store.ts`：`AccountStore`——账号目录以 Host 为准（订阅 `credentials/record-updated` / `llm/adapters-updated` / `llm/models-updated`），登录尝试由 700ms 事件轮询循环独占持有，页面刷新后采纳 Host 仍在进行的登录；一次性通知经 `NoticeRelay` 送壳层常驻显示点（机制见[根 docs/panel.md](../../../docs/panel.md)「面板交互约定」节）。
@@ -65,12 +65,12 @@
 
 全部为 exact 路由，同源校验：Host 必须是 webServer 监听地址，POST 另要求 `sec-fetch-site` 为 same-origin / none / 缺省。
 
-- `GET /dsh-subscriptions/accounts`：账号目录 `{ runtime, providers, accounts, attempt }`——`runtime.ok=false` 时带原因（依赖服务缺席 / 运行时未启动）；`providers` 是可登录的 Provider（id / kind / `name` 即界面语言名 / `usage` 是否有用量适配器）；`accounts[]` 每项 `{ key, provider, displayName, suffix?, error?, models?: [{ id, name, contextWindow, maxTokens, input, levels }], degraded?: { code: 'catalog_unavailable' | 'catalog_empty', detail? }, hiddenModels, hiddenRevision }`（`displayName` 是模型选择器里的路由名，`suffix` 是它括号里的部分——登录用户名，没有则路由键去掉 Provider 前缀的部分；`models` 清单未加载时缺省，`levels` 是可选推理档位、不推理的为空；`degraded` 只在暂用 pi-ai 内置目录时出现；`hiddenModels` 是该账号在模型目录里隐藏的模型 id，`hiddenRevision` 是写入时须带回的修订号）；`attempt` 是本插件发起、仍在进行的登录 `{ key, provider, name }`（`name` 为登录成功后将用的路由名）或 `null`。
+- `GET /dsh-subscriptions/accounts`：账号目录 `{ runtime, providers, accounts, attempt }`——`runtime.ok=false` 时带原因（依赖服务缺席 / 运行时未启动）；`providers` 是可登录的 Provider（id / kind / `name` 即界面语言名 / `usage` 是否有用量适配器）；`accounts[]` 每项 `{ key, provider, displayName, suffix?, error?, models?: [{ id, name, contextWindow, maxTokens, input, levels }], degraded?: { code: 'catalog_unavailable' | 'catalog_empty', detail? }, hiddenModels, hiddenRevision }`（`displayName` 是模型选择器里的路由名，`suffix` 是它括号里的部分——登录用户名，没有则路由键去掉 Provider 前缀的部分；`models` 清单未加载时缺省，`levels` 是可选推理档位、不推理的为空；`degraded` 只在暂用 pi-ai 内置目录时出现；`hiddenModels` 是该账号当前清单中的有效隐藏模型 id（清单未加载时为空），`hiddenRevision` 是持久化隐藏偏好的修订号、写入时须带回）；`attempt` 是本插件发起、仍在进行的登录 `{ key, provider, name }`（`name` 为登录成功后将用的路由名）或 `null`。
 - `POST /dsh-subscriptions/accounts` `{ provider }`：为新账号选定路由键并立即开始登录，应答 `{ key }`；未知 Provider 404、已有登录进行中 409。
 - `POST …/accounts/sign-in { key }`：已有账号重新登录（换账号 / 令牌失效）；登录进行中 409、账号不存在 404。
 - `POST …/accounts/sign-out { key }`：删除记录并同步释放路由；登录进行中 409、账号不存在 404。
 - `POST …/accounts/refresh { key }`：重建清单（重读 models.dev 目录并重拉 `/models` 过滤）。
-- `POST …/accounts/hidden-models` `{ key, models, revision }`：`models` 是该账号完整的隐藏集合（非增量），其中的 id 必须是该账号当前清单中的模型或已经隐藏的模型（否则 400，重复也 400）；`revision` 是读取时的 `hiddenRevision`，不匹配 409；未知账号 404。成功返回 `{ revision }` 并发 `llm/models-updated`。
+- `POST …/accounts/hidden-models` `{ key, models, revision }`：`models` 是该账号完整的隐藏集合（非增量），其中的 id 必须是该账号当前清单中的模型（否则 400，重复也 400）；`revision` 是读取时的 `hiddenRevision`，不匹配 409；未知账号 404。成功返回 `{ revision }` 并发 `llm/models-updated`。
 - `GET …/accounts/events?after=<seq>`：登录事件流 `{ events, running }`，事件 `{ kind: notice | prompt | answered | withdrawn | outcome, seq }`，`after` 为游标；页面刷新后 `after=0` 全量重放。
 - `POST …/accounts/answer`：`{ value }` 或 `{ declined: true }`；没有待应答的问题 409。空字符串是合法应答（copilot 的「Enterprise URL，空 = github.com」靠空提交推进）。
 - `POST …/accounts/cancel`：取消进行中的登录。
@@ -104,8 +104,8 @@
 - 推理档位：所有成员模型的 `thinkingLevelMap` 都按 models.dev 的 `reasoning_options.effort` 值推导（不再沿用 pi-ai 的档位表），约定与 pi-ai 自己的档位表一致——支持的档位映射到同名线上值、`none` 对应 `off`、其余显式 `null`；没有 effort（toggle / budget_tokens）或模板协议不承载 `reasoning_effort`（`supportsReasoningEffort: false`）的按开关处理、不编档位表。档位经 pi-ai 的 `getSupportedThinkingLevels` 抵达宿主模型选择器，也随账号目录下发（`models[].levels`）。
 - 回退：模型列表接口失败或返回空列表时不标降级（记宿主日志），成员回退到 models.dev 目录；接口 id 与目录对不上（过滤后为空）同样回退到不过滤的目录成员，避免账号凭空没有模型。
 - 降级：models.dev 未就绪（镜像尚无快照）时用 pi-ai 内置目录兜底并带 `degraded: { code: 'catalog_unavailable', detail: <镜像最近一次错误> }`；目录里没有可选对话模型（或全部无法合成）时同样用内置目录兜底并带 `catalog_empty`；兜底时接口取到的 id 仍约束内置目录（过滤后为空则不过滤）。面板以警示胶囊呈现，正常状态没有来源标签。
-- 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`。
-- 隐藏：`AccountAdapter.listModels` 按账号路由键去掉存储里的隐藏 id；`resolveModel` / `prepareCall` 仍解析完整清单，故已有会话、已保存的默认模型与显式引用不受影响（当前会话正用着被隐藏的模型时，模型选择器按官方「已选模型不在目录」的既有行为显示占位）。`directory()` 的模型清单不过滤，面板能看到并恢复隐藏项；隐藏不改变子智能体授权列表等显式引用。隐藏写成功发 `llm/models-updated`，各模型目录随之重拉。
+- 刷新：镜像快照变化（装载持久化快照 / 远端更新，`CatalogMirror.onChange`）即 `reloadListings()` 重建已注册账号的清单；保质期 10 分钟——请求前（`listModels` / `resolveModel` / `prepareCall`）确保清单未过期，过期的在后台重拉；面板「刷新模型」强制重拉。清单加载完成发 `llm/models-updated`；正常清单（非降级）加载或刷新完成后，清掉持久化隐藏集合中不在新清单里的 id（有变化才递增修订号并落盘，与本次加载合并发一次事件）；降级兜底清单不清理，保留偏好待正常清单恢复。
+- 隐藏：`AccountAdapter.listModels` 按账号路由键去掉有效隐藏集合里的 id（存储隐藏集合与当前模型清单的交集）；`resolveModel` / `prepareCall` 仍解析完整清单，故已有会话、已保存的默认模型与显式引用不受影响（当前会话正用着被隐藏的模型时，模型选择器按官方「已选模型不在目录」的既有行为显示占位）。`directory()` 的模型清单不过滤，面板能看到并恢复隐藏项；下发的 `hiddenModels` 只含当前清单内的隐藏 id，行头徽标、隐藏数量与「全部显示」都以它为准；隐藏不改变子智能体授权列表等显式引用。隐藏写成功发 `llm/models-updated`，各模型目录随之重拉。
 
 ## 网页搜索与获取
 
@@ -113,6 +113,8 @@
 - 对账时机：`sync()` → `applyRecords()` 之后与 `setLanguage()` 时——新增账号注册、退出账号注销、标题变化的注销重注册；对账目标按路由键排序，注册顺序稳定。注册失败记宿主日志、本对不入册，下次对账重试；fetch 侧注册失败回滚已注册的搜索侧。
 - 凭据：搜索 / 阅读调用经 `webToken(路由键)` → `zhipuCredential` → `projectToken` 取 PAT——与模型路由、用量查询共用同一份缓存与签发链；模型请求 `AUTH` 失败作废 PAT 缓存的逻辑同样惠及搜索 / 阅读。
 - 范围：`zai` 国际账号不注册（`open.bigmodel.cn` 的 MCP 端点只验证过国内侧）；原 `dsh-zhipu-tools` 的环境变量 Key 通道（`ZAI_CODING_CN_API_KEY`）已随插件删除移除。
+- 瞬时失败重试：搜索 / 阅读的 `callTool` 在同一个 MCP 会话内，仅对上游 5xx / 传输类失败（工具结果 `isError` 文本含 `MCP error -5xx` / 5xx 文本 / 「网络错误，错误id：」，或抛错带 5xx 状态 / 传输类错误码 / fetch `TypeError`）等待 200ms 后重试一次（共 2 次尝试），不重新握手、不重建会话，等待尊重取消信号，并受宿主网页工具总超时约束；重试仍失败时保留最后一次原始错误文本与智谱错误 id。其他 4xx、参数 / schema / 解析错误不重试。
+- 内容安全 1301：搜索收到 `contentFilter` 1301（结果 `isError` 或抛错文本）时不重试，以「智谱搜索被内容安全策略拦截（错误码 1301）」明确指出上游拒绝，保留原始明细并提示改写查询或在「网页搜索与获取」设置中切换其他搜索提供方；不伪装成网络失败或空结果。
 
 ## 智谱 PAT 链
 
@@ -151,4 +153,4 @@
 - 拍板决策：网页搜索 / 阅读 provider 按账号一对、id 内嵌路由键、标题带账号标识（原 dsh-zhipu-tools 是插件级单 provider + 环境变量 Key）——多账号各自点名、计费归属清晰；「单 provider、调用时挑账号」被否：账号选择对用户不可见，下拉也无法区分账号。provider 随记录生灭、`available()` 恒真：账号退出即注销，比凭据缺席标记更直白。`zai` 国际账号暂缓——MCP 端点未验证，不猜端点。
 - 拍板决策：订阅模型的默认推理档为最高档——profile 级只能单值，oauth 账号模型异族（Claude 封顶 high、GPT 系有 xhigh/max）硬设会大面积退回无默认，所以 provider 级 `reasoning` 只给同族的智谱账号（glm 全系 max），其余账号靠 `resolveModel` 出口按模型改写。代价：默认烧档更快，额度消耗显著上升；用户已明确接受。官方 seam 对模型不支持的已配置档位退回「无默认」而非报错，共同最高档的取法保证了全模型合法。
 - 拍板决策：OpenCode Go 复刻官方 `@opencode/console` 连接器的设备授权（同一 client id `opencode-console-cli`）——浏览器批准后令牌自动落位，无 Key 可贴；access token 直接作为模型请求的凭据（官方连接器对 DSH 的集成正是把登录态令牌当 API key 解析），临期或被拒才刷新。「登录后调 Console API 程序化创建 Personal API Key」暂不做：没有证据表明 inference/go 拒绝登录态令牌，端到端实测拒绝再补。models.dev 的 `-free` 模型仅限 OpenCode 客户端内使用（API 调用 403）：先用公开的 `/inference/v1/models` 过滤，接口对不上时回退不过滤（既有语义）。
-- 拍板决策：隐藏模型是账号路由键 × 模型 id 的持久显示偏好，只过滤 `listModels`，不阻止解析与请求，也不改显式授权引用；存在 storageDomain 而非凭据记录 / loader 配置，写入带 revision 栅栏。同一模型在别的账号上不受影响；偏好跟路由键走，退出登录不清除（以后同一路由键的账号沿用），面板「全部显示」可清。不在聊天模型选择单独过滤——DSH 的模型目录没有按入口过滤的扩展点。
+- 拍板决策：隐藏模型是账号路由键 × 模型 id 的持久显示偏好，只过滤 `listModels`，不阻止解析与请求，也不改显式授权引用；存在 storageDomain 而非凭据记录 / loader 配置，写入带 revision 栅栏。同一模型在别的账号上不受影响；偏好跟路由键走，退出登录不清除（以后同一路由键的账号沿用），面板「全部显示」可清。模型从正常清单中消失后，其隐藏偏好随清单加载清理（恢复同名模型时默认可见）；降级兜底清单期间不清理，避免临时目录故障误删偏好。不在聊天模型选择单独过滤——DSH 的模型目录没有按入口过滤的扩展点。

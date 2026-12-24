@@ -7,6 +7,7 @@ import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-s
 import type { AssistantMessage, OAuthAuth } from '@earendil-works/pi-ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { notifyPiAiEvent, restatePiAiPrompt } from '../src/accounts/flows'
+import { HiddenModelsStore } from '../src/accounts/hidden-models'
 import { accountProvidersOf, type AccountRuntime } from '../src/accounts/runtime'
 import type {
   ModelsDevCatalog,
@@ -27,6 +28,7 @@ import {
   fakeProvider,
   fakeZcodeProvider,
   jsonResponse,
+  memoryHiddenTable,
   opencodeRecord,
   oauthRecord,
   zcodeRecord,
@@ -1174,6 +1176,85 @@ describe('模型清单降级与刷新', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000)
     await host.registered?.listModels('openrouter')
     await vi.waitFor(() => expect(listing).toHaveBeenCalledTimes(3))
+  })
+
+  it('清单移除模型后清理失效隐藏偏好，恢复的模型不再自动隐藏；写入只接受当前清单模型', async () => {
+    let current = devCatalog('anthropic', [devModel('anthropic-m1'), devModel('anthropic-m2')])
+    const host = fakeHost()
+    host.putAccount('anthropic', oauthRecord('anthropic'))
+    const hidden = new HiddenModelsStore(memoryHiddenTable())
+    const runtime = createRuntime(host, [fakeProvider('anthropic')], {
+      modelsDev: () => current,
+      hiddenModels: hidden,
+    })
+    await runtime.sync()
+    await listed(runtime, 'anthropic')
+    expect(await runtime.setHiddenModels('anthropic', ['anthropic-m1', 'anthropic-m2'], 0)).toBe(1)
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      hiddenModels: ['anthropic-m1', 'anthropic-m2'],
+      hiddenRevision: 1,
+    })
+    current = devCatalog('anthropic', [devModel('anthropic-m1')])
+    await runtime.refreshListing('anthropic')
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      models: [{ id: 'anthropic-m1' }],
+      hiddenModels: ['anthropic-m1'],
+      hiddenRevision: 2,
+    })
+    expect(hidden.get('anthropic')).toEqual({ models: ['anthropic-m1'], revision: 2 })
+    expect((await host.registered!.listModels('anthropic')).map((model) => model.id)).toEqual([])
+    await expect(
+      runtime.setHiddenModels('anthropic', ['anthropic-m1', 'anthropic-m2'], 2),
+    ).rejects.toMatchObject({ status: 400 })
+    current = devCatalog('anthropic', [devModel('anthropic-m1'), devModel('anthropic-m2')])
+    await runtime.refreshListing('anthropic')
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      models: [{ id: 'anthropic-m1' }, { id: 'anthropic-m2' }],
+      hiddenModels: ['anthropic-m1'],
+      hiddenRevision: 2,
+    })
+    expect((await host.registered!.listModels('anthropic')).map((model) => model.id)).toEqual([
+      'anthropic-m2',
+    ])
+  })
+
+  it('降级兜底清单不清理隐藏偏好：目录只下发当前清单内的隐藏项，正常清单恢复后重新生效', async () => {
+    let current: ModelsDevCatalog | null = devCatalog('anthropic', [
+      devModel('anthropic-m1'),
+      devModel('anthropic-m2'),
+      devModel('anthropic-m3'),
+    ])
+    const host = fakeHost()
+    host.putAccount('anthropic', oauthRecord('anthropic'))
+    const hidden = new HiddenModelsStore(memoryHiddenTable())
+    const runtime = createRuntime(host, [fakeProvider('anthropic')], {
+      modelsDev: () => current,
+      hiddenModels: hidden,
+      modelsDevError: () => 'models.dev 暂时不可用',
+    })
+    await runtime.sync()
+    await listed(runtime, 'anthropic')
+    expect(await runtime.setHiddenModels('anthropic', ['anthropic-m2', 'anthropic-m3'], 0)).toBe(1)
+    current = null
+    await runtime.refreshListing('anthropic')
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      models: [{ id: 'anthropic-m1' }, { id: 'anthropic-m2' }],
+      degraded: { code: 'catalog_unavailable', detail: 'models.dev 暂时不可用' },
+      hiddenModels: ['anthropic-m2'],
+      hiddenRevision: 1,
+    })
+    expect(hidden.get('anthropic')).toEqual({ models: ['anthropic-m2', 'anthropic-m3'], revision: 1 })
+    current = devCatalog('anthropic', [
+      devModel('anthropic-m1'),
+      devModel('anthropic-m2'),
+      devModel('anthropic-m3'),
+    ])
+    await runtime.refreshListing('anthropic')
+    expect(accountOf(runtime, 'anthropic')).toMatchObject({
+      degraded: undefined,
+      hiddenModels: ['anthropic-m2', 'anthropic-m3'],
+      hiddenRevision: 1,
+    })
   })
 })
 

@@ -362,7 +362,7 @@ export class AccountRuntime {
           this.pats.delete(provider)
           this.tokens.set(provider, { refreshToken: '', accessToken: '', expiresAt: 0 })
         },
-        hiddenModels: (provider) => this.hiddenModels.get(provider).models,
+        hiddenModels: (provider) => this.effectiveHiddenModels(this.accounts.get(provider)),
       },
     )
   }
@@ -375,7 +375,7 @@ export class AccountRuntime {
       usage: isUsageFamily(provider.id),
     }))
     const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => {
-      const hidden = this.hiddenModels.get(entry.key)
+      const hidden = this.effectiveHiddenModels(entry)
       return {
         key: entry.key,
         provider: entry.provider.id,
@@ -384,8 +384,8 @@ export class AccountRuntime {
         error: this.conflicts.get(entry.key),
         models: entry.listing?.models.map(modelWireOf),
         degraded: entry.listing?.degraded,
-        hiddenModels: [...hidden.models],
-        hiddenRevision: hidden.revision,
+        hiddenModels: [...hidden],
+        hiddenRevision: this.hiddenModels.get(entry.key).revision,
       }
     })
     const attempt = this.attemptKey()
@@ -586,6 +586,30 @@ export class AccountRuntime {
     return Promise.resolve()
   }
 
+  private effectiveHiddenModels(entry: AccountEntry | undefined): readonly string[] {
+    const listing = entry?.listing
+    if (entry === undefined || listing === undefined) return []
+    const listed = new Set(listing.models.map((model) => model.id))
+    return this.hiddenModels.get(entry.key).models.filter((model) => listed.has(model))
+  }
+
+  /** 只清理正常清单中的失效 id；降级兜底不代表模型已下架，保留原偏好。 */
+  private async pruneHiddenModels(key: string, models: readonly Model<Api>[]): Promise<void> {
+    const listed = new Set(models.map((model) => model.id))
+    for (;;) {
+      const current = this.hiddenModels.get(key)
+      const kept = current.models.filter((model) => listed.has(model))
+      if (kept.length === current.models.length) return
+      try {
+        await this.hiddenModels.set(key, kept, current.revision)
+        return
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 409) continue
+        throw error
+      }
+    }
+  }
+
   /** models.dev 快照变化后重建已注册账号的清单；等在途的加载结束再重跑，免得并入旧快照的结果。 */
   reloadListings(): Promise<void> {
     return Promise.all(
@@ -606,10 +630,9 @@ export class AccountRuntime {
     const entry = this.accounts.get(key)
     if (entry === undefined) throw new HttpError(404, `账号「${key}」不存在`)
     if (new Set(models).size !== models.length) throw new HttpError(400, '隐藏模型列表不能包含重复项')
-    const hidden = new Set(this.hiddenModels.get(key).models)
     const listed = new Set((entry.listing?.models ?? []).map((model) => model.id))
     for (const model of models) {
-      if (!hidden.has(model) && !listed.has(model)) {
+      if (!listed.has(model)) {
         throw new HttpError(400, `模型「${model}」不在账号「${key}」的当前模型清单中`)
       }
     }
@@ -624,11 +647,20 @@ export class AccountRuntime {
     const entry = this.accounts.get(key)
     if (entry === undefined) return Promise.resolve()
     const task = this.buildListing(entry)
-      .then((listing) => {
+      .then(async (listing) => {
         // 加载期间 sync 会重建条目：结果落到完成时的当前条目，账号已退出则丢弃。
         const current = this.accounts.get(key)
         if (current === undefined) return
         current.listing = listing
+        if (listing.degraded === undefined) {
+          try {
+            await this.pruneHiddenModels(key, listing.models)
+          } catch (error) {
+            this.ctx.logger.warn(
+              `dsh-subscriptions: pruning hidden models for "${key}" failed: ${errMsg(error)}`,
+            )
+          }
+        }
         this.commitProfiles([...this.held])
         this.ctx.emit('llm/models-updated', key)
       })
