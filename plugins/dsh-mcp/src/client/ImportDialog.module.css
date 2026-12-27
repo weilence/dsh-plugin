@@ -60,6 +60,11 @@
   color: var(--dsw-alias-state-success-primary);
 }
 
+.inspect {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .outcomeFail {
   margin-left: 8px;
   color: var(--dsw-alias-state-error-primary);

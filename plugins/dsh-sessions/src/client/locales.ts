@@ -16,8 +16,14 @@ export const zh = {
   'workspace.loading': '正在加载工作区…',
   'workspace.unavailable': '目标工作区不可用，请重新选择。',
   'migrate.title': '迁移会话到工作区',
-  'migrate.description':
-    '迁移在磁盘上原地完成：日志头的工作目录改写为目标路径并移动文件，历史事件逐字节保留。工作目录已等于目标路径时只补挂工作区归属。会话必须空闲且未在宿主中加载，仍有回合、子代理、后台任务或定时活动时会被拒绝。历史文本中的旧路径保持原样。',
+  'migrate.description': '将「{title}」的会话迁移到另一个工作区，已有日志历史保留。',
+  'migrate.notes':
+    '迁移的是会话存储文件，不会移动项目目录里的文件。非快路径会改写日志头的工作目录并移动会话日志，必要时补记目录切换事件；工作目录已等于所选目录时只补挂工作区归属。会话必须空闲且未在宿主中加载。历史文本中的旧路径保持原样。',
+  'migrate.targetDirectory': '目标目录',
+  'migrate.directoryMain': '主目录',
+  'migrate.directoryUnavailable': '不可用',
+  'migrate.directoryPlaceholder': '选择目标工作区后，可从该工作区已保存的目录中选择目标目录。',
+  'migrate.directoryUnavailableHint': '所选目标目录当前不可用（不存在或不是目录），请重新选择。',
   'migrate.confirm': '迁移',
   'migrate.working': '正在迁移…',
   'migrate.done': '已迁移到「{workspace}」：{title}。若列表未更新，请刷新页面。',
@@ -61,7 +67,15 @@ export const en: { [Key in SessionsKey]: string } = {
   'workspace.unavailable': 'The target workspace is unavailable. Select it again.',
   'migrate.title': 'Migrate session to workspace',
   'migrate.description':
-    'Migration happens in place on disk: the working directory in the log header is rewritten to the target path and the file is moved, with every history event preserved byte for byte. When the working directory already equals the target path, only workspace membership is repaired. The session must be idle and not loaded in the host; migration is refused while turns, subagents, background jobs, or scheduled activity are running. Old paths in historical text stay unchanged.',
+    'Move the session "{title}" to another workspace; its recorded history is preserved.',
+  'migrate.notes':
+    'Only the session storage file moves; files in project directories are not touched. Outside the fast path, the working directory in the log header is rewritten and the session log is moved, with directory-switch events appended when needed; when the working directory already equals the chosen directory only workspace membership is repaired. The session must be idle and not loaded in the host. Old paths in historical text stay unchanged.',
+  'migrate.targetDirectory': 'Target directory',
+  'migrate.directoryMain': 'Main folder',
+  'migrate.directoryUnavailable': 'Unavailable',
+  'migrate.directoryPlaceholder': 'Select a target workspace to choose one of its saved directories.',
+  'migrate.directoryUnavailableHint':
+    'The selected target directory is currently unavailable (missing or not a directory); select another one.',
   'migrate.confirm': 'Migrate',
   'migrate.working': 'Migrating…',
   'migrate.done': 'Migrated to "{workspace}": {title}. Refresh the page if the list has not updated.',

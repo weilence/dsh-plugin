@@ -57,7 +57,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     handle: async ({ body }) => {
       const sessionId = requiredText(body.sessionId, 'sessionId')
       const workspaceId = requiredText(body.workspaceId, 'workspaceId')
-      return exclusive(() => migrateSession(ctx, sessionsRoot, { sessionId, workspaceId }))
+      const targetDirectory =
+        body.targetDirectory === undefined ? undefined : requiredText(body.targetDirectory, 'targetDirectory')
+      return exclusive(() =>
+        migrateSession(ctx, sessionsRoot, {
+          sessionId,
+          workspaceId,
+          ...(targetDirectory === undefined ? {} : { targetDirectory }),
+        }),
+      )
     },
   })
 

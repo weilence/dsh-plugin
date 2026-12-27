@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-sessions",
   "version": "0.1.0",
-  "description": "From the sidebar session row menu, migrate a session in place to another workspace or migrate its Agent preset.",
+  "description": "From the sidebar session row menu, migrate a session in place to another workspace (choosing a directory of its saved environment) or migrate its Agent preset.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",

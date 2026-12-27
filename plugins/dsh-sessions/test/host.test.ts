@@ -152,6 +152,41 @@ describe('宿主路由', () => {
     })
   })
 
+  it('目标目录可选：非空字符串原样传给迁移操作，缺省不携带该字段', async () => {
+    expect(
+      (
+        await api.request(
+          { sessionId: 's', workspaceId: 'w', targetDirectory: '/workspace/other' },
+          {},
+          'POST',
+          undefined,
+          MIGRATE_PATH,
+        )
+      ).status,
+    ).toBe(200)
+    expect(operations.migrateSession).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), {
+      sessionId: 's',
+      workspaceId: 'w',
+      targetDirectory: '/workspace/other',
+    })
+    expect(
+      await api.request(
+        { sessionId: 's', workspaceId: 'w', targetDirectory: '' },
+        {},
+        'POST',
+        undefined,
+        MIGRATE_PATH,
+      ),
+    ).toEqual({ status: 400, body: { error: '缺少有效的 targetDirectory' } })
+    expect(
+      (await api.request({ sessionId: 's', workspaceId: 'w' }, {}, 'POST', undefined, MIGRATE_PATH)).status,
+    ).toBe(200)
+    expect(operations.migrateSession).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), {
+      sessionId: 's',
+      workspaceId: 'w',
+    })
+  })
+
   it('操作协议错误保留状态码与实际原因，失败后互斥释放', async () => {
     operations.migrateSession.mockRejectedValueOnce(new Error('目标工作区不存在，请重新选择'))
     expect(

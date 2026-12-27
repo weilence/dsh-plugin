@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MCP Import & Server Status",
-    "description": "Paste standard MCP server JSON from the MCP servers section in the Installed plugins sidebar to import each server as a Connectors custom server; inspect registered MCP servers, their live status, and probe results from the session header."
+    "description": "Paste standard MCP server JSON from the MCP servers section in the Installed plugins sidebar to import each server as a Connectors custom server and open its detail after import; inspect registered MCP servers, their live status, and probe results from the session header."
   }
 }

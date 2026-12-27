@@ -60,6 +60,7 @@ export const zh = {
   'import.nameTaken': '名称已被现有服务器「{holder}」占用',
   'import.nameDuplicate': '与粘贴内容里的「{other}」重名（凭据引用同主）',
   'import.resultImported': '已写入',
+  'import.viewInConnectors': '在 Connectors 中查看',
   'import.resultFailed': '失败',
   'import.pending': '等待写入…',
 
@@ -177,6 +178,7 @@ export const en: { [Key in McpKey]: string } = {
   'import.nameTaken': 'The name is taken by the existing server "{holder}"',
   'import.nameDuplicate': 'Duplicates "{other}" in the pasted content (same credential prefix)',
   'import.resultImported': 'Written',
+  'import.viewInConnectors': 'View in Connectors',
   'import.resultFailed': 'Failed',
   'import.pending': 'Waiting to be written…',
 

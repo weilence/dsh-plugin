@@ -21,8 +21,16 @@ import {
 
 const bridge = createBridgeClient(GIT_HEADER)
 
-export function scanRepos(cwd: string, signal: AbortSignal): Promise<GitRepoScan> {
-  return bridge.request(REPOS_PATH, { method: 'POST', body: JSON.stringify({ cwd }), signal })
+export function scanRepos(
+  cwd: string,
+  signal: AbortSignal,
+  extraRoots: readonly string[] = [],
+): Promise<GitRepoScan> {
+  return bridge.request(REPOS_PATH, {
+    method: 'POST',
+    body: JSON.stringify({ cwd, ...(extraRoots.length > 0 ? { roots: extraRoots } : {}) }),
+    signal,
+  })
 }
 
 export function readWorkingTree(repo: string, signal: AbortSignal): Promise<GitWorkingTree> {

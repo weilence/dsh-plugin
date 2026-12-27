@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionDialogsEntry, type SessionDialogsInjected } from './client/dialogs'
-import { workspaceSnapshotHook } from './client/migrate'
+import { observableHook, workspaceSnapshotHook, type MigrateDialogInjected } from './client/migrate'
 import { RewindButton } from './client/rewind-button'
 import { installChatViewVisibility, type VisibilityContext } from './client/rewind-visibility'
 import type { RewindDialogRequest } from './client/requests'
@@ -39,6 +39,10 @@ export function apply(ctx: Context): void {
     if (!result.ok) throw result.error
     return result.value.active
   }
+  const useEnvironments = observableHook(ctx.workspaces.environments)
+  const useUnavailableDirectories = observableHook(ctx.workspaces.unavailableDirectories)
+  const checkResources: MigrateDialogInjected['checkResources'] = (resources) =>
+    ctx.workspaces.checkResources(resources)
   // 菜单条目发起弹窗请求，shell.overlay 常驻条目持有弹窗——行随菜单关闭卸载，弹窗必须挂在行外。
   const bridge = createRequestsBridge()
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
@@ -66,6 +70,9 @@ export function apply(ctx: Context): void {
         inject: (): SessionDialogsInjected => ({
           bridge,
           useWorkspaceList: workspaceSnapshotHook(ctx.workspaces),
+          useEnvironments,
+          useUnavailableDirectories,
+          checkResources,
           refreshSessions: () => sessions.refresh(),
           probeSessionLoaded,
         }),

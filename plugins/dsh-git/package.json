@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-git",
   "version": "0.1.0",
-  "description": "Git repository discovery for DeepSeek Harness: a conversation-view or right-sidebar tab listing every Git repository under the current session directory.",
+  "description": "Git repository discovery for DeepSeek Harness: a conversation-view or right-sidebar tab listing every Git repository under the current session directory and its workspace environment directories.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -19,6 +19,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-workspace-controller",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
@@ -59,6 +60,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "catalog:",
+    "@deepseek-ai/dsh-api-workspace-controller": "catalog:",
     "@deepseek-ai/dsh-api-session-controller": "catalog:",
     "@deepseek-ai/dsh-client-connection": "catalog:",
     "@deepseek-ai/dsh-client-locale": "catalog:",

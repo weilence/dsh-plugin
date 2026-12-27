@@ -110,16 +110,44 @@ describe('Git 插件宿主路由', () => {
     expect(status).toBe(200)
     const scan = body as unknown as GitRepoScan
     expect(scan.root).toBe(root)
+    expect(scan.roots).toEqual([root])
     expect(scan.repos).toEqual([
       {
         root: join(root, 'repo'),
         name: 'repo',
+        scanRoot: root,
         relPath: 'repo',
         kind: 'standard',
         branch: 'main',
       },
     ])
     expect(scan.truncated).toBe(false)
+  })
+
+  it('扫描路由并入额外根目录：跳过缺失目录、拒绝非绝对与非法列表', async () => {
+    const cwd = join(root, 'cwd')
+    const extra = join(root, 'extra')
+    await mkdir(join(cwd, 'alpha', '.git'), { recursive: true })
+    await writeFile(join(cwd, 'alpha', '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    await mkdir(join(extra, 'beta', '.git'), { recursive: true })
+    await writeFile(join(extra, 'beta', '.git', 'HEAD'), 'ref: refs/heads/dev\n')
+
+    const { status, body } = await request({
+      cwd,
+      roots: [cwd, extra, join(root, 'missing')],
+    })
+    expect(status).toBe(200)
+    const scan = body as unknown as GitRepoScan
+    expect(scan.root).toBe(cwd)
+    expect(scan.roots).toEqual([cwd, extra])
+    expect(scan.repos.map((repo) => [repo.root, repo.scanRoot])).toEqual([
+      [join(cwd, 'alpha'), cwd],
+      [join(extra, 'beta'), extra],
+    ])
+
+    expect((await request({ cwd, roots: 'extra' })).status).toBe(400)
+    expect((await request({ cwd, roots: [42] })).status).toBe(400)
+    expect((await request({ cwd, roots: ['relative/dir'] })).status).toBe(400)
   })
 
   it('提交图路由校验目录与分页 / 筛选参数后透传读取', async () => {

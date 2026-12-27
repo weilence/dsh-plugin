@@ -1,6 +1,7 @@
 /** 「Git 仓库」入口：按配置挂在右侧栏标签与会话视图两处，注册插件详情页配置面板。 */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 // Type-only：shell.overlay 槽位契约（PropsRuntime 的 SlotMap 声明合并）。
@@ -26,7 +27,7 @@ const GIT_ID = '@weilence/dsh-git'
 const DIFF_KIND = 'git-diff'
 const DIFF_ID = '@weilence/dsh-git/diff'
 
-export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight']
+export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'workspaces']
 
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-git: locale')
@@ -59,6 +60,7 @@ export function apply(ctx: Context): void {
       return formatter.format(0, 'second')
     },
     openResource: (address) => ctx.sidebarRight.openResource(address),
+    workspaces: ctx.workspaces,
   })
 
   ctx.effect(

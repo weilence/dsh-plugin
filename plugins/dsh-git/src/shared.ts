@@ -19,6 +19,8 @@ export interface GitRepoInfo {
   root: string
   /** 根目录名。 */
   name: string
+  /** 发现该仓库的扫描根目录；relPath 相对它解析。 */
+  scanRoot: string
   /** 相对扫描根的路径；扫描根本身是仓库时为 '.'。 */
   relPath: string
   kind: GitRepoKind
@@ -33,6 +35,8 @@ export interface GitRepoInfo {
 export interface GitRepoScan {
   /** 扫描根绝对路径。 */
   root: string
+  /** 本次扫描覆盖的全部根目录：会话主目录在前，其后为并入的环境目录（去重，跳过嵌套与不可用目录）。 */
+  roots: string[]
   repos: GitRepoInfo[]
   /** 目录或仓库数量超过扫描上限时为 true；深度之外未访问的目录不算截断。 */
   truncated: boolean
@@ -40,6 +44,8 @@ export interface GitRepoScan {
 
 export interface GitRepoScanRequest {
   cwd: string
+  /** 会话所在工作区环境的全部目录；主目录可一并传入，宿主统一去重并跳过嵌套与不可用目录。 */
+  roots?: string[]
 }
 
 export interface GitCommitInfo {

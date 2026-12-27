@@ -9,6 +9,7 @@
 - 易错——0.4 起 `connectors.actions` 槽位已移除，不能再向官方 Connectors 分区追加按钮；导入入口由 `@deepseek-ai/dsh-client-ui-plugin-manager/client` 提供的公开 `pluginSections` 服务注册为独立分区，`ctx.remote.connectors` 方法面仍只做 type-only 的 `@deepseek-ai/dsh-client-ui-connectors/remote` 引用（`RemoteResult` 包装、流句柄）。构建期 type import 被擦除，运行时 require 不落这些入口——若改成值导入，client bundle 会 require 宿主模块表外的模块而启动失败。
 - 易错——分区快照必须做引用稳定的 `HostObservable`：标题与菜单文案按当前语言缓存，语言变化时失效缓存并通知观察者。弹窗不要挂进分区或随 Plugins 页卸载：离开页面会让分区订阅失效，进行中的导入会连弹窗一起消失；必须挂 `shell.overlay` 常驻单元，经请求桥联动。
 - 易错——官方 `watchServers` 流的 `for await` 提前 return 即取消订阅（`RemoteStreamHandle` 的约定）：取首帧的 `currentList` 依赖这个语义，不要为「读一帧」改挂常驻流。
+- 易错——Connectors 分区条目的 id 是 `server:<服务器行 id>`，自定义 MCP 服务器行 id 为 `mcp-server-<名称>`：跳转必须传 `openSection('connectors', 'server:mcp-server-<名称>')`，只传名称或漏掉前缀会定位不到条目。导航服务可能缺席或随插件重载消失，必须经 client 侧来源可选跟踪，不能在安装时写死引用。
 - 内联依赖事实——client 产物内联本仓 workspace 包（`@dsh-plugins/client-ui`、`@dsh-plugins/shared`）；第三方运行时 import 只有 react（宿主模块表供给）。`@deepseek-ai/dsh-client-ui-connectors` 等平台包一律 devDependencies + catalog 同版本，只做类型引用。
 - 易错——`ctx.remote.mcpManager.watch()` 返回 `RemoteStreamHandle`（`AsyncIterable` + `send` / `end` / `dispose`）：打开弹窗时订阅、关闭 / 重试 / 切换 / 卸载时调用 `dispose`；迭代抛错或意外结束都不能静默停在旧列表，需在弹窗内展示原因并允许重试。
 - 易错——管理器 Remote 可用性用 `ctx.inject(['remote:mcpManager'], …)` 跟踪并写入 client 侧来源，但入口与弹窗的 slot 注册必须在该条件作用域之外；否则管理器缺席时整个入口消失，违背入口常驻约定。`remote:`、`uiSession:` 是 0.4 的关联服务键写法；`ctx.remote.xxx` / `ctx.uiSession.xxx` 的属性访问仍保留点号。

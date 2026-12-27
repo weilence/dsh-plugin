@@ -16,6 +16,7 @@
 - `shell.overlay`（常驻槽）：持有导入弹窗本体，经 `src/client/requests.ts` 的请求桥从分区 `+` 菜单接收打开状态。分区只在 Plugins 页挂载，弹窗与进行中的导入不能随页面 / 路由切换卸载。
 - `conversation.session.header.utilities`（list 槽）：`id: dsh-mcp.status`、`order: -4`（官方 session-panel 为 -10、liveshare 为 -7、schedule 为 -5、溢出菜单为 0），图标按钮点击只发起打开请求。`ctx.inject(['remote:mcpManager'], …)` 只把可用的管理器写入 client 侧来源；入口注册在该条件作用域之外，管理器 Remote 缺席时按钮常驻、弹窗内明确提示不可用。
 - `shell.overlay` 另持有 MCP 状态弹窗（`id: dsh-mcp.status-dialog`），经独立的请求桥接收打开状态；弹窗打开期间订阅列表流，关闭、切换、重试或卸载时释放订阅，探测请求随选择切换 / 关闭 / 卸载中止。
+- 官方 Plugins 页导航服务 `pluginNavigation` 由 `ctx.inject(['pluginNavigation'], …)` 可选跟踪并写入 client 侧来源，导入弹窗据此决定是否提供跳转；服务消失时入口随之消失，不阻塞导入与结果展示。
 - 多语言词典 `dsh-mcp` 走宿主 locale 服务（机制见根 `docs/i18n.md`）；取消 / 关闭走 common 词条。
 
 ## 解析方言（`src/mcpConfig.ts` 的 `fromStandardJson`）
@@ -37,7 +38,7 @@
 - 每台写入前调用 `currentList`：打开官方 `connectors.watchServers` 流取**首帧**即断开——流在每次行变更后都会重发一帧，首帧的 revision 就是当前值（多台串行写入时逐台现取，不用过期 revision）。
 - `draftOfRow` 把解析行映射为官方 `ServerDraft`：`auth` 固定 `none`（不从 JSON 猜测鉴权），headers / env 以普通键值行映射（`secret: false`，值明文进 patch 行，与粘贴来源一致；Authorization 头原样保留，官方校验在无鉴权形态下放行）。
 - `saveServer(draft, revision, undefined)`（新建行、无 id）：`answer.ok` 为假即官方拒绝，失败原因原样进该台结果；一台失败不影响其余。`onOutcome` 逐台回调驱动弹窗的进行时清单。
-- 导入进行中弹窗不可关闭（官方无法中止写入，结果只在此展示）；结束后展示逐台成功 / 失败清单与汇总。
+- 导入进行中弹窗不可关闭（官方无法中止写入，结果只在此展示）；结束后展示逐台成功 / 失败清单与汇总，成功行在导航服务在位时提供「在 Connectors 中查看」——调用官方 `pluginNavigation.openSection('connectors', 'server:mcp-server-<名称>')` 并关闭导入弹窗，导入进行中不提供该动作。
 
 ## MCP 状态与探测（`src/mcpStatus.ts` + `src/client/McpStatusDialog.tsx`）
 
@@ -58,6 +59,8 @@
 - `src/client/ImportDialog.tsx`：导入弹窗（shell.overlay 常驻单元，阶段机 input → preview → importing → done）。
 - `src/client/McpStatusAction.tsx`：会话头部右侧的 MCP 状态入口按钮（conversation.session.header.utilities 单元）。
 - `src/client/McpStatusDialog.tsx`：MCP 状态弹窗（shell.overlay 常驻单元：列表 ⇄ 详情、OAuth 授权态与按需探测）。
+- `src/client/ImportOutcomeList.tsx`：逐台写入结果清单（等待 / 写入 / 失败原因；完成后的成功行可带查看动作）。
+- `src/client/navigation-source.ts`：官方 Plugins 页导航服务的 client 侧可用性来源（引用稳定、订阅生命周期归观察者）。
 - `src/client/manager-source.ts`：管理器 Remote 的 client 侧可用性来源。
 - `src/client/requests.ts`：动作单元 → 常驻单元的打开请求桥（导入与 MCP 状态各持一个实例）。
 - `src/client/locales.ts`：词典与消息描述子（`PanelMessage`，渲染期取词）。

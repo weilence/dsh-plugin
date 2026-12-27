@@ -1,7 +1,7 @@
 {
   "name": "@weilence/dsh-mcp",
   "version": "0.2.0",
-  "description": "MCP servers for DeepSeek Harness: import standard MCP server JSON from the Installed plugins sidebar and inspect registered MCP servers, live status, and probe results from the session header.",
+  "description": "MCP servers for DeepSeek Harness: import standard MCP server JSON from the Installed plugins sidebar, open imported servers in Connectors, and inspect registered MCP servers, live status, and probe results from the session header.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -82,7 +82,9 @@
     "@dsh-plugins/tsdown-config": "workspace:*",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
+    "@types/react-test-renderer": "catalog:",
     "react": "catalog:",
+    "react-test-renderer": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

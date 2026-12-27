@@ -17,6 +17,8 @@ export interface RewindResult {
 export interface MigrateRequest {
   sessionId: string
   workspaceId: string
+  /** 目标工作区已保存环境中的目标目录；缺省取环境主目录。 */
+  targetDirectory?: string
 }
 
 export interface MigrateResult {

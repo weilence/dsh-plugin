@@ -7,7 +7,7 @@ DSH web 插件：在官方 Plugins 页 Installed 侧栏贡献独立的**「MCP �
 - **入口**：Plugins 页 Installed 侧栏的「MCP 服务器」分区标题右侧 `+` 菜单 →「JSON 导入」（DSH 0.4 的官方 Connectors 动作区不再向第三方开放追加按钮）。Connectors 捆绑包未启用时不出现本分区。
 - **粘贴解析**：支持 `{"mcpServers": {...}}` 包装、`{"名称": {...}}` 直接映射与单个服务器对象（名称从 command / URL 自动推导）三种等价写法；stdio 与 streamable-http 两种传输形态，`type: sse` 归一为 streamable-http 并备注。
 - **导入前预览**：逐台展示传输形态与端点；转换备注（被忽略的键、自动命名、SSE 弃用）；问题清单（名称非法、缺 command / url、`${PLUGIN_ROOT}` 占位符）；名称冲突预检（与现有服务器或粘贴批内重名，按官方凭据引用前缀归一判定）；官方保存校验会拒绝的静态形态（空键名、`__jsExpr` 保留键、非法 url）提前提示。
-- **逐台写入**：每台写入前先从官方服务器列表流取当前 revision（乐观并发，与官方 Connectors 页同源），再经 `connectors.saveServer` 新建 `mcp-server-<名称>` 行——官方做行 schema 校验、凭据处理并立即挂载；一台失败不影响其余，失败原因（官方拒绝原文）逐台展示在结果清单里。
+- **逐台写入**：每台写入前先从官方服务器列表流取当前 revision（乐观并发，与官方 Connectors 页同源），再经 `connectors.saveServer` 新建 `mcp-server-<名称>` 行——官方做行 schema 校验、凭据处理并立即挂载；一台失败不影响其余，失败原因（官方拒绝原文）逐台展示在结果清单里。导入结束后，每台成功写入的服务器旁提供**「在 Connectors 中查看」**：经官方 `pluginNavigation.openSection` 直接打开该服务器的详情页（导航服务缺席时不显示该入口）。
 - **导入进行中不可关闭弹窗**：官方无法中止写入，结果只在此弹窗展示。
 
 ## MCP 服务器状态

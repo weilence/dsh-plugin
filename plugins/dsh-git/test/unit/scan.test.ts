@@ -46,11 +46,13 @@ describe('Git 仓库扫描', () => {
 
     const scan = await scanGitRepositories(root)
     expect(scan.root).toBe(root)
+    expect(scan.roots).toEqual([root])
     expect(scan.truncated).toBe(false)
     expect(scan.repos).toEqual([
       {
         root: join(root, 'alpha'),
         name: 'alpha',
+        scanRoot: root,
         relPath: 'alpha',
         kind: 'standard',
         branch: 'main',
@@ -59,6 +61,7 @@ describe('Git 仓库扫描', () => {
       {
         root: join(root, 'beta'),
         name: 'beta',
+        scanRoot: root,
         relPath: 'beta',
         kind: 'standard',
         branch: 'main',
@@ -66,6 +69,7 @@ describe('Git 仓库扫描', () => {
       {
         root: join(root, 'beta-worktree'),
         name: 'beta-worktree',
+        scanRoot: root,
         relPath: 'beta-worktree',
         kind: 'linked',
         head: 'a'.repeat(7),
@@ -73,6 +77,7 @@ describe('Git 仓库扫描', () => {
       {
         root: join(root, 'gamma.git'),
         name: 'gamma.git',
+        scanRoot: root,
         relPath: 'gamma.git',
         kind: 'bare',
         branch: 'main',
@@ -141,7 +146,7 @@ describe('Git 仓库扫描', () => {
 
     const scan = await scanGitRepositories(root)
     expect(scan.repos).toEqual([
-      { root: join(root, 'broken'), name: 'broken', relPath: 'broken', kind: 'linked' },
+      { root: join(root, 'broken'), name: 'broken', scanRoot: root, relPath: 'broken', kind: 'linked' },
     ])
   })
 
@@ -154,5 +159,45 @@ describe('Git 仓库扫描', () => {
 
   it('扫描根不存在时抛错', async () => {
     await expect(scanGitRepositories(join(root, 'missing'))).rejects.toThrow()
+  })
+
+  it('并入额外根目录并标注各自的扫描根', async () => {
+    const main = join(root, 'main')
+    const extra = join(root, 'extra')
+    await makeStandardRepo(join(main, 'alpha'))
+    await makeStandardRepo(join(extra, 'beta'))
+
+    const scan = await scanGitRepositories(main, { extraRoots: [extra] })
+    expect(scan.root).toBe(main)
+    expect(scan.roots).toEqual([main, extra])
+    expect(scan.repos.map((repo) => [repo.root, repo.scanRoot, repo.relPath])).toEqual([
+      [join(main, 'alpha'), main, 'alpha'],
+      [join(extra, 'beta'), extra, 'beta'],
+    ])
+  })
+
+  it('额外根被主根包含时不再单独扫描', async () => {
+    const main = join(root, 'main')
+    await makeStandardRepo(join(main, 'alpha'))
+
+    const scan = await scanGitRepositories(main, { extraRoots: [join(main, 'alpha')] })
+    expect(scan.roots).toEqual([main])
+    expect(scan.repos.map((repo) => repo.root)).toEqual([join(main, 'alpha')])
+  })
+
+  it('额外根包含主根时两处都扫，同一仓库只按首次发现列出', async () => {
+    const outer = join(root, 'outer')
+    const main = join(outer, 'main')
+    await makeStandardRepo(outer)
+    await makeStandardRepo(join(main, 'alpha'))
+    await makeStandardRepo(join(outer, 'sibling'))
+
+    const scan = await scanGitRepositories(main, { extraRoots: [outer] })
+    expect(scan.roots).toEqual([main, outer])
+    expect(scan.repos.map((repo) => [repo.root, repo.scanRoot, repo.relPath])).toEqual([
+      [join(main, 'alpha'), main, 'alpha'],
+      [outer, outer, '.'],
+      [join(outer, 'sibling'), outer, 'sibling'],
+    ])
   })
 })

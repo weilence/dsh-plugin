@@ -76,6 +76,23 @@ describe('菜单选择器（对齐官方语言选择器）', () => {
     expect(html).not.toContain('data-menu')
   })
 
+  it('modalAutofocus 透传官方 Modal 的初始焦点标记，缺省不出现', () => {
+    const focused = renderToStaticMarkup(
+      createElement(MenuSelect, {
+        label: 'scope',
+        value: 'global',
+        options: OPTIONS,
+        modalAutofocus: true,
+        onChange: () => {},
+      }),
+    )
+    expect(focused).toContain('data-modal-autofocus')
+    const plain = renderToStaticMarkup(
+      createElement(MenuSelect, { label: 'scope', value: 'global', options: OPTIONS, onChange: () => {} }),
+    )
+    expect(plain).not.toContain('data-modal-autofocus')
+  })
+
   it('展开后列出选项并标出选中项；点选触发 onChange 且收起', () => {
     const onChange = vi.fn()
     let renderer!: ReactTestRenderer

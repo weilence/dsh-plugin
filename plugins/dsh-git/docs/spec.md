@@ -4,7 +4,7 @@
 
 ## 定位
 
-DSH web 插件：「Git 仓库」页——递归发现会话目录下的 Git 仓库并浏览 VS Code 同款的泳道式提交历史（分页、传入 / 传出节点、右键写操作）；文件行可在侧边栏打开工作区文件或查看差异；按配置挂在右侧栏标签、聊天上方的会话视图标签行两处（默认只开会话视图）。
+DSH web 插件：「Git 仓库」页——递归发现会话目录及会话所属工作区已保存环境各目录下的 Git 仓库，并浏览 VS Code 同款的泳道式提交历史（分页、传入 / 传出节点、右键写操作）；文件行可在侧边栏打开工作区文件或查看差异；按配置挂在右侧栏标签、聊天上方的会话视图标签行两处（默认只开会话视图）。
 
 ## 数据链路分界
 
@@ -21,6 +21,7 @@ DSH web 插件：「Git 仓库」页——递归发现会话目录下的 Git 仓
 - 入口注册随 placement store **释放后重建**，不得改成常驻注册 + 正文渲染空壳：标签类型决定 `openTab` 认不认这个 kind，会话视图条目决定标签行有没有这一格。
 - 会话视图里的正文根节点按 0.4 的 View 布局契约自行延伸并滚动：`z-index: 1; flex: 1 1 0; min-height: 0; margin-block: 1px calc(-1 * var(--dsh-composer-height, 152px)); overflow: hidden`，不再使用 0.4 已移除的 `data-conversation-composer-overlay` 属性；两处共用的 `.body` 默认回退 `--dsh-composer-height` 为 `0px` 避免右侧栏被负边距裁切，只在 `[data-conversation-content] .body` 内回退 `152px`。`.wrap` 仍以 `[data-conversation-content]` 限定底部预留，避免浮在底部的输入框盖住页脚与最后的提交。`--dsh-composer-height` 仍由宿主发布，升级 DSH 时复核 `ConversationRoot.module.css` 的 View 布局规则。
 - 筛选与搜索在 host 侧走 git 参数（`--author` / `--grep` 两路合并、引用给 refname），client 按防抖值查询并从第一页重读；分页 `--skip` 追加、刷新按已加载条数重读（上限单次请求 1000）；筛选后的结果重算泳道布局；提交图没有日期分组（用户定）。
+- 扫描范围 = 会话主目录 `SessionSummary.cwd` + 会话所属工作区默认环境（`ctx.workspaces` 的 `list` 与 `environments` 快照）的全部目录；client 把环境目录作为 `roots` 额外字段交给宿主，宿主校验绝对路径、跳过不可用与嵌套目录并按仓库绝对路径去重；响应带 `roots` 与每个仓库的 `scanRoot`，主目录之外的仓库在仓库选项中标出根路径。会话未归属工作区时仅扫描主目录。
 - 文件清单的展示方式只由 `fileLayout` store 决定（平铺 / 树状，插件详情页配置）：文件清单是提交、工作区与传出 / 传入节点子行共用的唯一实现（`flattenChanges`），随提交列表一起滚动、不单独内滚。排序只用 `compareFilePaths`（VS Code 资源管理器同款：逐段、大小写不敏感、数字感知、每级目录在文件之前），平铺与树状共用，不沿用 git 的字节序。
 - 文件行右侧常驻两个动作按钮：打开工作区文件（`fileAddressFor` 资源地址，落内置文档预览）与查看差异（`dsh-resource://git-diff/...`，落本插件注册的 `git-diff` 右侧栏标签，用官方 `DiffBlock` 显示统一 diff）。差异经 `POST /plugins/dsh-git/diff` 读取：提交相对第一父（根提交为空侧），显式 `base` 相对该基准，工作区相对 HEAD；重命名按旧 / 新路径读两侧。单侧超 512 KiB 返回「过大」，前 8000 字节含 NUL 返回「二进制」，都不携带内容；地址编码请求本身，同一请求重复点击只定位已开标签。差异标签类型独立于「Git 仓库」标签的 placement 注册。
 - `parseStatus` 按位置取 XY（记录第 3–4 字符），禁止按空格切整条记录；列字母 `.` / 空格为 null。v2 的事实只信真 git 实证（见 docs/history.md「陷阱」）。

@@ -15,6 +15,7 @@ import { McpStatusDialog, type McpStatusDialogInjected } from './client/McpStatu
 import { createImportSectionSource } from './client/import-section'
 import { NS, en, zh } from './client/locales'
 import { createMcpManagerSource } from './client/manager-source'
+import { createPluginNavigationSource } from './client/navigation-source'
 import { createRequestsBridge } from './client/requests'
 
 export const inject: string[] = ['slots', 'locale', 'remote']
@@ -26,6 +27,7 @@ export function apply(ctx: ClientContext): void {
   const statusBridge = createRequestsBridge()
   const importSection = createImportSectionSource(ctx.locale, t, bridge.open)
   const managerSource = createMcpManagerSource()
+  const navigationSource = createPluginNavigationSource()
   // 入口常驻：管理器 Remote 缺席时按钮仍在，弹窗说明当前不可用。
   ctx.inject(['remote:mcpManager'], (scope) => {
     managerSource.set(scope.remote.mcpManager)
@@ -34,6 +36,15 @@ export function apply(ctx: ClientContext): void {
         managerSource.set(undefined)
       },
       'dsh-mcp: mcp manager availability',
+    )
+  })
+  ctx.inject(['pluginNavigation'], (scope) => {
+    navigationSource.set(scope.pluginNavigation)
+    scope.effect(
+      () => () => {
+        navigationSource.set(undefined)
+      },
+      'dsh-mcp: plugin navigation availability',
     )
   })
   // 会话头部右侧工具区：官方 session-panel (-10)、liveshare (-7)、schedule (-5)
@@ -90,6 +101,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): ImportDialogInjected => ({
             bridge,
             connectors: scope.remote.connectors,
+            navigation: navigationSource,
           }),
         },
         ImportDialog,

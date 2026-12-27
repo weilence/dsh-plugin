@@ -5,6 +5,7 @@ import type { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
 import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
+import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 
 /** 各操作共用的受控闸门：目标目录、加载状态、活动复查与写锁尽力互斥。 */
@@ -29,7 +30,12 @@ export async function targetCwd(cwd: string): Promise<string> {
   ) {
     throw new HttpError(400, '目标工作目录必须是本机存在的绝对目录')
   }
-  const canonical = await realpath(cwd)
+  let canonical: string
+  try {
+    canonical = await realpath(cwd)
+  } catch (error) {
+    throw new HttpError(400, `目标工作目录不存在或无法访问：${errMsg(error)}`)
+  }
   if (!(await stat(canonical)).isDirectory()) throw new HttpError(400, `目标工作目录不是目录：${cwd}`)
   return canonical
 }

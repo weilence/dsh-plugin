@@ -6,6 +6,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { fileAddressFor, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { MenuSelect } from '@dsh-plugins/client-ui'
 import { errMsg } from '@dsh-plugins/shared'
@@ -39,6 +40,8 @@ export interface ReposBodyInjected {
   formatRelative: (timestampMs: number) => string
   /** 在右侧栏打开资源标签（工作区文件预览或差异标签）。 */
   openResource: (address: string) => void
+  /** 工作区快照与其已保存环境：会话所在工作区的环境目录并入仓库扫描范围。 */
+  workspaces: IWorkspaces
 }
 
 // 正文同时挂在右侧栏标签体与会话视图两个 seat 上，props 只取两者共有的会话标准份额——
@@ -51,6 +54,7 @@ export type ReposBodyProps = Pick<ScopeStandardProps<'session'>, 'sessionId' | '
 const REFRESH_INTERVAL_MS = 30_000
 /** 搜索防抖：输入即时回显，停顿后才向服务端查询。 */
 const SEARCH_DEBOUNCE_MS = 200
+const NO_EXTRA_ROOTS: readonly string[] = []
 
 // 三条读取链路的状态都带所属键（扫描带 cwd、提交图带仓库 + 筛选、工作区带仓库根）：刷新时据此判断
 // 「同一目标重读」——保留已显示的结果等新结果原位替换，只有首次加载与换目标才进 loading
@@ -146,8 +150,33 @@ export function ReposBody({
   formatTime,
   formatRelative,
   openResource,
+  workspaces,
 }: ReposBodyProps) {
   const cwd = useSessions((state) => state.byId[sessionId]?.cwd)
+  const subscribeWorkspaceList = useCallback(
+    (listener: () => void) => workspaces.list.subscribe(listener),
+    [workspaces],
+  )
+  const getWorkspaceList = useCallback(() => workspaces.list.getSnapshot(), [workspaces])
+  const subscribeEnvironments = useCallback(
+    (listener: () => void) => workspaces.environments.subscribe(listener),
+    [workspaces],
+  )
+  const getEnvironments = useCallback(() => workspaces.environments.getSnapshot(), [workspaces])
+  const workspaceList = useSyncExternalStore(subscribeWorkspaceList, getWorkspaceList, getWorkspaceList)
+  const environments = useSyncExternalStore(subscribeEnvironments, getEnvironments, getEnvironments)
+  const owner = workspaceList.items.find((workspace) => workspace.sessionIds.includes(sessionId))
+  const followedEnvironment =
+    owner === undefined
+      ? undefined
+      : environments.find((environment) => environment.environmentId === owner.defaultEnvironmentId)
+  const extraRoots = useMemo(
+    () =>
+      followedEnvironment === undefined
+        ? NO_EXTRA_ROOTS
+        : followedEnvironment.resources.map((resource) => resource.path),
+    [followedEnvironment],
+  )
   const [scan, setScan] = useState<Scan>({ phase: 'loading' })
   const [selected, setSelected] = useState<string | null>(null)
   const [log, setLog] = useState<Log>({ phase: 'idle' })
@@ -187,7 +216,7 @@ export function ReposBody({
     const epoch = ++scanEpoch.current
     const controller = new AbortController()
     setScan((prev) => (prev.phase === 'done' && prev.cwd === cwd ? prev : { phase: 'loading' }))
-    scanRepos(cwd, controller.signal)
+    scanRepos(cwd, controller.signal, extraRoots)
       .then((result) => {
         if (controller.signal.aborted || epoch !== scanEpoch.current) return
         setScan({ phase: 'done', cwd, scan: result })
@@ -197,9 +226,10 @@ export function ReposBody({
         setScan({ phase: 'failed', error: errMsg(error) })
       })
     return () => controller.abort()
-  }, [cwd, refreshTick])
+  }, [cwd, extraRoots, refreshTick])
 
   const repos = scan.phase === 'done' ? scan.scan.repos : []
+  const multiRoot = scan.phase === 'done' && scan.scan.roots.length > 1
   const effectiveSelected = selectDefault(repos, cwd, selected)
   const selectedRepo = repos.find((repo) => repo.root === effectiveSelected)
   const openFile = useCallback(
@@ -359,10 +389,13 @@ export function ReposBody({
           rootClassName={css.repoSelect}
           value={effectiveSelected ?? ''}
           label={t('repo.select')}
-          options={repos.map((repo) => ({
-            value: repo.root,
-            label: repo.relPath === '.' ? repo.name : `${repo.name}（${repo.relPath}）`,
-          }))}
+          options={repos.map((repo) => {
+            const label = repo.relPath === '.' ? repo.name : `${repo.name}（${repo.relPath}）`
+            return {
+              value: repo.root,
+              label: multiRoot && repo.scanRoot !== cwd ? `${label} — ${repo.scanRoot}` : label,
+            }
+          })}
           disabled={repos.length === 0}
           onChange={setSelected}
         />

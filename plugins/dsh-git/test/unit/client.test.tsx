@@ -2,6 +2,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReposBody } from '../../src/client/ReposBody'
+import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { ConfigSection } from '../../src/client/ConfigSection'
 import { DEFAULT_FILE_LAYOUT, getFileLayout, setFileLayout } from '../../src/client/fileLayout'
 import { DEFAULT_GRAPH_SETTINGS, getGraphSettings, setGraphSettings } from '../../src/client/graphSettings'
@@ -206,7 +207,51 @@ const t = makeT()
 const formatTime = (timestampMs: number): string => `T${timestampMs}`
 const formatRelative = (timestampMs: number): string => `R${timestampMs}`
 
-function renderBody(cwd: string | undefined): ReactTestRenderer {
+function fixedSource<T>(snapshot: T): { getSnapshot: () => T; subscribe: () => () => void } {
+  return { getSnapshot: () => snapshot, subscribe: () => () => {} }
+}
+
+/** 测试用工作区服务：给出会话归属与一个默认环境时，其资源目录参与扫描范围。 */
+function fakeWorkspaces(resources?: readonly string[]): IWorkspaces {
+  const owned = resources !== undefined
+  const list = {
+    phase: 'ready',
+    state: 'idle',
+    error: null,
+    items: owned
+      ? [
+          {
+            workspaceId: 'project',
+            title: 'Project',
+            path: resources[0] ?? '/workspace',
+            defaultEnvironmentId: 'env',
+            sessionIds: ['session'],
+            createdAt: '',
+            updatedAt: '',
+          },
+        ]
+      : [],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  const environments = owned
+    ? [
+        {
+          environmentId: 'env',
+          resources: resources.map((path) => ({ kind: 'dir', path })),
+          createdAt: '',
+          updatedAt: '',
+        },
+      ]
+    : []
+  return {
+    list: fixedSource(list),
+    environments: fixedSource(environments),
+    unavailableDirectories: fixedSource(new Set<string>()),
+  } as unknown as IWorkspaces
+}
+
+function renderBody(cwd: string | undefined, workspaces: IWorkspaces = fakeWorkspaces()): ReactTestRenderer {
   // 标签体挂载即监听窗口焦点（自动刷新入口）；node 环境没有 window，用 EventTarget 充当
   vi.stubGlobal('window', new EventTarget())
   const sessionsState = { byId: cwd === undefined ? {} : { session: { cwd } } }
@@ -217,6 +262,7 @@ function renderBody(cwd: string | undefined): ReactTestRenderer {
     formatTime,
     formatRelative,
     openResource: sidebar.openResource,
+    workspaces,
   } as unknown as ComponentProps<typeof ReposBody>
   return create(<ReposBody {...props} />)
 }
@@ -237,12 +283,18 @@ function texts(tree: ReactTestRenderer | ReactTestInstance): string[] {
   return found
 }
 
-const scanOf = (roots: readonly string[]): GitRepoScan => ({
+const scanOf = (
+  names: readonly string[],
+  scanRoot = '/workspace',
+  roots: readonly string[] = [scanRoot],
+): GitRepoScan => ({
   root: '/workspace',
+  roots: [...roots],
   truncated: false,
-  repos: roots.map((name, index) => ({
-    root: `/workspace/${name}`,
+  repos: names.map((name, index) => ({
+    root: `${scanRoot}/${name}`,
     name,
+    scanRoot,
     relPath: name,
     kind: 'standard' as const,
     branch: index === 0 ? 'main' : undefined,
@@ -384,6 +436,48 @@ function filePaths(tree: ReactTestRenderer): string[] {
 }
 
 describe('Git 仓库标签体', () => {
+  it('会话所在工作区的环境目录并入扫描范围，额外根的仓库在选项中标注根路径', async () => {
+    const scan: GitRepoScan = {
+      root: '/workspace',
+      roots: ['/workspace', '/other'],
+      truncated: false,
+      repos: [
+        {
+          root: '/workspace/alpha',
+          name: 'alpha',
+          scanRoot: '/workspace',
+          relPath: 'alpha',
+          kind: 'standard',
+          branch: 'main',
+        },
+        {
+          root: '/other/gamma',
+          name: 'gamma',
+          scanRoot: '/other',
+          relPath: '.',
+          kind: 'standard',
+        },
+      ],
+    }
+    const fetchMock = stubFetch({ scan })
+    vi.stubGlobal('fetch', fetchMock)
+    let tree!: ReactTestRenderer
+    await act(async () => {
+      tree = renderBody('/workspace', fakeWorkspaces(['/workspace', '/other']))
+    })
+    expect(bodies(fetchMock, REPOS_PATH)[0]).toEqual({
+      cwd: '/workspace',
+      roots: ['/workspace', '/other'],
+    })
+    await act(async () => {
+      tree.root.findByProps({ 'aria-label': t('repo.select') }).props.onClick()
+    })
+    const visible = texts(tree)
+    expect(visible).toContain('alpha（alpha）')
+    expect(visible).toContain('gamma — /other')
+    expect(visible).not.toContain('alpha（alpha） — /workspace')
+  })
+
   it('首屏：默认选中首个仓库，分页请求带 skip / limit；行内主题 + 作者 + 引用徽标，时间与哈希只在悬停卡片；展开为子行', async () => {
     const fetchMock = stubFetch()
     vi.stubGlobal('fetch', fetchMock)

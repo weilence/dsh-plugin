@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MCP 导入与服务器状态",
-    "description": "在 Plugins 页 Installed 侧栏的「MCP 服务器」分区粘贴标准 MCP 服务器 JSON，逐台导入为 Connectors 自定义服务器；在会话头部查看 MCP 管理器当前登记的服务器、实时状态与探测结果。"
+    "description": "在 Plugins 页 Installed 侧栏的「MCP 服务器」分区粘贴标准 MCP 服务器 JSON，逐台导入为 Connectors 自定义服务器，成功后可跳转对应详情；在会话头部查看 MCP 管理器当前登记的服务器、实时状态与探测结果。"
   }
 }

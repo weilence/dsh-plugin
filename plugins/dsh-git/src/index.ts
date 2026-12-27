@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -44,6 +44,26 @@ async function existingDirectory(value: unknown, field: string): Promise<string>
     throw new HttpError(400, `目录不可访问：${errMsg(error)}`)
   }
   return dir
+}
+
+/**
+ * 额外的扫描根（会话所在工作区环境的其余目录）：每项必须是绝对路径；已删除、
+ * 不是目录或不可访问的条目按不可用跳过，不让一个陈旧的环境目录拖垮整次扫描。
+ */
+async function scanExtraRoots(value: unknown): Promise<string[]> {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new HttpError(400, 'roots 必须是目录列表')
+  const roots: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim().length === 0 || !isAbsolute(item))
+      throw new HttpError(400, 'roots 的每一项必须是绝对目录路径')
+    try {
+      roots.push(await existingDirectory(item, 'roots'))
+    } catch {
+      // 环境里已不可用的目录不参与扫描。
+    }
+  }
+  return roots
 }
 
 function optionalCount(value: unknown, field: string, min: number, max: number): number | undefined {
@@ -128,7 +148,10 @@ export function apply(ctx: Context): void {
     method: 'POST',
     header: GIT_HEADER,
     ...GUARD,
-    handle: async ({ body }) => scanGitRepositories(await existingDirectory(body.cwd, 'cwd')),
+    handle: async ({ body }) =>
+      scanGitRepositories(await existingDirectory(body.cwd, 'cwd'), {
+        extraRoots: await scanExtraRoots(body.roots),
+      }),
   })
 
   registerBridgeRoute(ctx, {

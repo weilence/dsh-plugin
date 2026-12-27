@@ -15,6 +15,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconAgentPresetOutlineRegular: () => null,
   IconWorkspaceTreeOutlineRegular: () => null,
   IconChevronDownOutlineRegular: () => null,
+  IconFolderCloseRegular: () => null,
+  IconInfoOutlineRegular: () => null,
+  IconWarningTriangleOutlineRegular: () => null,
   // MenuSelect 的 Menu 桩：open 时在锚点旁渲染行按钮——与共享组件契约一致。
   Menu: ({
     open,
@@ -91,6 +94,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
       </section>
     ) : null,
   Toast: ({ text }: { text: string }) => <div>{text}</div>,
+  Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => (
+    <span data-tone={tone}>{children}</span>
+  ),
 }))
 vi.mock('../src/client/api', () => ({
   migrateSessionToWorkspace: vi.fn(async () => ({ ok: true, moved: true, attached: true })),
@@ -263,13 +269,33 @@ function menuHarness(options: MenuHarnessOptions = {}) {
 
 type ProbeFn = (sessionId: SessionId, signal?: AbortSignal) => Promise<boolean>
 
-function dialogsHarness(request: SessionDialogRequest | null, options: { probe?: ProbeFn } = {}) {
+interface DialogsHarnessOptions {
+  probe?: ProbeFn
+  resources?: readonly string[]
+  unavailable?: readonly string[]
+}
+
+function dialogsHarness(request: SessionDialogRequest | null, options: DialogsHarnessOptions = {}) {
   const bridge = createRequestsBridge()
   if (request !== null) bridge.open(request)
   const base = workspaceSnapshot()
   // project 是合法迁移目标：当前工作区按成员资格派生，含会话的工作区不会进选择列表。
   const workspaceSource = source(workspaceSnapshot({ items: [{ ...base.items[0]!, sessionIds: [] }] }))
   const useWorkspaceList = () => useSyncExternalStore(workspaceSource.subscribe, workspaceSource.getSnapshot)
+  const environmentSource = source([
+    {
+      environmentId: 'env-project' as never,
+      resources: (options.resources ?? ['/project']).map((path) => ({ kind: 'dir' as const, path })),
+      createdAt: '',
+      updatedAt: '',
+    },
+  ])
+  const useEnvironments = () =>
+    useSyncExternalStore(environmentSource.subscribe, environmentSource.getSnapshot)
+  const unavailableSource = source(new Set<string>(options.unavailable ?? []))
+  const useUnavailableDirectories = () =>
+    useSyncExternalStore(unavailableSource.subscribe, unavailableSource.getSnapshot)
+  const checkResources = vi.fn(async () => true)
   const refresh = vi.fn<ISessions['refresh']>(async () => {})
   const probeSessionLoaded: ProbeFn = options.probe ?? vi.fn(async () => false)
   const renderer = mount(
@@ -278,12 +304,15 @@ function dialogsHarness(request: SessionDialogRequest | null, options: { probe?:
         t: makeT('zh'),
         bridge,
         useWorkspaceList,
+        useEnvironments,
+        useUnavailableDirectories,
+        checkResources,
         refreshSessions: refresh,
         probeSessionLoaded,
       } as unknown as ComponentProps<typeof SessionDialogsEntry>)}
     />,
   )
-  return { renderer, bridge, refresh, probeSessionLoaded }
+  return { renderer, bridge, refresh, probeSessionLoaded, checkResources }
 }
 
 describe('会话行菜单条目', () => {
@@ -370,7 +399,7 @@ describe('弹窗宿主', () => {
     await act(async () => {
       clickButton(renderer, '迁移')
     })
-    expect(migrateSessionToWorkspace).toHaveBeenCalledExactlyOnceWith(String(alpha), 'project')
+    expect(migrateSessionToWorkspace).toHaveBeenCalledExactlyOnceWith(String(alpha), 'project', '/project')
     expect(refresh).toHaveBeenCalledOnce()
     // 弹窗已关，成功横幅由常驻条目渲染。
     expect(renderer.root.findAllByProps({ role: 'dialog' })).toHaveLength(0)
@@ -397,6 +426,107 @@ describe('弹窗宿主', () => {
     // 弹窗保持打开供直接重试，错误行内常驻不消失。
     expect(renderer.root.findAllByProps({ role: 'dialog' })).toHaveLength(1)
     expect(text(renderer).some((value) => value.includes('storage busy'))).toBe(true)
+  })
+
+  it('目标目录可选自工作区环境，检查可用性后按所选目录提交', async () => {
+    const { renderer, checkResources } = dialogsHarness(
+      { kind: 'migrate', sessionId: alpha, title: 'Alpha investigation' },
+      { resources: ['/project', '/project/other'] },
+    )
+    await act(async () => {})
+    act(() => {
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    act(() => {
+      renderer.root.findByProps({ 'data-item': 'project' }).props.onClick()
+    })
+    await act(async () => {})
+    expect(checkResources).toHaveBeenCalledWith([
+      { kind: 'dir', path: '/project' },
+      { kind: 'dir', path: '/project/other' },
+    ])
+    const radios = renderer.root.findAll((node) => node.type === 'input' && node.props.type === 'radio')
+    expect(radios.map((node) => node.props.value)).toEqual(['/project', '/project/other'])
+    expect(radios[0]!.props.checked).toBe(true)
+    expect(text(renderer)).toContain('other')
+    expect(text(renderer)).toContain('主目录')
+    expect(text(renderer)).toContain('/project/other')
+    act(() => {
+      radios[1]!.props.onChange()
+    })
+    await act(async () => {
+      clickButton(renderer, '迁移')
+    })
+    expect(migrateSessionToWorkspace).toHaveBeenCalledExactlyOnceWith(
+      String(alpha),
+      'project',
+      '/project/other',
+    )
+  })
+
+  it('环境目录被标记不可用时标出并禁用提交，其余目录仍可选', async () => {
+    const { renderer, checkResources } = dialogsHarness(
+      { kind: 'migrate', sessionId: alpha, title: 'Alpha investigation' },
+      { resources: ['/project', '/project/other'], unavailable: ['/project'] },
+    )
+    await act(async () => {})
+    act(() => {
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    act(() => {
+      renderer.root.findByProps({ 'data-item': 'project' }).props.onClick()
+    })
+    await act(async () => {})
+    expect(checkResources).toHaveBeenCalledOnce()
+    expect(confirmButton(renderer).props.disabled).toBe(true)
+    const radios = renderer.root.findAll((node) => node.type === 'input' && node.props.type === 'radio')
+    expect(radios[0]!.props.disabled).toBe(true)
+    expect(radios[1]!.props.disabled).toBe(false)
+    expect(text(renderer)).toContain('不可用')
+    expect(text(renderer).some((value) => value.includes('所选目标目录当前不可用'))).toBe(true)
+  })
+
+  it('未选择目标工作区时目录区域显示占位提示，不渲染单选项', () => {
+    const { renderer } = dialogsHarness({ kind: 'migrate', sessionId: alpha, title: 'Alpha investigation' })
+    expect(
+      renderer.root.findAll((node) => node.type === 'input' && node.props.type === 'radio'),
+    ).toHaveLength(0)
+    expect(text(renderer).some((value) => value.includes('选择目标工作区后'))).toBe(true)
+    expect(renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props['data-modal-autofocus']).toBe(true)
+  })
+
+  it('迁移进行中目录单选项与底部操作禁用，避免误以为还能改选或重复提交', async () => {
+    let release!: () => void
+    vi.mocked(migrateSessionToWorkspace).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, moved: true, attached: true })
+        }),
+    )
+    const { renderer } = dialogsHarness({
+      kind: 'migrate',
+      sessionId: alpha,
+      title: 'Alpha investigation',
+    })
+    await act(async () => {})
+    act(() => {
+      renderer.root.findByProps({ 'aria-haspopup': 'menu' }).props.onClick()
+    })
+    act(() => {
+      renderer.root.findByProps({ 'data-item': 'project' }).props.onClick()
+    })
+    await act(async () => {})
+    act(() => {
+      clickButton(renderer, '迁移')
+    })
+    const radios = renderer.root.findAll((node) => node.type === 'input' && node.props.type === 'radio')
+    expect(radios).toHaveLength(1)
+    expect(radios[0]!.props.disabled).toBe(true)
+    expect(text(renderer)).toContain('正在迁移…')
+    await act(async () => {
+      release()
+    })
+    expect(renderer.root.findAllByProps({ role: 'dialog' })).toHaveLength(0)
   })
 
   it('预设弹窗拉取清单后提交迁移，成功后关闭弹窗', async () => {

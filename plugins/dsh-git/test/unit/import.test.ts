@@ -18,6 +18,28 @@ describe('扫描请求封装', () => {
     expect(request.mock.calls[0]![1].headers).toMatchObject({ [GIT_HEADER]: '1' })
   })
 
+  it('携带环境目录时在请求体中给出 roots，空列表不发送该字段', async () => {
+    const done = { root: '/workspace', roots: ['/workspace', '/other'], repos: [], truncated: false }
+    const request = vi.fn(async (_path: string, _init: RequestInit) => Response.json(done))
+    vi.stubGlobal('fetch', request)
+    const signal = new AbortController().signal
+    await scanRepos('/workspace', signal, ['/workspace', '/other'])
+    expect(request).toHaveBeenCalledWith(
+      REPOS_PATH,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ cwd: '/workspace', roots: ['/workspace', '/other'] }),
+        signal,
+      }),
+    )
+    request.mockClear()
+    await scanRepos('/workspace', signal, [])
+    expect(request).toHaveBeenCalledWith(
+      REPOS_PATH,
+      expect.objectContaining({ body: JSON.stringify({ cwd: '/workspace' }) }),
+    )
+  })
+
   it('HTTP 失败保留服务端原因', async () => {
     vi.stubGlobal(
       'fetch',

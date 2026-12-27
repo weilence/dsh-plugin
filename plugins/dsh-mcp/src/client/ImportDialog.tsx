@@ -22,7 +22,9 @@ import {
   type JsonRow,
   type McpJsonParseResult,
 } from '../mcpConfig'
-import { messageText, type McpT, type NS } from './locales'
+import { ImportOutcomeList } from './ImportOutcomeList'
+import { messageText, type NS } from './locales'
+import type { PluginNavigationSource } from './navigation-source'
 import type { RequestsBridge } from './requests'
 import styles from './ImportDialog.module.css'
 
@@ -55,6 +57,7 @@ const DIRECT_EXAMPLE = `{
 export interface ImportDialogInjected {
   bridge: RequestsBridge
   connectors: ConnectorsFace
+  navigation: PluginNavigationSource
 }
 
 /** 完整组件 props：shell.overlay 槽位运行时份额 + locale 标准 seat + 注入面。 */
@@ -69,8 +72,13 @@ type Phase =
   | { kind: 'done'; rows: readonly JsonRow[]; outcomes: readonly ImportOutcome[] }
 
 export function ImportDialog(props: ImportDialogProps) {
-  const { bridge, connectors, t } = props
+  const { bridge, connectors, navigation: navigationSource, t } = props
   const open = useSyncExternalStore(bridge.subscribe, bridge.getOpen, bridge.getOpen)
+  const navigation = useSyncExternalStore(
+    navigationSource.subscribe,
+    navigationSource.getSnapshot,
+    navigationSource.getSnapshot,
+  )
   const [text, setText] = useState('')
   const [parseError, setParseError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -135,6 +143,14 @@ export function ImportDialog(props: ImportDialogProps) {
       )
     }).then((outcomes) => setPhase({ kind: 'done', rows: targets, outcomes }))
   }, [connectors, phase])
+
+  const inspect = useCallback(
+    (name: string): void => {
+      close()
+      navigation?.openSection('connectors', `server:mcp-server-${name}`)
+    },
+    [close, navigation],
+  )
 
   if (!open) return null
 
@@ -217,7 +233,7 @@ export function ImportDialog(props: ImportDialogProps) {
     ) : phase.kind === 'importing' ? (
       <>
         <div className={styles.count}>{t('dialog.importing')}</div>
-        <OutcomeList rows={phase.rows} outcomes={phase.outcomes} t={t} />
+        <ImportOutcomeList rows={phase.rows} outcomes={phase.outcomes} t={t} />
       </>
     ) : (
       <>
@@ -227,7 +243,12 @@ export function ImportDialog(props: ImportDialogProps) {
             failed: phase.outcomes.filter((outcome) => !outcome.ok).length,
           })}
         </div>
-        <OutcomeList rows={phase.rows} outcomes={phase.outcomes} t={t} />
+        <ImportOutcomeList
+          rows={phase.rows}
+          outcomes={phase.outcomes}
+          t={t}
+          onInspect={navigation === undefined ? undefined : inspect}
+        />
       </>
     )
 
@@ -265,42 +286,5 @@ export function ImportDialog(props: ImportDialogProps) {
     >
       {body}
     </Dialog>
-  )
-}
-
-/** 逐台写入清单：未写完的行显示等待态，已落的结果显示写入 / 失败原因。 */
-function OutcomeList(props: { rows: readonly JsonRow[]; outcomes: readonly ImportOutcome[]; t: McpT }) {
-  const byName = new Map(props.outcomes.map((outcome) => [outcome.name, outcome]))
-  return (
-    <div className={styles.outcomes}>
-      {props.rows.map((row) => {
-        const outcome = byName.get(row.serverName)
-        if (outcome === undefined) {
-          return (
-            <div key={row.serverName}>
-              {row.serverName}
-              <span className={styles.rowTransport}>{props.t('import.pending')}</span>
-            </div>
-          )
-        }
-        return (
-          <div key={row.serverName}>
-            {row.serverName}
-            {outcome.ok ? (
-              <span className={styles.outcomeOk}>{props.t('import.resultImported')}</span>
-            ) : (
-              <span className={styles.outcomeFail}>{props.t('import.resultFailed')}</span>
-            )}
-          </div>
-        )
-      })}
-      {props.outcomes
-        .filter((outcome) => !outcome.ok && outcome.message !== undefined)
-        .map((outcome) => (
-          <div key={`${outcome.name}:detail`} className={styles.outcomeFailDetail}>
-            {outcome.name}：{messageText(outcome.message!, props.t)}
-          </div>
-        ))}
-    </div>
   )
 }

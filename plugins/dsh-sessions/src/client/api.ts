@@ -18,8 +18,13 @@ const api = createBridgeClient('x-dsh-sessions')
 export async function migrateSessionToWorkspace(
   sessionId: string,
   workspaceId: string,
+  targetDirectory?: string,
 ): Promise<MigrateResult> {
-  const body: MigrateRequest = { sessionId, workspaceId }
+  const body: MigrateRequest = {
+    sessionId,
+    workspaceId,
+    ...(targetDirectory === undefined ? {} : { targetDirectory }),
+  }
   return api.request<MigrateResult>(MIGRATE_PATH, { method: 'POST', body: JSON.stringify(body) })
 }
 

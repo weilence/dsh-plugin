@@ -26,11 +26,17 @@ interface Fixture {
   live: Set<string>
   activity: Map<string, unknown[]>
   workspaces: WorkspaceFake[]
-  environmentPaths: Map<string, string>
+  environmentPaths: Map<string, string[]>
   registry: {
     get: ReturnType<typeof vi.fn>
     list: () => WorkspaceFake[]
-    environments: { mainDirectory: (environmentId: string) => string }
+    environments: {
+      mainDirectory: (environmentId: string) => string
+      require: (environmentId: string) => {
+        id: string
+        resources: { kind: 'dir'; path: string }[]
+      }
+    }
   }
 }
 
@@ -69,15 +75,24 @@ function makeFixture(): Fixture {
   const live = new Set<string>()
   const activity = new Map<string, unknown[]>()
   const workspaces: WorkspaceFake[] = []
-  const environmentPaths = new Map<string, string>()
+  const environmentPaths = new Map<string, string[]>()
   const registry: Fixture['registry'] = {
     get: vi.fn((id: string) => workspaces.find((entity) => entity.id === id)),
     list: () => workspaces,
     environments: {
       mainDirectory: (environmentId: string) => {
-        const path = environmentPaths.get(environmentId)
-        if (path === undefined) throw new Error(`unknown environment: ${environmentId}`)
-        return path
+        const paths = environmentPaths.get(environmentId)
+        if (paths === undefined || paths.length === 0)
+          throw new Error(`unknown environment: ${environmentId}`)
+        return paths[0]!
+      },
+      require: (environmentId: string) => {
+        const paths = environmentPaths.get(environmentId)
+        if (paths === undefined) throw new Error(`unknown environment: ${environmentId}`)
+        return {
+          id: environmentId,
+          resources: paths.map((path) => ({ kind: 'dir' as const, path })),
+        }
       },
     },
   }
@@ -123,7 +138,12 @@ async function writeArtifact(
   await writeFile(join(dir, filename), bytes)
 }
 
-function workspaceEntity(fixture: Fixture, id: string, canonicalPath: string): WorkspaceFake {
+function workspaceEntity(
+  fixture: Fixture,
+  id: string,
+  canonicalPath: string,
+  extraPaths: readonly string[] = [],
+): WorkspaceFake {
   const entity: WorkspaceFake = {
     id,
     defaultEnvironmentId: `env:${id}`,
@@ -144,7 +164,7 @@ function workspaceEntity(fixture: Fixture, id: string, canonicalPath: string): W
     }),
   }
   fixture.workspaces.push(entity)
-  fixture.environmentPaths.set(entity.defaultEnvironmentId, canonicalPath)
+  fixture.environmentPaths.set(entity.defaultEnvironmentId, [canonicalPath, ...extraPaths])
   return entity
 }
 
@@ -153,6 +173,7 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
   let root: string
   let oldCwd: string
   let newCwd: string
+  let otherCwd: string
   let target: WorkspaceFake
   let old: WorkspaceFake
 
@@ -160,8 +181,10 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
     root = await mkdtemp(join(tmpdir(), 'dsh-sessions-move-'))
     await mkdir(join(root, 'old-ws'))
     await mkdir(join(root, 'new-ws'))
+    await mkdir(join(root, 'new-ws-other'))
     oldCwd = await realpath(join(root, 'old-ws'))
     newCwd = await realpath(join(root, 'new-ws'))
+    otherCwd = await realpath(join(root, 'new-ws-other'))
     f = makeFixture()
     ;(f.stored as unknown as { __root?: string }).__root = root
     await writeArtifact(
@@ -172,7 +195,7 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
       zstd,
     )
     f.stored.set('root', { header: headerOf('root', oldCwd), formatStatus: 'current' })
-    target = workspaceEntity(f, 'ws-new', newCwd)
+    target = workspaceEntity(f, 'ws-new', newCwd, [otherCwd])
     old = workspaceEntity(f, 'ws-old', oldCwd)
     old.sessionIds = ['root']
   })
@@ -250,6 +273,63 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
       seq: 4,
       data: { id: target.defaultEnvironmentId },
     })
+  })
+
+  it('指定环境里的其他目录作为目标：工件与日志头 cwd 一并落到该目录', async () => {
+    await rm(artifactDir(oldCwd), { recursive: true })
+    await writeArtifact(
+      root,
+      'root',
+      oldCwd,
+      [
+        eventLine('working-directory/change', { cwd: oldCwd }, 0),
+        eventLine('environment/change', { id: old.defaultEnvironmentId }, 1),
+        eventLine('user/message', {}, 2),
+      ],
+      zstd,
+    )
+    const result = await migrateSession(f.ctx, root, {
+      sessionId: 'root',
+      workspaceId: 'ws-new',
+      targetDirectory: otherCwd,
+    })
+    expect(result).toEqual({ ok: true, moved: true, attached: true })
+    const artifact = await readSessionArtifactFile(artifactPath(otherCwd), zstd)
+    expect(artifact.header.cwd).toBe(otherCwd)
+    const lines = artifact.bodyText.trimEnd().split('\n')
+    expect(JSON.parse(lines[3]!)).toMatchObject({
+      type: 'working-directory/change',
+      seq: 3,
+      data: { cwd: otherCwd },
+    })
+    expect(JSON.parse(lines[4]!)).toMatchObject({
+      type: 'environment/change',
+      seq: 4,
+      data: { id: target.defaultEnvironmentId },
+    })
+    await expect(exists(artifactDir(oldCwd))).resolves.toBe(false)
+    expect(target.sessionIds).toContain('root')
+  })
+
+  it('指定目录不在目标工作区的环境内或已不存在时拒绝，原始会话不动', async () => {
+    const outside = join(root, 'outside-ws')
+    await mkdir(outside)
+    await expect(
+      migrateSession(f.ctx, root, {
+        sessionId: 'root',
+        workspaceId: 'ws-new',
+        targetDirectory: await realpath(outside),
+      }),
+    ).rejects.toThrow('不在该工作区的已保存环境目录中')
+    await expect(
+      migrateSession(f.ctx, root, {
+        sessionId: 'root',
+        workspaceId: 'ws-new',
+        targetDirectory: join(root, 'missing-dir'),
+      }),
+    ).rejects.toThrow('目标工作目录不存在或无法访问')
+    await expect(exists(artifactDir(oldCwd))).resolves.toBe(true)
+    expect(old.sessionIds).toContain('root')
   })
 
   it('旧工作区释放归属失败时报告 membershipPending，文件已迁移但不挂目标', async () => {

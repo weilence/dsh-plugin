@@ -383,6 +383,9 @@ importers:
       '@deepseek-ai/dsh-api-session-controller':
         specifier: 'catalog:'
         version: 0.4.0-rc.1(61b55d38503dc74abbe99415eabbb212)
+      '@deepseek-ai/dsh-api-workspace-controller':
+        specifier: 'catalog:'
+        version: 0.4.0-rc.1(4032fb821986f810177e7b3c8e587f7f)
       '@deepseek-ai/dsh-client-connection':
         specifier: 'catalog:'
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-scope@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))
@@ -599,9 +602,15 @@ importers:
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.4
+      '@types/react-test-renderer':
+        specifier: 'catalog:'
+        version: 19.3.1
       react:
         specifier: 'catalog:'
         version: 19.3.1
+      react-test-renderer:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
       tsdown:
         specifier: 'catalog:'
         version: 0.23.0(typescript@7.0.2)

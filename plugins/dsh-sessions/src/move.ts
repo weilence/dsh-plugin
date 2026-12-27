@@ -34,6 +34,8 @@ export interface MigrateResult {
 export interface MigrateInput {
   sessionId: string
   workspaceId: string
+  /** 目标工作区已保存环境里的目标目录；缺省取主目录，指定时必须是环境现有目录之一。 */
+  targetDirectory?: string
 }
 
 /**
@@ -142,7 +144,13 @@ export async function migrateSession(
   const workspace = ctx.workspaceRegistry.get(input.workspaceId as WorkspaceId)
   if (workspace === undefined) throw new HttpError(400, '目标工作区不存在，请重新选择')
   const targetEnvironmentId = workspace.defaultEnvironmentId
-  const targetPath = await targetCwd(ctx.workspaceRegistry.environments.mainDirectory(targetEnvironmentId))
+  const environment = ctx.workspaceRegistry.environments.require(targetEnvironmentId)
+  const targetPath = await targetCwd(
+    input.targetDirectory ?? ctx.workspaceRegistry.environments.mainDirectory(targetEnvironmentId),
+  )
+  if (!environment.resources.some((resource) => resource.path === targetPath)) {
+    throw new HttpError(400, '目标目录不在该工作区的已保存环境目录中，请重新选择')
+  }
   const snapshot = await ctx.sessionPersistence.stat(id)
   if (snapshot === undefined) throw new HttpError(409, '会话没有已存储的日志，无法迁移')
   if (snapshot.header.origin === 'subagent') throw new HttpError(409, '子会话不提供迁移，请迁移其主会话')

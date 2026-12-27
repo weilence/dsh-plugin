@@ -58,10 +58,23 @@ export function MenuSelect<T extends string>(props: {
   icon?: ReactNode
   /** 锚点文案覆盖：选中项在菜单里与锚点上要显示的不同时用（如「全部」项在锚点上显示当前分支）。 */
   anchorLabel?: string
+  /** 弹窗内作为初始焦点（透传官方 Modal 的 data-modal-autofocus 契约）。 */
+  modalAutofocus?: boolean
   onChange(value: T): void
 }) {
-  const { label, value, options, disabled, className, rootClassName, invalid, icon, anchorLabel, onChange } =
-    props
+  const {
+    label,
+    value,
+    options,
+    disabled,
+    className,
+    rootClassName,
+    invalid,
+    icon,
+    anchorLabel,
+    modalAutofocus,
+    onChange,
+  } = props
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
   const text = anchorLabel ?? options.find((option) => option.value === value)?.label ?? value
@@ -86,6 +99,7 @@ export function MenuSelect<T extends string>(props: {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-invalid={invalid || undefined}
+          data-modal-autofocus={modalAutofocus || undefined}
           disabled={disabled}
           onClick={() => setOpen((previous) => !previous)}
         >

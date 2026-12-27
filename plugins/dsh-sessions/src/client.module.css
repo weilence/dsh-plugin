@@ -13,7 +13,6 @@
   gap: 16px;
 }
 
-.path,
 .warning,
 .feedback {
   overflow-wrap: anywhere;
@@ -46,4 +45,297 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* 「迁移到工作区」弹窗：简短说明在标题下，工作区与目录分区纵向排列，
+   目录用单选项列表呈现（官方无独立 Radio 原语，行样式对齐工作区编辑弹窗的文件夹行）。 */
+.migrateDialog {
+  width: min(560px, 100%);
+  max-height: min(760px, 100%);
+}
+
+.migrateScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.migrateScroll p {
+  overflow-wrap: anywhere;
+}
+
+.migrateBody {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.current {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.currentIcon {
+  flex: none;
+}
+
+.currentLabel {
+  flex: none;
+}
+
+.currentName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.selectRoot {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.selectRoot .select {
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.selectRoot .select:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.selectedPath {
+  margin: 0;
+  padding: 0 2px;
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.statusLine {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.directoryPlaceholder {
+  margin: 0;
+  padding: 14px 12px;
+  border: 0.5px dashed var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
+  text-align: center;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.directoryList {
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 220px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-lg);
+}
+
+.directoryRow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.directoryRow + .directoryRow {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+@media (hover: hover) {
+  .directoryRow:not([data-disabled]):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.directoryRow[data-selected] {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.directoryRow[data-disabled] {
+  cursor: default;
+}
+
+.directoryRow[data-disabled]:not([data-unavailable]) {
+  opacity: 0.55;
+}
+
+.directoryRow[data-unavailable] .folderName {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.radioInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.radioMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--dsw-alias-border-l4);
+  border-radius: 999px;
+}
+
+.radioInput:checked + .radioMark {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.radioInput:focus-visible + .radioMark {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.directoryRow[data-disabled] .radioMark {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.radioDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary);
+}
+
+.directoryRow[data-disabled] .radioDot {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.folderIcon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-menu-icon, var(--dsw-alias-label-tertiary));
+}
+
+.directoryRow[data-unavailable] .folderIcon {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.folderMain {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.folderTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.folderName {
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.folderPath {
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.directoryTag {
+  flex: none;
+}
+
+.notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.notesIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (forced-colors: active) {
+  .radioInput {
+    position: static;
+    width: 16px;
+    height: 16px;
+    margin: 2px 0 0;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .radioMark {
+    display: none;
+  }
 }

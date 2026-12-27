@@ -7,7 +7,7 @@ import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { MigrateDialog, workspaceSnapshotHook } from './migrate'
+import { MigrateDialog, workspaceSnapshotHook, type MigrateDialogInjected } from './migrate'
 import { messageText, NS, type Message } from './locales'
 import { PresetDialog } from './preset'
 import { RewindDialog } from './rewind-dialog'
@@ -18,6 +18,9 @@ export interface SessionDialogsInjected {
   bridge: RequestsBridge
   // 命名避开全局标准席位的 useWorkspaces 选择器钩子，注入面保持自有事实源。
   useWorkspaceList: ReturnType<typeof workspaceSnapshotHook>
+  useEnvironments: MigrateDialogInjected['useEnvironments']
+  useUnavailableDirectories: MigrateDialogInjected['useUnavailableDirectories']
+  checkResources: MigrateDialogInjected['checkResources']
   refreshSessions: () => Promise<void>
   /** 官方被动探针：true = 会话已加载在宿主内存；失败上抛，弹窗按「未知」放行。 */
   probeSessionLoaded: (sessionId: SessionId, signal?: AbortSignal) => Promise<boolean>
@@ -30,6 +33,9 @@ type SessionDialogsEntryProps = PropsRuntime<'shell.overlay'> &
 export function SessionDialogsEntry({
   bridge,
   useWorkspaceList,
+  useEnvironments,
+  useUnavailableDirectories,
+  checkResources,
   refreshSessions,
   probeSessionLoaded,
   t,
@@ -52,6 +58,9 @@ export function SessionDialogsEntry({
         t={t}
         target={request}
         useWorkspaceList={useWorkspaceList}
+        useEnvironments={useEnvironments}
+        useUnavailableDirectories={useUnavailableDirectories}
+        checkResources={checkResources}
         refreshSessions={refreshSessions}
         probeSessionLoaded={probeSessionLoaded}
         onSuccess={succeed}

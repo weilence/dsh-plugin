@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { GitRepoInfo, GitRepoKind, GitRepoScan } from './shared'
 
 /** 不下探的依赖与构建目录：体量大且不含用户仓库。 */
@@ -36,6 +36,8 @@ export interface ScanOptions {
   maxDepth?: number
   maxDirs?: number
   maxRepos?: number
+  /** 额外的扫描根目录（会话环境的其他目录）：并入主扫描根之后，包含重复与嵌套规整。 */
+  extraRoots?: readonly string[]
 }
 
 /**
@@ -48,10 +50,59 @@ export interface ScanOptions {
  * 根不可读才抛错。
  */
 export async function scanGitRepositories(root: string, options: ScanOptions = {}): Promise<GitRepoScan> {
+  const mainRoot = resolve(root)
+  const roots = mergeRoots(mainRoot, options.extraRoots ?? [])
+  const repos: GitRepoInfo[] = []
+  const seen = new Set<string>()
+  let truncated = false
+  for (const [index, scanRoot] of roots.entries()) {
+    let found: { repos: GitRepoInfo[]; truncated: boolean }
+    try {
+      found = await scanRootRepositories(scanRoot, options)
+    } catch (error) {
+      // 主根不可读仍然失败；额外根可能在环境更新后被删除或失去权限，跳过它保留其余结果。
+      if (index === 0) throw error
+      continue
+    }
+    truncated ||= found.truncated
+    for (const repo of found.repos) {
+      const key = comparable(repo.root)
+      if (seen.has(key)) continue
+      seen.add(key)
+      repos.push(repo)
+    }
+  }
+  return { root: mainRoot, roots, repos, truncated }
+}
+
+function comparable(path: string): string {
+  const resolved = resolve(path)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isSameOrContains(parent: string, child: string): boolean {
+  const rel = relative(comparable(parent), comparable(child))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/** 主根在前；已被前面根覆盖的额外根不再单独扫描，外层额外根保留以覆盖其兄弟目录（仓库按绝对路径去重）。 */
+function mergeRoots(mainRoot: string, extraRoots: readonly string[]): string[] {
+  const roots: string[] = [mainRoot]
+  for (const extra of extraRoots) {
+    const candidate = resolve(extra)
+    if (roots.some((existing) => isSameOrContains(existing, candidate))) continue
+    roots.push(candidate)
+  }
+  return roots
+}
+
+async function scanRootRepositories(
+  scanRoot: string,
+  options: ScanOptions,
+): Promise<{ repos: GitRepoInfo[]; truncated: boolean }> {
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const maxDirs = options.maxDirs ?? DEFAULT_MAX_DIRS
   const maxRepos = options.maxRepos ?? DEFAULT_MAX_REPOS
-  const scanRoot = resolve(root)
   const repos: GitRepoInfo[] = []
   let truncated = false
   let visited = 0
@@ -100,7 +151,7 @@ export async function scanGitRepositories(root: string, options: ScanOptions = {
 
   await visit(scanRoot, 0)
   repos.sort((left, right) => byRelPath.compare(left.relPath, right.relPath))
-  return { root: scanRoot, repos, truncated }
+  return { repos, truncated }
 }
 
 async function repoInfo(
@@ -112,6 +163,7 @@ async function repoInfo(
   const info: GitRepoInfo = {
     root,
     name: basename(root),
+    scanRoot,
     // relPath 是 wire / 展示字段，统一 / 分隔——Windows 的 path.relative 产出 \；
     // 用 split(sep) 而非替换字面反斜杠（POSIX 上它是合法文件名字符）
     relPath: relative(scanRoot, root).split(sep).join('/') || '.',
