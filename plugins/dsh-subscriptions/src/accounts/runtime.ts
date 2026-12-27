@@ -20,10 +20,10 @@ import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import type { ModelsDevCatalog } from '../catalog/types'
 import type { OpenCodeGrant } from '../opencode/console-login'
-import { consoleLogin, refreshConsoleToken } from '../opencode/console-login'
+import { consoleLogin, consoleOrgIDs, refreshConsoleToken } from '../opencode/console-login'
 import type { ProjectAccessToken, ZhipuFamily } from '../zhipu/project-token'
 import { issueProjectToken, PAT_REFRESH_LEAD_MS } from '../zhipu/project-token'
-import { isUsageFamily } from '../usage/types'
+import { isUsageFamily, usagePageOf } from '../usage/types'
 import { ZhipuWebRegistry } from '../web/registry'
 import type { ZcodeGrant, ZcodeLoginProvider } from '../zhipu/zcode-login'
 import { zcodeLogin } from '../zhipu/zcode-login'
@@ -38,7 +38,6 @@ import {
   hasModelsEndpoint,
   MODELS_ENDPOINT_BASE_URL,
   modelsDevModels,
-  modelsDevProviderId,
 } from './listing'
 import { providerNameOf } from './names'
 import type { UiLanguage } from './names'
@@ -74,8 +73,22 @@ const ZCODE_PROVIDERS: Record<string, { loginProvider: ZcodeLoginProvider; famil
 // OpenCode Go 在 pi-ai 里也只有 API Key：登录走 Console 的设备授权，浏览器批准后凭据自动落位。
 const OPENCODE_PROVIDERS = new Set(['opencode-go'])
 
+// 支持范围显式列出，不随 pi-ai 升级自动把新增的 OAuth Provider 带进添加账号列表。
+const ACCOUNT_PROVIDER_IDS = new Set([
+  'anthropic',
+  'github-copilot',
+  'kimi-coding',
+  'openai',
+  'opencode-go',
+  'openrouter',
+  'xai',
+  'zai',
+  'zai-coding-cn',
+])
+
 export function accountProvidersOf(builtin: readonly Provider[]): AccountProvider[] {
   return builtin.flatMap((family): AccountProvider[] => {
+    if (!ACCOUNT_PROVIDER_IDS.has(family.id)) return []
     const zcode = ZCODE_PROVIDERS[family.id]
     if (zcode !== undefined) return [{ id: family.id, kind: 'zcode', loginLabel: family.name, family, zcode }]
     const oauth = family.auth.oauth
@@ -135,6 +148,8 @@ export interface RuntimeOptions {
   ctx: RuntimeContext
   piAi: Pick<PiAiProvidersModule, 'builtinModels'>
   providers: AccountProvider[]
+  /** 安装实例 UUID；需要安装身份的 OAuth 登录（如 ChatGPT）跨重启复用同一个值。 */
+  deviceId: string
   /** models.dev 目录；镜像未就绪返回 null。 */
   modelsDev: () => ModelsDevCatalog | null
   /** 镜像最近一次失败的原因，目录不可用时随清单下发。 */
@@ -198,6 +213,7 @@ function opencodeGrantOf(envelope: AccountEnvelope | undefined): OpenCodeGrant |
     expiresAt: typeof grant.expiresAt === 'number' ? grant.expiresAt : 0,
     accountID: typeof grant.accountID === 'string' ? grant.accountID : '',
     ...(typeof grant.email === 'string' ? { email: grant.email } : {}),
+    ...(typeof grant.orgID === 'string' && grant.orgID.trim() !== '' ? { orgID: grant.orgID.trim() } : {}),
   }
 }
 
@@ -280,6 +296,7 @@ export class AccountRuntime {
   private readonly modelsDev: () => ModelsDevCatalog | null
   private readonly modelsDevError: () => string | undefined
   private readonly fetcher: typeof fetch
+  private readonly deviceId: string
   private language: UiLanguage
   private readonly store: CredentialStore
   private readonly adapter: AccountAdapter
@@ -296,6 +313,8 @@ export class AccountRuntime {
   private readonly pats = new Map<string, PatEntry>()
   private readonly tokens = new Map<string, TokenEntry>()
   private readonly refreshing = new Map<string, Promise<string>>()
+  /** 旧 OpenCode 记录没有工作区 id：唯一工作区时按当前 refresh token 记住，换票或重登即失效。 */
+  private readonly opencodeOrgs = new Map<string, { refreshToken: string; orgID: string }>()
   private profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile> = new Map()
   private registration?: AdapterRegistrationHandle
   private attempt?: { key: string; relay: AuthAttemptRelay }
@@ -308,6 +327,7 @@ export class AccountRuntime {
     this.piAi = options.piAi
     this.hiddenModels = options.hiddenModels
     this.providers = options.providers
+    this.deviceId = options.deviceId
     this.modelsDev = options.modelsDev
     this.modelsDevError = options.modelsDevError ?? (() => undefined)
     this.fetcher = options.fetch ?? fetch
@@ -368,12 +388,16 @@ export class AccountRuntime {
   }
 
   directory(): AccountsDirectoryWire {
-    const providers: AccountProviderWire[] = this.providers.map((provider) => ({
-      id: provider.id,
-      kind: provider.kind,
-      name: this.nameOf(provider),
-      usage: isUsageFamily(provider.id),
-    }))
+    const providers: AccountProviderWire[] = this.providers.map((provider) => {
+      const usagePage = usagePageOf(provider.id)
+      return {
+        id: provider.id,
+        kind: provider.kind,
+        name: this.nameOf(provider),
+        usage: isUsageFamily(provider.id),
+        ...(usagePage === undefined ? {} : { usagePage }),
+      }
+    })
     const accounts: AccountWire[] = [...this.accounts.values()].map((entry) => {
       const hidden = this.effectiveHiddenModels(entry)
       return {
@@ -555,6 +579,28 @@ export class AccountRuntime {
       ...model,
       provider: key,
     }))
+    const family = provider.family
+    const piProvider: Provider = { ...family, id: key, name: displayName, getModels: () => models }
+    // pi-ai 的 OpenAI Responses 实现以 model.provider === "openai" 判断 ChatGPT 订阅令牌；
+    // 第二个及以后的账号路由键是 openai-2…，交给协议实现前还原内置 Provider id 与端点。
+    const subscriptionProvider: Provider =
+      provider.id === 'openai'
+        ? {
+            ...piProvider,
+            stream: (model, context, options) =>
+              family.stream(
+                { ...model, provider: family.id, baseUrl: family.baseUrl ?? model.baseUrl },
+                context,
+                options,
+              ),
+            streamSimple: (model, context, options) =>
+              family.streamSimple(
+                { ...model, provider: family.id, baseUrl: family.baseUrl ?? model.baseUrl },
+                context,
+                options,
+              ),
+          }
+        : piProvider
     return {
       provider: key,
       displayName,
@@ -575,7 +621,7 @@ export class AccountRuntime {
         : {}),
       modelErrors: new Map(),
       configuredMaxTokens: new Map(),
-      piProvider: { ...provider.family, id: key, name: displayName, getModels: () => models },
+      piProvider: subscriptionProvider,
     }
   }
 
@@ -687,12 +733,10 @@ export class AccountRuntime {
       return filtered.length > 0 ? filtered : base
     }
     if (listed === undefined || listed.length === 0) {
-      // models.dev 没有该 Provider 的数据：pi-ai 内置目录兜底，接口取到的 id 仍约束成员。
-      const models = fallbackModels()
-      if (modelsDevProviderId(provider.id) === undefined) return { loadedAt, models }
+      // models.dev 没有该 Provider 的数据或暂时不可用：pi-ai 内置目录兜底，接口取到的 id 仍约束成员。
       return {
         loadedAt,
-        models,
+        models: fallbackModels(),
         degraded: {
           code: listed === undefined ? 'catalog_unavailable' : 'catalog_empty',
           detail: this.modelsDevError(),
@@ -849,6 +893,7 @@ export class AccountRuntime {
               accessToken: refreshed.accessToken,
               refreshToken: refreshed.refreshToken,
               expiresAt: refreshed.expiresAt,
+              ...(refreshed.orgID === undefined ? {} : { orgID: refreshed.orgID }),
             },
           },
         }
@@ -959,11 +1004,19 @@ export class AccountRuntime {
     const collection = this.piAi.builtinModels({ credentials: this.store, authContext: closedAuthContext })
     collection.clearProviders()
     collection.setProvider({ ...provider.family, id: key })
-    await collection.login(key, 'oauth', {
-      signal: session.signal,
-      notify: (event) => notifyPiAiEvent(event, session),
-      prompt: (prompt) => session.prompt(restatePiAiPrompt(prompt)),
-    })
+    await collection.login(
+      key,
+      'oauth',
+      {
+        signal: session.signal,
+        notify: (event) => notifyPiAiEvent(event, session),
+        prompt: (prompt) => session.prompt(restatePiAiPrompt(prompt)),
+      },
+      {
+        getDeviceId: () => this.deviceId,
+        agentName: 'DeepSeek Harness',
+      },
+    )
   }
 
   // begin 的尝试直到结束才确定结果（用户需在浏览器完成授权），先返回再由事件流接管；
@@ -1027,16 +1080,6 @@ export class AccountRuntime {
     return this.accounts.get(key)?.envelope
   }
 
-  oauthCredential(key: string): Promise<ModelAuth> {
-    const entry = this.accounts.get(key)
-    if (entry === undefined || entry.provider.kind !== 'oauth') {
-      return Promise.reject(
-        new LlmError(`dsh-subscriptions: account "${key}" is not an OAuth account`, 'MISSING_CREDENTIAL'),
-      )
-    }
-    return this.authOf(entry)
-  }
-
   /** 智谱账号的 PAT 与登录态，供用量接口使用。 */
   async zhipuCredential(key: string): Promise<{ family: ZhipuFamily; pat: string; loginToken: string }> {
     const entry = this.accounts.get(key)
@@ -1049,6 +1092,54 @@ export class AccountRuntime {
       pat: await this.projectToken(entry),
       loginToken: grant.accessToken,
     }
+  }
+
+  /**
+   * OpenCode Go 用量查询所需的有效登录令牌与工作区 id。令牌走模型请求同一续期链，
+   * 401 时由调用方传 refresh=true 强制换票；旧记录缺 orgID 时只在唯一工作区下补出，
+   * 多工作区不猜归属。
+   */
+  async opencodeUsageCredential(
+    key: string,
+    refresh = false,
+  ): Promise<{ accessToken: string; orgID: string | undefined }> {
+    const entry = this.accounts.get(key)
+    if (
+      entry === undefined ||
+      entry.provider.kind !== 'opencode' ||
+      opencodeGrantOf(entry.envelope) === undefined
+    ) {
+      throw new LlmError(
+        `dsh-subscriptions: account "${key}" is not an OpenCode account`,
+        'MISSING_CREDENTIAL',
+      )
+    }
+    // 与 onAuthRejected 相同：空 refreshToken 的占位条目过不了有效期校验，强制走刷新。
+    if (refresh) this.tokens.set(key, { refreshToken: '', accessToken: '', expiresAt: 0 })
+    const accessToken = await this.accessToken(entry)
+    const grant = opencodeGrantOf(entry.envelope)
+    if (grant === undefined) {
+      throw new LlmError(`dsh-subscriptions: account "${key}" is not signed in`, 'MISSING_CREDENTIAL')
+    }
+    if (grant.orgID !== undefined) return { accessToken, orgID: grant.orgID }
+    const remembered = this.opencodeOrgs.get(key)
+    if (remembered?.refreshToken === grant.refreshToken) return { accessToken, orgID: remembered.orgID }
+    let ids: string[]
+    try {
+      ids = await consoleOrgIDs({
+        server: grant.server,
+        accessToken,
+        fetch: this.fetcher,
+      })
+    } catch (error) {
+      throw new LlmError(`读取 OpenCode 工作区失败：${errMsg(error)}`, 'MISSING_CREDENTIAL', {
+        cause: error,
+      })
+    }
+    if (ids.length !== 1) return { accessToken, orgID: undefined }
+    const orgID = ids[0]!
+    this.opencodeOrgs.set(key, { refreshToken: grant.refreshToken, orgID })
+    return { accessToken, orgID }
   }
 
   async dispose(): Promise<void> {

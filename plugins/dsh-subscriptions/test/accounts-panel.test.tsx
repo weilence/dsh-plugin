@@ -11,6 +11,8 @@ import { SignInDialog } from '../src/client/SignInDialog'
 import type { AccountStore, AccountsState } from '../src/client/store'
 import { makeT } from './i18n'
 
+const clipboardCopies = vi.hoisted(() => ({ values: [] as string[] }))
+
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: (props: {
     children?: React.ReactNode
@@ -30,6 +32,16 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
     <input value={props.value} type={props.type} placeholder={props.placeholder} readOnly />
   ),
   StateDot: () => <span data-dot="" />,
+  IconCheckOutlineRegular: () => null,
+  IconCopyOutlineRegular: () => null,
+  IconGlobeOutlineRegular: () => null,
+  IconLinkOutlineRegular: () => null,
+  IconRightUpOutlineRegular: () => null,
+  IconShieldOutlineRegular: () => null,
+  useClipboardCopy: (text: string) => {
+    clipboardCopies.values.push(text)
+    return { copied: false, onCopy: vi.fn() }
+  },
 }))
 
 vi.mock('@dsh-plugins/client-ui', () => ({
@@ -522,7 +534,7 @@ describe('AccountsContent', () => {
 })
 
 describe('SignInDialog', () => {
-  it('智谱登录：固定提示 + 授权链接，不显示 Host 的中文说明', () => {
+  it('智谱登录：生成授权操作卡，只显示主机名和打开 / 复制入口，不渲染 Host 的原始长文案', () => {
     const html = signIn(
       [
         {
@@ -537,10 +549,15 @@ describe('SignInDialog', () => {
     expect(html).toContain('在浏览器里登录智谱并完成授权，完成后此窗口自动关闭。')
     expect(html).not.toContain('打开此页面完成智谱授权')
     expect(html).toContain('href="https://zcode.z.ai/oauth/authorize?state=s"')
+    expect(html).toContain('在浏览器中完成授权')
+    expect(html).toContain('打开授权页面')
+    expect(html).toContain('复制链接')
+    expect(html).toContain('>zcode.z.ai</span>')
+    expect(html).not.toContain('>https://zcode.z.ai/oauth/authorize?state=s</span>')
     expect(html).toContain('取消登录')
   })
 
-  it('OAuth 登录：等待提示 + Provider 自带说明原样展示', () => {
+  it('OAuth 登录：等待状态与浏览器授权卡分层，Provider 的冗长英文说明不再直接铺进正文', () => {
     const html = signIn([
       {
         kind: 'notice',
@@ -549,33 +566,133 @@ describe('SignInDialog', () => {
         seq: 1,
       },
     ])
-    expect(html).toContain('正在等待浏览器中完成授权…')
-    expect(html).toContain('Open github.com/login/device')
+    expect(html).toContain('等待完成授权')
+    expect(html).toContain('授权完成后会自动继续，请保持此窗口打开。')
+    expect(html).toContain('在浏览器中完成授权')
+    expect(html).toContain('点击下方按钮打开授权页面，登录完成后会自动继续。')
+    expect(html).toContain('打开授权页面')
+    expect(html).toContain('复制链接')
+    expect(html).toContain('>github.com</span>')
+    expect(html).not.toContain('Open github.com/login/device')
   })
 
-  it('Host 补的默认提示按词典渲染：打开链接、输入设备码', () => {
+  it('浏览器回调：长链接只出现在 href 与复制值中，不在可见正文里横向撑开；输入提示按语义本地化', () => {
+    const url =
+      'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=DeepSeek+Harness&ext_agent_host_id=urn%3Auuid%3A' +
+      'a'.repeat(120) +
+      '&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback'
+    clipboardCopies.values.length = 0
     const html = signIn([
       { kind: 'notice', message: '打开此页面完成登录', url: 'https://a.test', hint: 'openLink', seq: 1 },
+    ])
+    expect(html).toContain('>a.test</span>')
+    expect(html).toContain('打开授权页面')
+    expect(html).not.toContain('打开此页面完成登录')
+
+    const callback = signIn([
       {
         kind: 'notice',
-        message: '在验证页面输入此设备码完成登录',
-        url: 'https://d.test',
-        code: 'ABCD-1234',
-        hint: 'enterCode',
+        message:
+          'Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.',
+        url,
+        seq: 1,
+      },
+      {
+        kind: 'prompt',
+        promptId: 1,
+        prompt: {
+          kind: 'text',
+          message: 'Complete login in your browser, or paste the final redirect URL here:',
+          placeholder: 'http://127.0.0.1:1455/auth/callback',
+        },
         seq: 2,
       },
     ])
-    expect(html).toContain('没有自动打开时，请手动打开：')
-    expect(html).toContain('在验证页面输入此设备码：')
+    expect(callback).toContain('>auth.openai.com</span>')
+    expect(callback).not.toContain(`>${url}<`)
+    expect(callback).not.toContain('Complete sign-in')
+    expect(callback).not.toContain('Complete login')
+    expect(callback).toContain('粘贴回调地址')
+    expect(callback).toContain('粘贴浏览器最终跳转后的完整地址，我们会自动提取授权信息并继续。')
+    expect(callback).toContain('placeholder="http://127.0.0.1:1455/auth/callback"')
+    expect(callback).toContain('href="https://auth.openai.com/api/accounts/authorize?client_id=')
+    expect(clipboardCopies.values).toContain(url)
+  })
+
+  it('设备码：突出大写设备码并提供打开验证页、复制链接与复制设备码', () => {
+    clipboardCopies.values.length = 0
+    const html = signIn(
+      [
+        {
+          kind: 'notice',
+          message: '在验证页面输入此设备码完成登录',
+          url: 'https://d.test/device',
+          code: 'ABCD-1234',
+          hint: 'enterCode',
+          seq: 1,
+        },
+      ],
+      COPILOT,
+      'zh',
+    )
+    expect(html).toContain('等待完成授权')
+    expect(html).toContain('使用设备码授权')
+    expect(html).toContain('打开验证页面，输入下方设备码并确认授权。')
+    expect(html).toContain('打开验证页面')
+    expect(html).toContain('复制设备码')
+    expect(html).toContain('复制链接')
     expect(html).not.toContain('打开此页面完成登录')
     expect(html).toMatch(/<code[^>]*>ABCD-1234<\/code>/)
-    expect(
-      signIn(
-        [{ kind: 'notice', message: 'x', url: 'https://a.test', hint: 'openLink', seq: 1 }],
-        COPILOT,
-        'en',
-      ),
-    ).toMatch(/open this link:/)
+    expect(html).toContain('>d.test</span>')
+    expect(clipboardCopies.values).toContain('ABCD-1234')
+    expect(clipboardCopies.values).toContain('https://d.test/device')
+    const en = signIn(
+      [{ kind: 'notice', message: 'x', url: 'https://d.test/device', code: 'WXYZ-9876', seq: 1 }],
+      COPILOT,
+      'en',
+    )
+    expect(en).toContain('Waiting for authorization')
+    expect(en).toContain('Authorize with a device code')
+    expect(en).toContain('Open verification page')
+    expect(en).toContain('Copy code')
+  })
+
+  it('授权码输入：按语义显示本地化标题和说明，保留 Provider 给出的占位提示', () => {
+    const html = signIn([
+      {
+        kind: 'prompt',
+        promptId: 1,
+        prompt: {
+          kind: 'text',
+          message: 'Paste the code Anthropic shows after you sign in:',
+          placeholder: 'code#state',
+        },
+        seq: 1,
+      },
+    ])
+    expect(html).toContain('等待你的输入')
+    expect(html).toContain('粘贴授权码')
+    expect(html).toContain('粘贴授权页面显示的完整授权码。')
+    expect(html).not.toContain('Paste the code Anthropic shows after you sign in:')
+    expect(html).toContain('placeholder="code#state"')
+  })
+
+  it('完成后进入收尾状态，不再保留已失效的授权卡', () => {
+    const html = signIn([
+      { kind: 'notice', message: 'Open link', url: 'https://a.test/auth', seq: 1 },
+      {
+        kind: 'prompt',
+        promptId: 1,
+        prompt: { kind: 'text', message: 'Paste URL', placeholder: 'https://a.test/cb' },
+        seq: 2,
+      },
+      { kind: 'answered', promptId: 1, seq: 3 },
+      { kind: 'notice', message: 'Exchanging authorization code for tokens...', seq: 4 },
+    ])
+    expect(html).toContain('正在完成登录…')
+    expect(html).toContain('正在验证授权并保存账号，请稍候。')
+    expect(html).not.toContain('打开授权页面')
+    expect(html).not.toContain('粘贴回调地址')
   })
 
   it('待应答的问题：文本 / 密码 / 选择三种输入，应答后消失', () => {
@@ -587,10 +704,10 @@ describe('SignInDialog', () => {
         seq: 1,
       },
     ])
-    expect(text).toMatch(/<div[^>]*>粘贴授权码<\/div>/)
+    expect(text).toMatch(/<label[^>]*>粘贴授权码<\/label>/)
     expect(text).toContain('type="text"')
     expect(text).toContain('placeholder="code"')
-    expect(text).toContain('<button>提交</button><button>拒绝</button>')
+    expect(text).toContain('<button>拒绝</button><button>提交</button>')
     expect(
       signIn([{ kind: 'prompt', promptId: 1, prompt: { kind: 'secret', message: '输入密钥' }, seq: 1 }]),
     ).toContain('type="password"')

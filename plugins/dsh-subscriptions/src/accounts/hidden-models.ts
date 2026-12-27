@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { HttpError } from '@dsh-plugins/shared/http'
+import { installationIdSchema } from './device-id'
 
 const hiddenRecordSchema = z
   .object({
@@ -13,10 +14,13 @@ const hiddenRecordSchema = z
 
 export type HiddenModelsRecord = z.infer<typeof hiddenRecordSchema>
 
-export const hiddenModelsDomain = defineDomain({
+export const subscriptionsDomain = defineDomain({
   name: 'dsh_subscriptions',
   version: 1,
-  tables: { hidden_models: domainTable<string, HiddenModelsRecord>(hiddenRecordSchema) },
+  tables: {
+    hidden_models: domainTable<string, HiddenModelsRecord>(hiddenRecordSchema),
+    installation_id: domainTable<string, string>(installationIdSchema),
+  },
 })
 
 /** 只取 domain.table 的读、写两法，测试可注入内存替身。 */

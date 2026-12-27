@@ -2,14 +2,13 @@ import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import type { Api, Model, ModelAuth, ThinkingLevelMap } from '@earendil-works/pi-ai'
 import type { ModelsDevCatalog, ModelsDevModel } from '../catalog/types'
 
-/** 账号 Provider 在 models.dev 里的目录；未收录的 Provider（openai-codex、radius）由 pi-ai 内置目录兜底。 */
+/** 账号 Provider 在 models.dev 里的目录。 */
 const MODELS_DEV_PROVIDER: Record<string, string> = {
   'zai-coding-cn': 'zhipuai-coding-plan',
   zai: 'zai-coding-plan',
   'github-copilot': 'github-copilot',
   anthropic: 'anthropic',
   openai: 'openai',
-  meta: 'meta',
   'kimi-coding': 'kimi-code-plan-cn',
   openrouter: 'openrouter',
   xai: 'xai',

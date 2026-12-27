@@ -22,6 +22,12 @@
   font-size: 12px;
   line-height: 18px;
 }
+/* 三窗口按固定宽幅撑开，并以更紧的列间距给进度条留出长度；窄视口仍受安全框约束。 */
+.panel[data-windows='3'] {
+  width: min(360px, 100vw - 24px);
+  min-width: min(360px, 100vw - 24px);
+  max-width: min(360px, 100vw - 24px);
+}
 .title {
   color: var(--dsw-alias-label-primary);
   justify-content: space-between;
@@ -66,7 +72,7 @@
 .windows {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
+  gap: 16px;
 }
 .windows[data-columns='1'] {
   grid-template-columns: minmax(0, 1fr);
@@ -156,4 +162,43 @@
 }
 .note {
   min-width: 0;
+}
+.official {
+  display: grid;
+  gap: 10px;
+}
+.officialDescription {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+/* 官方 Button 没有链接形态：用真实外链承载跳转，视觉沿用 primary 按钮令牌。 */
+.officialLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+.officialLink:hover {
+  background: var(--dsw-alias-button-primary-hover);
+  text-decoration: none;
+}
+.officialLink:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.officialLink svg {
+  flex: none;
 }

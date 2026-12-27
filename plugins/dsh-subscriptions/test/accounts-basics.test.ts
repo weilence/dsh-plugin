@@ -35,6 +35,9 @@ describe('Provider 界面语言名', () => {
     expect(providerNameOf('zai-coding-cn', 'en')).toBe('Zhipu GLM Coding Plan')
     expect(providerNameOf('zai', 'zh')).toBe('Z.ai GLM Coding Plan')
     expect(providerNameOf('zai', 'en')).toBe('Z.ai GLM Coding Plan')
+    expect(providerNameOf('openai', 'zh')).toBe('ChatGPT')
+    expect(providerNameOf('openai', 'en')).toBe('ChatGPT')
+    expect(providerNameOf('openai-codex', 'zh')).toBeUndefined()
     expect(providerNameOf('nope', 'zh')).toBeUndefined()
   })
 })
@@ -464,10 +467,11 @@ describe('models.dev 目录选取', () => {
     expect(modelsDevProviderId('zai-coding-cn')).toBe('zhipuai-coding-plan')
     expect(modelsDevProviderId('zai')).toBe('zai-coding-plan')
     expect(modelsDevProviderId('kimi-coding')).toBe('kimi-code-plan-cn')
-    for (const id of ['github-copilot', 'anthropic', 'openai', 'meta', 'openrouter', 'xai', 'opencode-go']) {
+    for (const id of ['github-copilot', 'anthropic', 'openai', 'openrouter', 'xai', 'opencode-go']) {
       expect(modelsDevProviderId(id)).toBe(id)
     }
-    for (const id of ['openai-codex', 'radius', 'nope']) expect(modelsDevProviderId(id)).toBeUndefined()
+    for (const id of ['openai-codex', 'meta', 'radius', 'nope'])
+      expect(modelsDevProviderId(id)).toBeUndefined()
   })
 
   it('只留文本输出的对话模型：显式的 embedding / image 类型、非文本输出与 deprecated 都排除', () => {
@@ -497,7 +501,7 @@ describe('models.dev 目录选取', () => {
   it('目录未就绪或 Provider 未收录返回 undefined，映射到但目录里没有的 Provider 是空清单', () => {
     expect(modelsDevModels(null, 'zai')).toBeUndefined()
     expect(modelsDevModels(devCatalog([]), 'zai')).toEqual([])
-    expect(modelsDevModels(devCatalog([]), 'openai-codex')).toBeUndefined()
+    expect(modelsDevModels(devCatalog([]), 'nope')).toBeUndefined()
   })
 
   it('modelsDevModels 合并 Provider 级协议默认值与模型级 provider 覆写', () => {
@@ -813,6 +817,6 @@ describe('模型列表接口过滤', () => {
     for (const id of ['zai-coding-cn', 'zai', 'openrouter', 'xai', 'github-copilot', 'opencode-go']) {
       expect(hasModelsEndpoint(id)).toBe(true)
     }
-    for (const id of ['anthropic', 'openai-codex', 'nope']) expect(hasModelsEndpoint(id)).toBe(false)
+    for (const id of ['anthropic', 'openai', 'nope']) expect(hasModelsEndpoint(id)).toBe(false)
   })
 })

@@ -6,7 +6,6 @@ const PROVIDER_NAMES: Record<string, Record<UiLanguage, string>> = {
   // 智谱两个计划是不同品牌：国内（open.bigmodel.cn）叫智谱，国际（api.z.ai）叫 Z.ai。
   'zai-coding-cn': { zh: '智谱 GLM Coding Plan', en: 'Zhipu GLM Coding Plan' },
   zai: { zh: 'Z.ai GLM Coding Plan', en: 'Z.ai GLM Coding Plan' },
-  'openai-codex': { zh: 'ChatGPT（Codex）', en: 'ChatGPT (Codex)' },
   openai: { zh: 'ChatGPT', en: 'ChatGPT' },
   'github-copilot': { zh: 'GitHub Copilot', en: 'GitHub Copilot' },
   anthropic: { zh: 'Claude Pro/Max', en: 'Claude Pro/Max' },

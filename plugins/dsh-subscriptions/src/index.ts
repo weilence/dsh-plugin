@@ -9,7 +9,8 @@ import type {} from '@deepseek-ai/dsh-web'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { registerAccountRoutes } from './accounts/bridge'
-import { HiddenModelsStore, hiddenModelsDomain } from './accounts/hidden-models'
+import { InstallationIdStore } from './accounts/device-id'
+import { HiddenModelsStore, subscriptionsDomain } from './accounts/hidden-models'
 import { RECORD_SCOPE } from './accounts/keys'
 import type { UiLanguage } from './accounts/names'
 import { loadPiAi } from './accounts/pi-ai'
@@ -91,12 +92,14 @@ function apply(ctx: Context) {
   ctx.inject(['llm', 'credentials', 'authorization', 'storageDomain'], (scoped) => {
     const ready = (async () => {
       const piAi = await loadPiAi()
-      const domain = await scoped.storageDomain.open(hiddenModelsDomain)
+      const domain = await scoped.storageDomain.open(subscriptionsDomain)
       try {
+        const deviceId = await new InstallationIdStore(domain.table('installation_id')).get()
         return new AccountRuntime({
           ctx: scoped,
           piAi,
           providers: accountProvidersOf(piAi.builtinProviders()),
+          deviceId,
           modelsDev: modelsDevReader(mirror, (message) =>
             scoped.logger.warn(`dsh-subscriptions: ${message}`),
           ),

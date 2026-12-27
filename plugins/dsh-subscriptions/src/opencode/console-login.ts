@@ -33,6 +33,8 @@ export interface OpenCodeGrant {
   /** Console 用户 id；身份接口不可用时为空串，只作记录。 */
   accountID: string
   email?: string
+  /** 本次登录选中的工作区 id；Go 用量接口按它定位同工作区的订阅。 */
+  orgID?: string
 }
 
 export interface ConsoleLoginOptions {
@@ -60,12 +62,12 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-async function fetchJson(
+async function fetchJsonRaw(
   fetcher: typeof fetch,
   url: string,
   init: RequestInit,
   signal: AbortSignal,
-): Promise<{ status: number; body: Json | undefined }> {
+): Promise<{ status: number; value: unknown }> {
   let response: Response
   try {
     response = await fetcher(url, { ...init, signal, redirect: 'error' })
@@ -77,10 +79,20 @@ async function fetchJson(
   if (body.length > MAX_RESPONSE_BYTES)
     throw new OpenCodeLoginError('invalid-response', 'OpenCode Console 响应超过体积上限')
   try {
-    return { status: response.status, body: object(JSON.parse(body)) }
+    return { status: response.status, value: JSON.parse(body) }
   } catch {
-    return { status: response.status, body: undefined }
+    return { status: response.status, value: undefined }
   }
+}
+
+async function fetchJson(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<{ status: number; body: Json | undefined }> {
+  const { status, value } = await fetchJsonRaw(fetcher, url, init, signal)
+  return { status, body: object(value) }
 }
 
 function originOf(server: string): string {
@@ -129,6 +141,42 @@ async function identityOf(
   } catch {
     return { accountID: '' }
   }
+}
+
+/**
+ * 登录态的 Console 工作区列表：设备授权返回的 org_id 优先；旧凭据没有它时，
+ * 仅唯一工作区可无歧义补出，多工作区必须重新登录选定。
+ */
+export async function consoleOrgIDs(options: {
+  server: string
+  accessToken: string
+  fetch?: typeof fetch
+  signal?: AbortSignal
+}): Promise<string[]> {
+  const fetcher = options.fetch ?? fetch
+  const server = originOf(options.server)
+  const signal = options.signal ?? AbortSignal.timeout(15_000)
+  const response = await fetchJsonRaw(
+    fetcher,
+    `${server}/api/orgs`,
+    { headers: { authorization: `Bearer ${options.accessToken}`, accept: 'application/json' } },
+    signal,
+  )
+  if (response.status < 200 || response.status >= 300) {
+    const code = response.status >= 500 ? 'network' : 'http'
+    throw new OpenCodeLoginError(code, `OpenCode Console 工作区列表返回 HTTP ${response.status}`)
+  }
+  if (!Array.isArray(response.value)) {
+    throw new OpenCodeLoginError('invalid-response', 'OpenCode Console 工作区列表响应无效')
+  }
+  const ids = new Set<string>()
+  for (const entry of response.value) {
+    const id = text(object(entry)?.id)
+    if (id === undefined)
+      throw new OpenCodeLoginError('invalid-response', 'OpenCode Console 工作区列表响应无效')
+    ids.add(id)
+  }
+  return [...ids]
 }
 
 /**
@@ -209,6 +257,7 @@ export async function consoleLogin(options: ConsoleLoginOptions): Promise<OpenCo
         const accessToken = text(poll.body?.access_token)
         const refreshToken = text(poll.body?.refresh_token)
         const tokenExpiresIn = number(poll.body?.expires_in)
+        const orgID = text(poll.body?.org_id)
         if (accessToken !== undefined) {
           if (refreshToken === undefined || tokenExpiresIn === undefined)
             throw new OpenCodeLoginError('invalid-response', 'OpenCode 登录服务返回的凭据不完整')
@@ -219,6 +268,7 @@ export async function consoleLogin(options: ConsoleLoginOptions): Promise<OpenCo
             refreshToken,
             expiresAt: Date.now() + tokenExpiresIn * 1000,
             ...identity,
+            ...(orgID === undefined ? {} : { orgID }),
           }
         }
         const error = text(poll.body?.error)
@@ -251,7 +301,7 @@ export interface ConsoleRefreshOptions {
 /** 用 refresh token 换新令牌；服务端返回 invalid_grant 时登录已失效，账号需要重新登录。 */
 export async function refreshConsoleToken(
   options: ConsoleRefreshOptions,
-): Promise<{ accessToken: string; refreshToken: string; expiresAt: number }> {
+): Promise<{ accessToken: string; refreshToken: string; expiresAt: number; orgID?: string }> {
   const fetcher = options.fetch ?? fetch
   const signal = options.signal ?? new AbortController().signal
   const server = originOf(options.server)
@@ -279,5 +329,11 @@ export async function refreshConsoleToken(
       response.status >= 500 ? 'network' : 'invalid-response',
       `OpenCode 登录续期返回 HTTP ${response.status}`,
     )
-  return { accessToken, refreshToken, expiresAt: Date.now() + expiresIn * 1000 }
+  const orgID = text(response.body?.org_id)
+  return {
+    accessToken,
+    refreshToken,
+    expiresAt: Date.now() + expiresIn * 1000,
+    ...(orgID === undefined ? {} : { orgID }),
+  }
 }

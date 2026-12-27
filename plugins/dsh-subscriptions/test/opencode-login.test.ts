@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AuthorizationNotice } from '@deepseek-ai/dsh-authorization'
 import {
+  consoleOrgIDs,
   consoleLogin,
   OPENCODE_CLIENT_ID,
   OPENCODE_CONSOLE_ORIGIN,
@@ -53,7 +54,7 @@ function tokenJson(overrides: Record<string, unknown> = {}): Response {
   return Response.json({ access_token: 'at-1', refresh_token: 'rt-1', expires_in: 3600, ...overrides })
 }
 
-function userJson(data: Record<string, unknown>, status = 200): Response {
+function userJson(data: unknown, status = 200): Response {
   return Response.json(data, { status })
 }
 
@@ -209,6 +210,31 @@ describe('consoleLogin', () => {
       expect(headersOf(userInit).authorization).toBe('Bearer at-1')
     })
 
+    it('设备令牌带 org_id 时保存当前工作区；没有就不猜', async () => {
+      const withOrg = await consoleLogin(
+        loginOptions(
+          presetFetch(
+            deviceJson(okDeviceData()),
+            tokenJson({ org_id: 'wrk_9' }),
+            userJson({ id: 'u-9', email: 'dev@example.com' }),
+          ),
+          makeClock(),
+        ),
+      )
+      expect(withOrg.orgID).toBe('wrk_9')
+      const withoutOrg = await consoleLogin(
+        loginOptions(
+          presetFetch(
+            deviceJson(okDeviceData()),
+            tokenJson(),
+            userJson({ id: 'u-9', email: 'dev@example.com' }),
+          ),
+          makeClock(),
+        ),
+      )
+      expect(withoutOrg.orgID).toBeUndefined()
+    })
+
     it('身份接口失败不阻塞登录，账号后缀退回键后缀', async () => {
       const fetchMock = presetFetch(deviceJson(okDeviceData()), tokenJson(), new Error('断网'))
       const grant = await consoleLogin(loginOptions(fetchMock, makeClock()))
@@ -274,14 +300,19 @@ describe('consoleLogin', () => {
   describe('refreshConsoleToken', () => {
     it('refresh_token 换新令牌，到期时刻按 expires_in 推算', async () => {
       const fetchMock = presetFetch(
-        tokenJson({ access_token: 'at-2', refresh_token: 'rt-2', expires_in: 1_800 }),
+        tokenJson({
+          access_token: 'at-2',
+          refresh_token: 'rt-2',
+          expires_in: 1_800,
+          org_id: 'wrk_9',
+        }),
       )
       const refreshed = await refreshConsoleToken({
         server: SERVER,
         refreshToken: 'rt-1',
         fetch: fetchMock,
       })
-      expect(refreshed).toMatchObject({ accessToken: 'at-2', refreshToken: 'rt-2' })
+      expect(refreshed).toMatchObject({ accessToken: 'at-2', refreshToken: 'rt-2', orgID: 'wrk_9' })
       expect(String(fetchMock.mock.calls[0][0])).toBe(`${SERVER}/auth/device/token`)
       expect(jsonBodyOf(fetchMock.mock.calls[0][1])).toEqual({
         grant_type: 'refresh_token',
@@ -305,6 +336,51 @@ describe('consoleLogin', () => {
         refreshConsoleToken({ server: SERVER, refreshToken: 'rt', fetch: presetFetch(plainResponse(500)) }),
       )
       expect(other.code).toBe('network')
+    })
+  })
+
+  describe('consoleOrgIDs', () => {
+    it('读取登录态可见的工作区并按 id 去重', async () => {
+      const fetchMock = presetFetch(
+        userJson([
+          { id: 'wrk_1', name: 'One' },
+          { id: 'wrk_2', name: 'Two' },
+          { id: 'wrk_1', name: 'One again' },
+        ]),
+      )
+      await expect(consoleOrgIDs({ server: SERVER, accessToken: 'at-1', fetch: fetchMock })).resolves.toEqual(
+        ['wrk_1', 'wrk_2'],
+      )
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${SERVER}/api/orgs`)
+      expect(headersOf(fetchMock.mock.calls[0]?.[1]).authorization).toBe('Bearer at-1')
+    })
+
+    it('空列表返回空；非数组、坏条目与 HTTP/网络失败明确报错', async () => {
+      await expect(
+        consoleOrgIDs({
+          server: SERVER,
+          accessToken: 'at-1',
+          fetch: presetFetch(userJson([])),
+        }),
+      ).resolves.toEqual([])
+      for (const response of [
+        Response.json({ id: 'wrk_1' }),
+        Response.json([{ id: '' }]),
+        new Response('forbidden', { status: 403 }),
+        new Response('down', { status: 503 }),
+      ]) {
+        await expect(
+          consoleOrgIDs({
+            server: SERVER,
+            accessToken: 'at-1',
+            fetch: presetFetch(response),
+          }),
+        ).rejects.toMatchObject({ name: 'OpenCodeLoginError' })
+      }
+      const network = await loginError(() =>
+        consoleOrgIDs({ server: SERVER, accessToken: 'at-1', fetch: presetFetch(new Error('断网')) }),
+      )
+      expect(network.code).toBe('network')
     })
   })
 })

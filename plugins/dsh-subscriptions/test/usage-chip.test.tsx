@@ -14,6 +14,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
     <span aria-label={props['aria-label']}>{props.children}</span>
   ),
   IconGaugeOutlineRegular: () => null,
+  IconRightUpOutlineRegular: () => null,
   MenuSurface: (props: { children?: React.ReactNode }) => <div>{props.children}</div>,
   Button: (props: { children?: React.ReactNode }) => <button>{props.children}</button>,
   useDismissOnOutsidePointer: () => {},
@@ -59,12 +60,22 @@ describe('ProviderUsageChip 可见性', () => {
     runtime: { ok: true },
     providers: [
       { id: 'zai-coding-cn', kind: 'zcode', name: '智谱 GLM Coding Plan', usage: true },
-      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: false },
+      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: true },
+      {
+        id: 'openai',
+        kind: 'oauth',
+        name: 'ChatGPT',
+        usage: false,
+        usagePage: 'https://chatgpt.com/settings/usage',
+      },
+      { id: 'anthropic', kind: 'oauth', name: 'Claude', usage: false },
     ],
     accounts: [
       account('zai-coding-cn', 'zai-coding-cn'),
       account('zai-coding-cn-2', 'zai-coding-cn', '李四'),
       account('opencode-go', 'opencode-go'),
+      account('openai', 'openai'),
+      account('anthropic', 'anthropic'),
     ],
     attempt: null,
     busyKey: null,
@@ -85,8 +96,22 @@ describe('ProviderUsageChip 可见性', () => {
     expect(chip(ready, 'zai-coding-cn-2')).toContain('aria-label="智谱 · 李四用量加载中"')
   })
 
-  it('没有用量适配器的 Provider 不显示胶囊（不渲染、不请求）', () => {
-    expect(chip(ready, 'opencode-go')).toBe('')
+  it('OpenCode Go 显示真实用量胶囊的加载态', () => {
+    const rendered = chip(ready, 'opencode-go')
+    expect(rendered).toContain('aria-label="OpenCode Go用量加载中"')
+    expect(rendered).not.toContain('官方用量页')
+  })
+
+  it('ChatGPT 只渲染官方用量页入口，不显示百分比或猜测进度', () => {
+    const rendered = chip(ready, 'openai')
+    expect(rendered).toContain('aria-label="ChatGPT 官方用量页"')
+    expect(rendered).toContain('用量')
+    expect(rendered).not.toMatch(/\d+%/)
+    expect(rendered).not.toContain('用量加载中')
+  })
+
+  it('没有用量适配器也没有官方入口的 Provider 不显示胶囊（不渲染、不请求）', () => {
+    expect(chip(ready, 'anthropic')).toBe('')
     // 目录里找不到对应的 Provider 同样不显示。
     expect(chip({ ...ready, providers: [] }, 'zai-coding-cn')).toBe('')
   })

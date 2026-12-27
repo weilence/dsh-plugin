@@ -20,6 +20,7 @@ import {
   Button,
   IconGaugeOutlineRegular,
   IconRefreshOutlineRegular,
+  IconRightUpOutlineRegular,
   MenuSurface,
   Pill,
   useDismissOnOutsidePointer,
@@ -146,7 +147,7 @@ function formatQueriedAt(ms: number, active: string) {
  *  摘要与详情以空格分段（摘要可译、详情是事实），同胶囊窗口行的分段惯例。 */
 function failureText(code: UsageFailureCode, detail: string, t: ModelsT) {
   if (code === 'unknown') return detail
-  // 四个已知码与词典键一一对应（usage.failure.<code>）；unknown 已提前返回。
+  // 已知码与词典键一一对应（usage.failure.<code>）；unknown 已提前返回。
   const summary = FAILURE_KEY[code]
   return detail.length === 0 ? t(summary) : `${t(summary)} ${detail}`
 }
@@ -155,6 +156,8 @@ const FAILURE_KEY = {
   not_configured: 'usage.failure.not_configured',
   not_signed_in: 'usage.failure.not_signed_in',
   unsupported_account: 'usage.failure.unsupported_account',
+  not_subscribed: 'usage.failure.not_subscribed',
+  workspace_unavailable: 'usage.failure.workspace_unavailable',
   authorization_changed: 'usage.failure.authorization_changed',
 } as const
 
@@ -167,8 +170,12 @@ export function footerNote(result: ProviderUsage | null, t: ModelsT, active: str
   return t('usage.currentProviderOnly')
 }
 
+function windowColumns(windows: readonly UsageWindow[]): number {
+  return Math.min(Math.max(windows.length, 1), 3)
+}
+
 function WindowGrid({ windows, t }: { windows: readonly UsageWindow[]; t: ModelsT }) {
-  const columns = Math.min(Math.max(windows.length, 1), 3)
+  const columns = windowColumns(windows)
   return (
     <div className={panel.windows} data-columns={columns}>
       {windows.map((window) => {
@@ -218,6 +225,19 @@ export function UsageDetails({ result, t }: { result: ProviderUsage | null; t: M
       <dt>{result === null ? t('usage.status') : t('usage.reason')}</dt>
       <dd>{result === null ? t('usage.loading') : failureText(result.code, result.detail, t)}</dd>
     </dl>
+  )
+}
+
+/** 没有额度接口的 Provider：只把官方用量页作为真实外链，不显示猜测数字。 */
+export function OfficialUsageDetails({ href, t }: { href: string; t: ModelsT }) {
+  return (
+    <div className={panel.official}>
+      <p className={panel.officialDescription}>{t('usage.officialDescription')}</p>
+      <a className={panel.officialLink} href={href} target="_blank" rel="noreferrer">
+        <span>{t('usage.openOfficialPage')}</span>
+        <IconRightUpOutlineRegular size={14} aria-hidden="true" />
+      </a>
+    </div>
   )
 }
 
@@ -271,6 +291,7 @@ function UsagePill({
     return () => document.removeEventListener('keydown', onKey)
   }, [open])
   const main = result?.kind === 'quota' ? primaryUsageWindow(result.windows) : undefined
+  const columns = result?.kind === 'quota' ? windowColumns(result.windows) : undefined
   const remaining = remainingPct(main?.usedPct ?? null)
   const tone = remainingTone(remaining)
   const value = main?.unlimited ? 100 : remaining
@@ -305,6 +326,7 @@ function UsagePill({
           <MenuSurface
             ref={surface}
             className={panel.panel}
+            data-windows={columns}
             role="dialog"
             aria-label={t('usage.title', { name: label })}
             style={anchorStyle}
@@ -338,6 +360,63 @@ function UsagePill({
   )
 }
 
+function UsageLinkPill({ href, label, t }: { href: string; label: string; t: ModelsT }) {
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLSpanElement>(null)
+  const surface = useRef<HTMLDivElement>(null)
+  const id = useId()
+  const anchorStyle: CSSProperties & Record<'--dsh-usage-anchor', string> = {
+    '--dsh-usage-anchor': `--dsh-usage-${id.replaceAll(':', '')}`,
+  }
+  useDismissOnOutsidePointer(anchor, open, setOpen, surface)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open])
+  const title = t('usage.title', { name: label })
+  return (
+    <span ref={anchor} className={pill.anchor} style={anchorStyle}>
+      <Pill
+        className={pill.trigger}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t('usage.officialEntryLabel', { name: label })}
+        onClick={() => setOpen(!open)}
+      >
+        <span className={pill.content}>
+          <IconRightUpOutlineRegular size={14} aria-hidden="true" />
+          <span>{t('usage.officialEntry')}</span>
+        </span>
+      </Pill>
+      {open &&
+        createPortal(
+          <MenuSurface
+            ref={surface}
+            className={panel.panel}
+            role="dialog"
+            aria-label={title}
+            style={anchorStyle}
+          >
+            <div className={panel.title}>
+              <span className={panel.titleLabel}>
+                <IconGaugeOutlineRegular />
+                {title}
+              </span>
+            </div>
+            <div className={panel.titleRule} aria-hidden />
+            <OfficialUsageDetails href={href} t={t} />
+          </MenuSurface>,
+          document.body,
+        )}
+    </span>
+  )
+}
+
 /** 注册方注入面（client/index.ts 装配，slot inject 回调提供；sessionId 是 session 域的位置参数）。 */
 interface UsageChipInjected {
   sessionId: SessionId
@@ -358,10 +437,13 @@ export function ProviderUsageChip({ sessionId, directories, locale, store, t }: 
   const active = locale.getLocale().active
   const account = route === null ? undefined : accounts.accounts.find((entry) => entry.key === route)
   if (route === null || account === undefined || accounts.status !== 'ready') return null
-  // 没有用量适配器的 Provider（如 OpenCode Go）直接不显示胶囊，不请求用量接口。
   const provider = accounts.providers.find((entry) => entry.id === account.provider)
-  if (provider?.usage !== true) return null
+  if (provider === undefined) return null
   const family = providerName(account.provider, active)
   const label = account.suffix === undefined ? family : `${family} · ${account.suffix}`
-  return <UsagePill key={route} accountKey={route} label={label} locale={locale} t={t} />
+  if (provider.usage === true)
+    return <UsagePill key={route} accountKey={route} label={label} locale={locale} t={t} />
+  if (provider.usagePage !== undefined)
+    return <UsageLinkPill key={route} href={provider.usagePage} label={label} t={t} />
+  return null
 }

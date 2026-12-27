@@ -87,10 +87,13 @@ afterEach(() => {
 })
 
 describe('accountProvidersOf', () => {
-  it('收录自带 OAuth 的 Provider、智谱两个登录 Provider 与 OpenCode Go，跳过其余纯 API Key 的', () => {
+  it('只收录显式支持的 Provider，不随 pi-ai 自动带出旧 Codex、Meta、Radius 或其他 API Key Provider', () => {
     const apiKey = { name: 'API Key', resolve: async () => undefined }
     const providers = accountProvidersOf([
       fakeProvider('github-copilot'),
+      fakeProvider('openai-codex'),
+      fakeProvider('meta'),
+      fakeProvider('radius'),
       fakeProvider('zai-coding-cn', { auth: { apiKey } }),
       fakeProvider('zai'),
       fakeProvider('deepseek', { auth: { apiKey } }),
@@ -108,7 +111,7 @@ describe('accountProvidersOf', () => {
 
   it('OAuth 登录方式名缺省时取 auth 名称', () => {
     const [provider] = accountProvidersOf([
-      fakeProvider('x', { auth: { oauth: fakeOAuth({ loginLabel: undefined }) } }),
+      fakeProvider('anthropic', { auth: { oauth: fakeOAuth({ loginLabel: undefined }) } }),
     ])
     expect(provider?.loginLabel).toBe('Test OAuth')
   })
@@ -171,6 +174,22 @@ describe('AccountRuntime 路由', () => {
         id: 'github-copilot-m2',
         name: 'GITHUB-COPILOT-M2',
         inputModalities: ['text'],
+      },
+    ])
+  })
+
+  it('ChatGPT 没有额度适配器，但账号目录下发官方用量页入口', async () => {
+    const host = fakeHost()
+    host.putAccount('openai', oauthRecord('openai'))
+    const runtime = createRuntime(host, [fakeProvider('openai')])
+    await runtime.sync()
+    expect(runtime.directory().providers).toEqual([
+      {
+        id: 'openai',
+        kind: 'oauth',
+        name: 'ChatGPT',
+        usage: false,
+        usagePage: 'https://chatgpt.com/settings/usage',
       },
     ])
   })
@@ -291,19 +310,25 @@ describe('AccountRuntime 路由', () => {
     })
   })
 
-  it('名字表未收录的 Provider 回退 pi-ai 的 Provider 名；进行中的登录在目录里带上将用的路由名', async () => {
+  it('没有已注册路由时换语言不触发注册提交；进行中的登录在目录里带上将用的路由名', async () => {
     const host = fakeHost()
-    const runtime = createRuntime(host, [fakeProvider('mystery')], { language: 'zh' })
+    const runtime = createRuntime(
+      host,
+      [fakeProvider('anthropic', { auth: { oauth: fakeOAuth({ login: hang }) } })],
+      { language: 'zh' },
+    )
     await runtime.sync()
     const updates = adaptersUpdated(host)
     // 没有已注册的路由：换语言只改名，不触发注册提交。
     runtime.setLanguage('en')
     expect(adaptersUpdated(host)).toBe(updates)
-    runtime.startAccount('mystery')
+    runtime.startAccount('anthropic')
     expect(runtime.directory()).toMatchObject({
-      providers: [{ id: 'mystery', name: 'Name mystery' }],
-      attempt: { key: 'mystery', provider: 'mystery', name: 'Name mystery' },
+      providers: [{ id: 'anthropic', name: 'Claude Pro/Max' }],
+      attempt: { key: 'anthropic', provider: 'anthropic', name: 'Claude Pro/Max' },
     })
+    runtime.cancel()
+    await settled(runtime)
   })
 
   it('读记录失败只记日志不抛出；dispose 注销登录流程与路由注册', async () => {
@@ -526,6 +551,73 @@ describe('登录流程', () => {
     expect(() => runtime.signIn('anthropic')).toThrow('已有登录进行中')
     runtime.cancel()
     await settled(runtime)
+  })
+})
+
+describe('OpenAI ChatGPT 订阅', () => {
+  const deviceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+  it('OAuth 登录把持久化安装 UUID 与应用名作为 LoginOptions 交给 pi-ai', async () => {
+    const host = fakeHost()
+    const login = vi.fn(fakeOAuth().login)
+    const runtime = createRuntime(host, [fakeProvider('openai', { auth: { oauth: fakeOAuth({ login }) } })], {
+      deviceId,
+    })
+    expect(runtime.startAccount('openai')).toBe('openai')
+    await settled(runtime)
+    expect(login).toHaveBeenCalledTimes(1)
+    const options = login.mock.calls[0]?.[1]
+    expect(options).toMatchObject({ agentName: 'DeepSeek Harness' })
+    expect(options?.getDeviceId?.()).toBe(deviceId)
+    expect(host.records.has('dsh-subscriptions/openai')).toBe(true)
+  })
+
+  it('非首个账号交给协议实现前还原 model.provider=openai 与固定 API 端点', async () => {
+    const host = fakeHost()
+    const seen: Array<{ provider: string; baseUrl: string }> = []
+    const rejected: AssistantMessage = {
+      role: 'assistant',
+      content: [],
+      api: 'openai-completions',
+      provider: 'openai-2',
+      model: 'gpt-test',
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'error',
+      errorMessage: 'test response',
+      timestamp: Date.now(),
+    }
+    const family = fakeProvider('openai', {
+      baseUrl: 'https://api.openai.com/v1',
+      getModels: () => [fakeModel('gpt-test')],
+      streamSimple: (model) => {
+        seen.push({ provider: model.provider, baseUrl: model.baseUrl })
+        const stream = new AssistantMessageEventStream()
+        stream.push({ type: 'error', reason: 'error', error: rejected })
+        return stream
+      },
+    })
+    host.putAccount('openai-2', oauthRecord('openai'))
+    const runtime = createRuntime(host, [family])
+    await runtime.sync()
+    await listed(runtime, 'openai-2')
+    const adapter = host.registered
+    if (adapter === undefined) throw new Error('适配器未注册')
+    for await (const _chunk of adapter.stream({
+      provider: 'openai-2',
+      model: 'gpt-test',
+      messages: [
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } },
+      ],
+    } as unknown as GenerateOptions)) {
+    }
+    expect(seen).toEqual([{ provider: 'openai', baseUrl: 'https://api.openai.com/v1' }])
   })
 })
 
@@ -822,7 +914,7 @@ describe('OpenCode 账号', () => {
       suffix: 'dev@example.com',
     })
     expect(runtime.directory().providers).toEqual([
-      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: false },
+      { id: 'opencode-go', kind: 'opencode', name: 'OpenCode Go', usage: true },
     ])
   })
 
@@ -948,6 +1040,94 @@ describe('OpenCode 账号', () => {
     await Promise.all([listing, models])
     expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(1)
   })
+
+  it('用量凭据复用登录令牌与已保存的工作区；强制刷新会换票并保留工作区', async () => {
+    vi.mocked(refreshConsoleToken).mockResolvedValueOnce({
+      accessToken: 'oc-access-2',
+      refreshToken: 'oc-refresh-2',
+      expiresAt: Date.now() + 3_600_000,
+    })
+    const { host, runtime } = setup({ orgID: 'wrk_7' })
+    await runtime.sync()
+    expect(await runtime.opencodeUsageCredential(key)).toEqual({
+      accessToken: 'oc-access-1',
+      orgID: 'wrk_7',
+    })
+    expect(vi.mocked(refreshConsoleToken)).not.toHaveBeenCalled()
+    expect(await runtime.opencodeUsageCredential(key, true)).toEqual({
+      accessToken: 'oc-access-2',
+      orgID: 'wrk_7',
+    })
+    expect(vi.mocked(refreshConsoleToken)).toHaveBeenCalledTimes(1)
+    expect(host.records.get(`dsh-subscriptions/${key}`)).toMatchObject({
+      kind: 'grant',
+      payload: {
+        kind: 'opencode',
+        credential: {
+          accessToken: 'oc-access-2',
+          refreshToken: 'oc-refresh-2',
+          orgID: 'wrk_7',
+        },
+      },
+    })
+  })
+
+  it('旧记录缺工作区时只在唯一工作区下补出，并按 refresh token 记住', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url === 'https://opencode.ai/console/api/orgs') return jsonResponse([{ id: 'wrk_7', name: 'Work' }])
+      return jsonResponse({ data: [{ id: 'glm-5.3' }] })
+    })
+    const host = fakeHost()
+    host.putAccount(key, opencodeRecord(key, grant()))
+    const runtime = createRuntime(host, [fakeOpenCodeProvider(key)], { fetch: fetchMock })
+    await runtime.sync()
+    expect(await runtime.opencodeUsageCredential(key)).toEqual({
+      accessToken: 'oc-access-1',
+      orgID: 'wrk_7',
+    })
+    expect(await runtime.opencodeUsageCredential(key)).toEqual({
+      accessToken: 'oc-access-1',
+      orgID: 'wrk_7',
+    })
+    const orgCalls = fetchMock.mock.calls.filter(
+      ([input]) => String(input) === 'https://opencode.ai/console/api/orgs',
+    )
+    expect(orgCalls).toHaveLength(1)
+    expect(new Headers(orgCalls[0]?.[1]?.headers).get('authorization')).toBe('Bearer oc-access-1')
+  })
+
+  it('旧记录能看到多个工作区时不猜归属；列表接口失败带上真实原因', async () => {
+    const fetchMultiple = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === 'https://opencode.ai/console/api/orgs')
+        return jsonResponse([
+          { id: 'wrk_7', name: 'One' },
+          { id: 'wrk_8', name: 'Two' },
+        ])
+      return jsonResponse({ data: [{ id: 'glm-5.3' }] })
+    })
+    const host = fakeHost()
+    host.putAccount(key, opencodeRecord(key, grant()))
+    const runtime = createRuntime(host, [fakeOpenCodeProvider(key)], { fetch: fetchMultiple })
+    await runtime.sync()
+    expect(await runtime.opencodeUsageCredential(key)).toEqual({
+      accessToken: 'oc-access-1',
+      orgID: undefined,
+    })
+
+    const fetchBroken = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === 'https://opencode.ai/console/api/orgs')
+        return new Response('down', { status: 503 })
+      return jsonResponse({ data: [{ id: 'glm-5.3' }] })
+    })
+    const otherHost = fakeHost()
+    otherHost.putAccount(key, opencodeRecord(key, grant()))
+    const other = createRuntime(otherHost, [fakeOpenCodeProvider(key)], { fetch: fetchBroken })
+    await other.sync()
+    await expect(other.opencodeUsageCredential(key)).rejects.toThrow(
+      '读取 OpenCode 工作区失败：OpenCode Console 工作区列表返回 HTTP 503',
+    )
+  })
 })
 
 describe('模型清单降级与刷新', () => {
@@ -975,28 +1155,21 @@ describe('模型清单降级与刷新', () => {
     failing.mockClear()
   })
 
-  it('目录未就绪：已映射的 Provider 用内置目录兜底并带镜像原因，接口 id 仍约束成员；未映射的 Provider 本就只有内置目录', async () => {
+  it('目录未就绪：已映射的 Provider 用内置目录兜底并带镜像原因，接口 id 仍约束成员', async () => {
     const host = fakeHost()
     host.putAccount('openrouter', oauthRecord('openrouter'))
-    host.putAccount('openai-codex', oauthRecord('openai-codex'))
-    const runtime = createRuntime(host, [fakeProvider('openrouter'), fakeProvider('openai-codex')], {
+    const runtime = createRuntime(host, [fakeProvider('openrouter')], {
       modelsDevError: () => 'models.dev 返回 HTTP 503',
       fetch: failing,
     })
     await runtime.sync()
     await listed(runtime, 'openrouter')
-    await listed(runtime, 'openai-codex')
     // 已映射且有模型列表接口的 Provider 仍会尝试接口；接口失败则不过滤。
     expect(failing).toHaveBeenCalledTimes(1)
     expect(accountOf(runtime, 'openrouter')).toMatchObject({
       degraded: { code: 'catalog_unavailable', detail: 'models.dev 返回 HTTP 503' },
       models: [{ id: 'openrouter-m1' }, { id: 'openrouter-m2' }],
     })
-    expect(accountOf(runtime, 'openai-codex')?.degraded).toBeUndefined()
-    expect(accountOf(runtime, 'openai-codex')?.models?.map((model) => model.id)).toEqual([
-      'openai-codex-m1',
-      'openai-codex-m2',
-    ])
   })
 
   it('目录里没有可选的对话模型：暂用内置目录并带 catalog_empty', async () => {

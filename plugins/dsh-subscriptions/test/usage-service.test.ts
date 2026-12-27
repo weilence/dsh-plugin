@@ -1,17 +1,11 @@
-import type { ModelAuth } from '@earendil-works/pi-ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountEnvelope } from '../src/accounts/credential-store'
 import { createUsageService } from '../src/usage'
 import type { UsageCredentials } from '../src/usage'
-import { readCodexQuota } from '../src/usage/codex'
 import { readCopilotQuota } from '../src/usage/copilot'
+import { fetchOpenCodeGoQuota } from '../src/usage/opencode-go'
 import { fetchZhipuQuota } from '../src/usage/zhipu'
 import type { QuotaWindow } from '../src/usage/zhipu'
-
-vi.mock('../src/usage/codex', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/usage/codex')>()),
-  readCodexQuota: vi.fn(),
-}))
 
 vi.mock('../src/usage/copilot', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/usage/copilot')>()),
@@ -23,12 +17,23 @@ vi.mock('../src/usage/zhipu', async (importOriginal) => ({
   fetchZhipuQuota: vi.fn(),
 }))
 
+vi.mock('../src/usage/opencode-go', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/usage/opencode-go')>()),
+  fetchOpenCodeGoQuota: vi.fn(),
+}))
+
 const WINDOW: QuotaWindow = {
   id: '5h',
   label: { kind: 'window', windowMins: 300 },
   usedPct: 25,
   resetMs: null,
 }
+
+const GO_WINDOWS = [
+  { id: 'rolling', label: { kind: 'window' as const, windowMins: 300 }, usedPct: 37, resetMs: 1 },
+  { id: 'weekly', label: { kind: 'window' as const, windowMins: 10080 }, usedPct: 18, resetMs: 2 },
+  { id: 'monthly', label: { kind: 'monthly' as const }, usedPct: 9, resetMs: 3 },
+]
 
 function envelope(provider: string, credential: Record<string, unknown>): AccountEnvelope {
   return {
@@ -39,29 +44,45 @@ function envelope(provider: string, credential: Record<string, unknown>): Accoun
   }
 }
 
+function opencodeEnvelope(provider = 'opencode-go'): AccountEnvelope {
+  return {
+    v: 1,
+    kind: 'opencode',
+    provider,
+    credential: {
+      server: 'https://opencode.ai/console',
+      accessToken: 'stored-access',
+      refreshToken: 'stored-refresh',
+      expiresAt: 0,
+      accountID: 'user_1',
+    },
+  }
+}
+
 function setup(
   envelopes: Record<string, AccountEnvelope>,
   options: { onWarn?: (message: string) => void } = {},
 ) {
   const zhipu = vi.fn<UsageCredentials['zhipuCredential']>(async () => ({ pat: 'pat' }))
-  const oauth = vi.fn<UsageCredentials['oauthCredential']>(async (): Promise<ModelAuth> => ({
-    apiKey: 'access',
+  const opencode = vi.fn<UsageCredentials['opencodeUsageCredential']>(async () => ({
+    accessToken: 'oc-access',
+    orgID: 'wrk_1',
   }))
   const service = createUsageService(
     {
       envelopeOf: (key) => envelopes[key],
       zhipuCredential: zhipu,
-      oauthCredential: oauth,
+      opencodeUsageCredential: opencode,
     },
     options,
   )
-  return { service, zhipu, oauth }
+  return { service, zhipu, opencode }
 }
 
 beforeEach(() => {
-  vi.mocked(readCodexQuota).mockReset()
   vi.mocked(readCopilotQuota).mockReset()
   vi.mocked(fetchZhipuQuota).mockReset()
+  vi.mocked(fetchOpenCodeGoQuota).mockReset()
 })
 
 afterEach(() => {
@@ -70,7 +91,7 @@ afterEach(() => {
 
 describe('账号用量服务', () => {
   it('没有用量适配器的账号与不存在的账号给出 not_signed_in，不取任何凭据', async () => {
-    const { service, zhipu, oauth } = setup({ a: envelope('anthropic', {}), z: envelope('zai', {}) })
+    const { service, zhipu } = setup({ a: envelope('anthropic', {}), z: envelope('zai', {}) })
     const unavailable = { kind: 'unavailable', code: 'not_signed_in', detail: '账号「a」没有用量适配器' }
     expect(await service.read('a', false)).toEqual({ ...unavailable, key: 'a' })
     expect(await service.read('missing', false)).toEqual({
@@ -80,7 +101,6 @@ describe('账号用量服务', () => {
     })
     expect(await service.read('z', false)).toMatchObject({ key: 'z', code: 'not_signed_in' })
     expect(zhipu).not.toHaveBeenCalled()
-    expect(oauth).not.toHaveBeenCalled()
   })
 
   it('智谱账号用 PAT 查询：窗口原样透传；接口失败按原因码返回，异常归 unknown', async () => {
@@ -113,62 +133,6 @@ describe('账号用量服务', () => {
       code: 'unknown',
       detail: 'project token disabled',
     })
-  })
-
-  it('Codex 账号：访问令牌 + accountId 查询；默认窗口只显示时长，附加额度保留桶名', async () => {
-    const { service } = setup({ c: envelope('openai-codex', { accountId: 'acct-1' }) })
-    vi.mocked(readCodexQuota).mockResolvedValueOnce({
-      windows: [
-        { bucketId: 'codex', bucketName: 'Codex', kind: 'primary', usedPct: 20, resetMs: 0, windowMins: 300 },
-        {
-          bucketId: 'codex',
-          bucketName: 'Codex',
-          kind: 'secondary',
-          usedPct: 20,
-          resetMs: 0,
-          windowMins: 10080,
-        },
-        {
-          bucketId: 'code_review',
-          bucketName: 'Reviews',
-          kind: 'primary',
-          usedPct: 20,
-          resetMs: 0,
-          windowMins: 300,
-        },
-      ],
-    })
-    expect(await service.read('c', false)).toMatchObject({
-      kind: 'quota',
-      key: 'c',
-      family: 'openai-codex',
-      windows: [
-        { id: 'codex:primary', label: { kind: 'window', windowMins: 300, role: 'primary' }, usedPct: 20 },
-        {
-          id: 'codex:secondary',
-          label: { kind: 'window', windowMins: 10080, role: 'secondary' },
-          usedPct: 20,
-        },
-        {
-          id: 'code_review:primary',
-          label: { kind: 'window', windowMins: 300, role: 'primary', bucketName: 'Reviews' },
-          usedPct: 20,
-        },
-      ],
-    })
-    expect(readCodexQuota).toHaveBeenCalledWith(
-      { access: 'access', accountId: 'acct-1' },
-      { fetch: undefined },
-    )
-    vi.mocked(readCodexQuota).mockClear()
-    const missing = setup({ c: envelope('openai-codex', {}) })
-    expect(await missing.service.read('c', false)).toMatchObject({
-      kind: 'unavailable',
-      key: 'c',
-      code: 'not_signed_in',
-      detail: 'Codex 账号尚未登录 ChatGPT',
-    })
-    expect(readCodexQuota).not.toHaveBeenCalled()
   })
 
   it('Copilot 账号：用 GitHub 登录令牌查询，剩余换算为已用；无限额度不带百分比；企业账号不支持', async () => {
@@ -213,6 +177,83 @@ describe('账号用量服务', () => {
       code: 'unsupported_account',
       detail: 'Copilot Enterprise 账号暂不支持此 GitHub.com 额度接口',
     })
+  })
+
+  it('OpenCode Go 账号：用有效登录令牌与工作区查询，三个窗口按接口语义透传', async () => {
+    const { service, opencode } = setup({ go: opencodeEnvelope() })
+    vi.mocked(fetchOpenCodeGoQuota).mockResolvedValueOnce({
+      ok: true,
+      windows: GO_WINDOWS,
+      queriedAt: 123,
+    })
+    expect(await service.read('go', true)).toEqual({
+      kind: 'quota',
+      key: 'go',
+      family: 'opencode-go',
+      windows: GO_WINDOWS,
+      queriedAt: 123,
+    })
+    expect(opencode).toHaveBeenCalledWith('go')
+    expect(fetchOpenCodeGoQuota).toHaveBeenCalledWith('oc-access', 'wrk_1', { fetch: undefined })
+  })
+
+  it('OpenCode Go 的令牌被拒时强制续期后只重试一次', async () => {
+    const { service, opencode } = setup({ go: opencodeEnvelope() })
+    opencode
+      .mockResolvedValueOnce({ accessToken: 'oc-stale', orgID: 'wrk_1' })
+      .mockResolvedValueOnce({ accessToken: 'oc-fresh', orgID: 'wrk_1' })
+    vi.mocked(fetchOpenCodeGoQuota)
+      .mockResolvedValueOnce({ ok: false, code: 'unauthorized', error: 'OpenCode 401' })
+      .mockResolvedValueOnce({ ok: true, windows: GO_WINDOWS, queriedAt: 456 })
+    expect(await service.read('go', true)).toMatchObject({
+      kind: 'quota',
+      family: 'opencode-go',
+      queriedAt: 456,
+    })
+    expect(opencode.mock.calls).toEqual([['go'], ['go', true]])
+    expect(vi.mocked(fetchOpenCodeGoQuota).mock.calls.map((call) => call[0])).toEqual([
+      'oc-stale',
+      'oc-fresh',
+    ])
+  })
+
+  it('OpenCode Go 的续期后仍 401、未订阅、缺工作区分别给出明确原因，不伪造额度', async () => {
+    const unauthorized = setup({ go: opencodeEnvelope() })
+    vi.mocked(fetchOpenCodeGoQuota).mockResolvedValue({
+      ok: false,
+      code: 'unauthorized',
+      error: 'OpenCode 仍拒绝新令牌（HTTP 401）',
+    })
+    expect(await unauthorized.service.read('go', true)).toEqual({
+      kind: 'unavailable',
+      key: 'go',
+      code: 'not_signed_in',
+      detail: 'OpenCode 仍拒绝新令牌（HTTP 401）',
+    })
+    expect(unauthorized.opencode.mock.calls).toEqual([['go'], ['go', true]])
+
+    vi.mocked(fetchOpenCodeGoQuota).mockReset()
+    vi.mocked(fetchOpenCodeGoQuota).mockResolvedValueOnce({
+      ok: false,
+      code: 'not_subscribed',
+      error: 'OpenCode Go 用量接口返回 HTTP 403：OpenCode Go subscription required.',
+    })
+    expect(await unauthorized.service.read('go', true)).toEqual({
+      kind: 'unavailable',
+      key: 'go',
+      code: 'not_subscribed',
+      detail: 'OpenCode Go 用量接口返回 HTTP 403：OpenCode Go subscription required.',
+    })
+
+    vi.mocked(fetchOpenCodeGoQuota).mockReset()
+    const noWorkspace = setup({ go: opencodeEnvelope() })
+    noWorkspace.opencode.mockResolvedValueOnce({ accessToken: 'oc-access', orgID: undefined })
+    expect(await noWorkspace.service.read('go', true)).toMatchObject({
+      kind: 'unavailable',
+      key: 'go',
+      code: 'workspace_unavailable',
+    })
+    expect(fetchOpenCodeGoQuota).not.toHaveBeenCalled()
   })
 })
 

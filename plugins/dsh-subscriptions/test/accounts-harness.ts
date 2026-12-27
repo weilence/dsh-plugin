@@ -286,12 +286,21 @@ export function fakeHost() {
 
   const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }
   const hiddenModels = new Map<string, HiddenModelsRecord>()
+  const installationIds = new Map<string, string>()
   const storageDomain = {
     open: async (spec: { name: string }) => {
       if (spec.name !== 'dsh_subscriptions') throw new Error(`unexpected storage domain "${spec.name}"`)
       return {
         table(name: string) {
-          if (name !== 'hidden_models') throw new Error(`unexpected hidden models table "${name}"`)
+          if (name === 'installation_id') {
+            return {
+              get: (key: string) => installationIds.get(key),
+              put: async (key: string, value: string) => {
+                installationIds.set(key, value)
+              },
+            }
+          }
+          if (name !== 'hidden_models') throw new Error(`unexpected storage table "${name}"`)
           return {
             get: (key: string) => hiddenModels.get(key),
             put: async (key: string, value: HiddenModelsRecord) => {
@@ -343,6 +352,7 @@ export function fakeHost() {
     logger,
     emitted,
     hiddenModels,
+    installationIds,
     /** 本插件适配器实例：路由提交时经 registerAdapter 送达宿主的那个对象。 */
     get registered(): LlmAdapter | undefined {
       return registered
@@ -376,6 +386,7 @@ export function createRuntime(
     web?: unknown
     fetch?: typeof fetch
     hiddenModels?: HiddenModelsStore
+    deviceId?: string
   } = {},
 ): AccountRuntime {
   return new AccountRuntime({
@@ -390,6 +401,7 @@ export function createRuntime(
       : { web: options.web as ConstructorParameters<typeof AccountRuntime>[0]['web'] }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     hiddenModels: options.hiddenModels ?? new HiddenModelsStore(memoryHiddenTable()),
+    deviceId: options.deviceId ?? '00000000-0000-4000-8000-000000000001',
   })
 }
 

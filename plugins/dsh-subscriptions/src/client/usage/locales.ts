@@ -14,8 +14,9 @@ export function intlLocale(active: string): string {
 /** Provider 展示名（host 只下发 id，标识符原样回退）。 */
 const PROVIDER_NAMES: Record<string, { zh: string; en: string }> = {
   'zai-coding-cn': { zh: '智谱', en: 'Zhipu' },
-  'openai-codex': { zh: 'Codex', en: 'Codex' },
   'github-copilot': { zh: 'Copilot', en: 'Copilot' },
+  'opencode-go': { zh: 'OpenCode Go', en: 'OpenCode Go' },
+  openai: { zh: 'ChatGPT', en: 'ChatGPT' },
 }
 
 export function providerName(provider: string, locale: string): string {
@@ -24,24 +25,15 @@ export function providerName(provider: string, locale: string): string {
   return isChinese(locale) ? names.zh : names.en
 }
 
-/** 窗口标签文案：已知时长有专名，其余按分钟显示；时长缺失回退主/次窗口角色名。
- *  桶名（provider 下发的原始事实）经组合词条与窗口名组句。 */
+/** 窗口标签文案：已知时长有专名，其余按分钟显示。 */
 export function windowName(label: UsageWindowLabel, t: ModelsT): string {
-  const plain = windowRoleName(label, t)
-  return label.kind === 'window' && label.bucketName !== undefined
-    ? t('usage.window.withBucket', { bucket: label.bucketName, name: plain })
-    : plain
-}
-
-function windowRoleName(label: UsageWindowLabel, t: ModelsT): string {
   if (label.kind === 'toolCalls') return t('usage.window.toolCalls')
   if (label.kind === 'premiumRequests') return t('usage.window.premiumRequests')
+  if (label.kind === 'monthly') return t('usage.window.monthly')
   if (label.kind === 'text') return label.text
   if (label.windowMins === 300) return t('usage.window.hours5')
   if (label.windowMins === 10080) return t('usage.window.weekly')
-  if (label.windowMins !== null) return t('usage.window.minutes', { mins: label.windowMins })
-  if (label.role === 'secondary') return t('usage.window.secondary')
-  return t('usage.window.primary')
+  return t('usage.window.minutes', { mins: label.windowMins })
 }
 
 export function formatResetTime(resetMs: number | null, now = Date.now()): string {

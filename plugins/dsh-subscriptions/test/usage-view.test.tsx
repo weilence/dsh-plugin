@@ -1,12 +1,19 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { UsageDetails, footerNote, primaryUsageWindow } from '../src/client/usage/UsageChip'
+import {
+  OfficialUsageDetails,
+  UsageDetails,
+  footerNote,
+  primaryUsageWindow,
+} from '../src/client/usage/UsageChip'
 import { formatResetTime, providerName } from '../src/client/usage/locales'
 import type { ProviderUsage, UsageFailureCode, UsageFamily, UsageWindow } from '../src/usage/types'
 import { makeT } from './i18n'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({}))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  IconRightUpOutlineRegular: () => null,
+}))
 
 function html(result: ProviderUsage | null, active: 'zh' | 'en' = 'zh') {
   return renderToStaticMarkup(createElement(UsageDetails, { result, t: makeT(active) }))
@@ -68,9 +75,9 @@ describe('按账号显示真实用量语义', () => {
       resetMs: null,
     })
     expect(html(quota('github-copilot', [window('one')]))).toContain('data-columns="1"')
-    expect(html(quota('openai-codex', [window('a'), window('b')]))).toContain('data-columns="2"')
+    expect(html(quota('zai-coding-cn', [window('a'), window('b')]))).toContain('data-columns="2"')
     expect(html(ZHIPU_QUOTA)).toContain('data-columns="3"')
-    expect(html(quota('openai-codex', [window('a'), window('b'), window('c'), window('d')]))).toContain(
+    expect(html(quota('zai-coding-cn', [window('a'), window('b'), window('c'), window('d')]))).toContain(
       'data-columns="3"',
     )
   })
@@ -80,7 +87,7 @@ describe('按账号显示真实用量语义', () => {
     expect(html(ZHIPU_QUOTA)).not.toContain('25%')
     expect(
       html(
-        quota('openai-codex', [
+        quota('zai-coding-cn', [
           { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 90, resetMs: null },
         ]),
       ),
@@ -94,9 +101,9 @@ describe('按账号显示真实用量语义', () => {
     ).not.toContain('100%')
   })
 
-  it('Codex 达到限额时不再提示，仅以各窗口 0% 表达已达限额', () => {
+  it('达到限额时不再提示，仅以各窗口 0% 表达已达限额', () => {
     const content = html(
-      quota('openai-codex', [
+      quota('zai-coding-cn', [
         { id: 'p', label: { kind: 'window', windowMins: 300 }, usedPct: 100, resetMs: null },
         { id: 's', label: { kind: 'window', windowMins: 10080 }, usedPct: 63, resetMs: null },
       ]),
@@ -125,7 +132,51 @@ describe('按账号显示真实用量语义', () => {
     ).toContain('NEW_LIMIT')
     expect(providerName('zai-coding-cn', 'zh')).toBe('智谱')
     expect(providerName('zai-coding-cn', 'en')).toBe('Zhipu')
+    expect(providerName('opencode-go', 'zh')).toBe('OpenCode Go')
+    expect(providerName('openai', 'zh')).toBe('ChatGPT')
     expect(providerName('example', 'en')).toBe('example')
+  })
+
+  it('OpenCode Go 的月窗口有专名，不按 43200 分钟显示', () => {
+    const go = quota('opencode-go', [
+      { id: 'rolling', label: { kind: 'window', windowMins: 300 }, usedPct: 37, resetMs: null },
+      { id: 'weekly', label: { kind: 'window', windowMins: 10080 }, usedPct: 18, resetMs: null },
+      { id: 'monthly', label: { kind: 'monthly' }, usedPct: 9, resetMs: null },
+    ])
+    const zh = html(go, 'zh')
+    expect(zh).toContain('5 小时')
+    expect(zh).toContain('每周')
+    expect(zh).toContain('每月')
+    expect(zh).not.toContain('43200')
+    expect(zh).toContain('63%')
+    const en = html(go, 'en')
+    expect(en).toContain('5 hours')
+    expect(en).toContain('Weekly')
+    expect(en).toContain('Monthly')
+    expect(en).toContain('data-columns="3"')
+  })
+
+  it('ChatGPT 只提供官方用量页外链与原因说明，不渲染数字或假进度', () => {
+    const zh = renderToStaticMarkup(
+      createElement(OfficialUsageDetails, {
+        href: 'https://chatgpt.com/settings/usage',
+        t: makeT('zh'),
+      }),
+    )
+    expect(zh).toContain('当前 ChatGPT 登录只能用于发起请求，不能读取订阅额度')
+    expect(zh).toContain('href="https://chatgpt.com/settings/usage"')
+    expect(zh).toContain('target="_blank"')
+    expect(zh).toContain('rel="noreferrer"')
+    expect(zh).toContain('打开官方用量页')
+    expect(zh).not.toMatch(/\d+%/)
+    const en = renderToStaticMarkup(
+      createElement(OfficialUsageDetails, {
+        href: 'https://chatgpt.com/settings/usage',
+        t: makeT('en'),
+      }),
+    )
+    expect(en).toContain('This ChatGPT sign-in can make requests but cannot read plan limits.')
+    expect(en).toContain('Open official usage page')
   })
 
   it('Copilot 展示套餐剩余额度，不再显示账单历史记录', () => {
@@ -181,7 +232,7 @@ describe('按账号显示真实用量语义', () => {
   it('脚注显示查询时间，Copilot 额度注明来自私有接口', () => {
     const zh = makeT('zh')
     const en = makeT('en')
-    expect(footerNote(quota('openai-codex', []), zh, 'zh')).toMatch(/^更新于 \d{2}:\d{2}$/)
+    expect(footerNote(quota('zai-coding-cn', []), zh, 'zh')).toMatch(/^更新于 \d{2}:\d{2}$/)
     expect(footerNote(quota('github-copilot', []), zh, 'zh')).toMatch(/^GitHub 私有接口，更新于 \d{2}:\d{2}$/)
     expect(footerNote(null, zh, 'zh')).toBe('仅当前账号显示')
     expect(footerNote(null, en, 'en')).toBe('Only shown for the current account')
@@ -213,9 +264,18 @@ describe('按账号显示真实用量语义', () => {
     expect(html(unavailable('unknown', 'missing token'), 'en')).toContain('missing token')
     expect(
       html(
-        unavailable('authorization_changed', 'credentials/record-updated during openai-codex query'),
+        unavailable('authorization_changed', 'credentials/record-updated during zai-coding-cn query'),
         'zh',
       ),
     ).toContain('授权已更新，请重新查询')
+    expect(
+      html(
+        unavailable('not_subscribed', 'OpenCode Go 用量接口返回 HTTP 403：Go subscription required'),
+        'zh',
+      ),
+    ).toContain('当前工作区没有 OpenCode Go 订阅')
+    expect(html(unavailable('workspace_unavailable', ''), 'en')).toContain(
+      'OpenCode workspace not identified; sign in again and choose a workspace',
+    )
   })
 })

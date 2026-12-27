@@ -3,19 +3,19 @@ import { Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import shared from './shared.module.css'
 
 /** 通用弹窗：官方 Modal 之上的薄封装，只固化本仓差异——宽度档位
- *  （sm 720 / lg 920，窄屏自动放开高度）与 content 区滚动；按钮组
- *  对齐交给官方 footer 槽位。 */
+ *  （md 560 / sm 720 / lg 920，窄屏自动放开高度）与 content 区滚动；
+ *  按钮组对齐交给官方 footer 槽位。 */
 export function Dialog(props: {
   title: string
   /** 关闭的可访问名称由调用方传入（跟随宿主语言），不内嵌固定文案。 */
   closeLabel: string
   onClose(): void
-  size?: 'sm' | 'lg'
+  size?: 'md' | 'sm' | 'lg'
   description?: string
   actions?: ReactNode
   children: ReactNode
 }) {
-  const size = props.size === 'lg' ? shared.dialogLg : shared.dialogSm
+  const size = props.size === 'lg' ? shared.dialogLg : props.size === 'sm' ? shared.dialogSm : shared.dialogMd
   return (
     <Modal
       open

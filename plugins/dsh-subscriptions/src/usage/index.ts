@@ -1,18 +1,20 @@
-import type { ModelAuth } from '@earendil-works/pi-ai'
 import { errMsg } from '@dsh-plugins/shared'
 import type { AccountEnvelope } from '../accounts/credential-store'
-import { CodexQuotaError, codexAccountIdOf, readCodexQuota } from './codex'
 import { copilotCredentialOf, readCopilotQuota } from './copilot'
+import { fetchOpenCodeGoQuota } from './opencode-go'
 import { isUsageFamily, UsageError } from './types'
-import type { ProviderUsage, UsageWindowLabel } from './types'
+import type { ProviderUsage } from './types'
 import { fetchZhipuQuota, isTransportError } from './zhipu'
 
 /** 用量服务读取账号凭据的最小面：由账号运行时提供，令牌只留在 host half。 */
 export interface UsageCredentials {
   envelopeOf(key: string): AccountEnvelope | undefined
   zhipuCredential(key: string): Promise<{ pat: string }>
-  /** OAuth 账号的请求鉴权；过期令牌在存储锁内刷新后再返回。 */
-  oauthCredential(key: string): Promise<ModelAuth>
+  /** 有效的 OpenCode 登录令牌与选中的工作区；refresh 为真时强制换票。 */
+  opencodeUsageCredential(
+    key: string,
+    refresh?: boolean,
+  ): Promise<{ accessToken: string; orgID: string | undefined }>
 }
 
 // 成功结果缓存约 4 分钟；失败结果短暂缓存，避免压垮上游。
@@ -23,9 +25,6 @@ const ERR_TTL_MS = 30_000
 function unavailable(key: string, error: unknown): ProviderUsage {
   if (error instanceof UsageError)
     return { kind: 'unavailable', key, code: error.code, detail: error.message }
-  if (error instanceof CodexQuotaError && error.code === 'not_signed_in') {
-    return { kind: 'unavailable', key, code: 'not_signed_in', detail: error.message }
-  }
   return { kind: 'unavailable', key, code: 'unknown', detail: errMsg(error) }
 }
 
@@ -56,33 +55,6 @@ export function createUsageService(credentials: UsageCredentials, options: Usage
     }
   }
 
-  async function readCodex(key: string): Promise<ProviderUsage> {
-    const quota = await readCodexQuota(
-      {
-        access: (await credentials.oauthCredential(key)).apiKey,
-        accountId: codexAccountIdOf(credentials.envelopeOf(key)),
-      },
-      options,
-    )
-    return {
-      kind: 'quota',
-      key,
-      family: 'openai-codex',
-      windows: quota.windows.map((window) => {
-        const bucketId = window.bucketId ?? 'codex'
-        const bucketName = bucketId === 'codex' ? undefined : (window.bucketName ?? bucketId)
-        const label: UsageWindowLabel = {
-          kind: 'window',
-          windowMins: window.windowMins ?? null,
-          role: window.kind,
-          ...(bucketName === undefined ? {} : { bucketName }),
-        }
-        return { id: `${bucketId}:${window.kind}`, label, usedPct: window.usedPct, resetMs: window.resetMs }
-      }),
-      queriedAt: Date.now(),
-    }
-  }
-
   async function readCopilot(key: string): Promise<ProviderUsage> {
     const quota = await readCopilotQuota(copilotCredentialOf(credentials.envelopeOf(key)).refresh, options)
     return {
@@ -101,6 +73,40 @@ export function createUsageService(credentials: UsageCredentials, options: Usage
         },
       ],
       queriedAt: Date.now(),
+    }
+  }
+
+  async function readOpenCodeGo(key: string): Promise<ProviderUsage> {
+    let auth = await credentials.opencodeUsageCredential(key)
+    if (auth.orgID === undefined) {
+      throw new UsageError(
+        'workspace_unavailable',
+        'OpenCode Console 登录未包含当前工作区，请重新登录并在浏览器中选定工作区',
+      )
+    }
+    let result = await fetchOpenCodeGoQuota(auth.accessToken, auth.orgID, options)
+    if (!result.ok && result.code === 'unauthorized') {
+      // 令牌被提前拒绝时走模型请求同一强制续期链，换票后只重试一次。
+      auth = await credentials.opencodeUsageCredential(key, true)
+      if (auth.orgID === undefined) {
+        throw new UsageError(
+          'workspace_unavailable',
+          'OpenCode Console 登录未包含当前工作区，请重新登录并在浏览器中选定工作区',
+        )
+      }
+      result = await fetchOpenCodeGoQuota(auth.accessToken, auth.orgID, options)
+    }
+    if (!result.ok) {
+      if (result.code === 'unauthorized') throw new UsageError('not_signed_in', result.error)
+      if (result.code === 'not_subscribed') throw new UsageError('not_subscribed', result.error)
+      throw new UsageError('unknown', result.error)
+    }
+    return {
+      kind: 'quota',
+      key,
+      family: 'opencode-go',
+      windows: result.windows,
+      queriedAt: result.queriedAt,
     }
   }
 
@@ -127,9 +133,10 @@ export function createUsageService(credentials: UsageCredentials, options: Usage
     const task = (async (): Promise<ProviderUsage> => {
       try {
         if (family === 'zai-coding-cn') return await readZhipu(key)
-        return family === 'openai-codex' ? await readCodex(key) : await readCopilot(key)
+        if (family === 'github-copilot') return await readCopilot(key)
+        return await readOpenCodeGo(key)
       } catch (error) {
-        // 传输类失败（没拿到应答，当前只有智谱适配会原样抛出）且有最近成功结果：
+        // 传输类失败（没拿到应答，智谱与 OpenCode Go 适配器原样抛出）且有最近成功结果：
         // 降级回旧数据并告警，不落地失败、不覆盖缓存；业务与解析失败照常如实上报。
         const good = cached.get(key)
         if (isTransportError(error) && good?.value.kind === 'quota') {
