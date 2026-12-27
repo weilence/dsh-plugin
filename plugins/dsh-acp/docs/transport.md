@@ -2,7 +2,7 @@
 
 ## 端点与状态目录
 
-默认状态目录为 `$DSH_HOME/dsh-acp-server`（`DSH_HOME` 非空时使用它，否则 `~/.dsh`）；插件配置 `stateDir` 或代理 CLI `--state-dir` 可覆盖。目录内：
+默认状态目录为 `$DSH_HOME/dsh-acp-server`（`DSH_HOME` 非空时使用它，否则 `~/.dsh`）；插件配置 `stateDir` 或代理 CLI `--state-dir` 可覆盖。包名更名后目录名保持 `dsh-acp-server` 不变，以复用既有 `state.json` 与 `owned.json`。目录内：
 
 - `state.json`（0600）：`{ version: 1, token, generation, enabled, endpoint, pid }`。token 是每安装随机生成的 32 字节 base64url（43 字符）；generation 初始 1，每次轮换递增。
 - `owned.json`（0600）：`{ version: 1, sessionIds: [...] }`，只记录本桥接创建或接管过的 sessionId，不含对话内容。
@@ -30,15 +30,17 @@
 
 ```bash
 # 代理模式（默认子命令，可省略 proxy）
-dsh-acp-server [--state-dir <目录>]
+dsh-acp [--state-dir <目录>]
 node <插件目录>/lib/proxy.js [--state-dir <目录>]
 
 # 管理与诊断（stdout 不输出令牌）
-dsh-acp-server status  [--state-dir <目录>]
-dsh-acp-server rotate  [--state-dir <目录>]
-dsh-acp-server disable [--state-dir <目录>]
-dsh-acp-server enable  [--state-dir <目录>]
+dsh-acp status  [--state-dir <目录>]
+dsh-acp rotate  [--state-dir <目录>]
+dsh-acp disable [--state-dir <目录>]
+dsh-acp enable  [--state-dir <目录>]
 ```
+
+旧命令别名 `dsh-acp-server` 仍保留并指向同一个代理入口。
 
 - `status`：输出 `stateDir`、`enabled`、`generation`、`endpoint`（未就绪为 null）、`pid`，不含 token 字段。
 - `rotate`：生成新随机令牌并递增 generation；插件状态轮询/同步在约 200ms 内断开现有连接，旧令牌立即被新握手的实时状态读取拒绝；代理下次启动自动读取新令牌。已有代理进程不会自动重连。
@@ -61,7 +63,7 @@ dsh-acp-server enable  [--state-dir <目录>]
 先在 Desktop 安装并启用插件（安装会改变正在运行的 Desktop profile，**必须先得到用户明确确认**，本次开发未执行安装、未重启 Desktop）：
 
 ```bash
-dsh plugin --profile <当前桌面 profile> add @weilence/dsh-acp-server
+dsh plugin --profile <当前桌面 profile> add @weilence/dsh-acp
 ```
 
 需要覆盖默认状态目录（例如没有继承 `DSH_HOME`）时，ACP 客户端的环境里设置 `DSH_HOME`，或在启动参数中追加 `--state-dir <目录>`；不要在参数里放令牌。
@@ -69,7 +71,7 @@ dsh plugin --profile <当前桌面 profile> add @weilence/dsh-acp-server
 ```json
 {
   "command": "npx",
-  "args": ["-y", "@weilence/dsh-acp-server"],
+  "args": ["-y", "@weilence/dsh-acp"],
   "env": { "DSH_HOME": "C:\\Users\\<你>\\.dsh" }
 }
 ```

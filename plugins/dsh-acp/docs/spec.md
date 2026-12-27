@@ -1,14 +1,15 @@
 # docs/spec.md — 定位与强制约定
 
-本文件承载 dsh-acp-server 的定位、运行模型与强制约定；架构复用、传输、测试与使用细节按文末「文档索引」读取 docs/ 其余文件。
+本文件承载 dsh-acp 的定位、运行模型与强制约定；架构复用、传输、测试与使用细节按文末「文档索引」读取 docs/ 其余文件。
 
 ## 定位
 
-面向已经运行的 DeepSeek Harness Desktop runtime 的本地 ACP v1 桥接插件（`@weilence/dsh-acp-server`，host-only，无 client bundle、无面板、无 HTTP 路由）：
+面向已经运行的 DeepSeek Harness Desktop runtime 的本地 ACP v1 桥接插件（`@weilence/dsh-acp`，host-only，无 client bundle、无面板、无 HTTP 路由）：
 
 - 外部标准 ACP 客户端通过一个小型 stdio 代理 CLI 连接 Desktop 进程内的本插件，由插件把 ACP 会话映射到 Desktop 的 `sessionController`、工作区注册表与审批链。
 - 不启动 `dsh --profile acp` 新 runtime，不把官方 acp-app startup profile 加载进 Desktop，不创建第二条 Agent 运行路径。
 - 状态（随机令牌、generation、enabled、endpoint、pid、桥接归属会话 id）持久化在 `$DSH_HOME/dsh-acp-server/`（可用 `stateDir` 覆盖）；不写入 Desktop 会话文件，不读写用户凭据。
+- 包名与仓库目录由 `@weilence/dsh-acp-server` / `plugins/dsh-acp-server` 更名为 `@weilence/dsh-acp` / `plugins/dsh-acp` 后，内部插件 ID（`name` 导出与 `cordis.patch.yml` 行 id `dsh-acp-server`）、默认状态目录 `dsh-acp-server`、`state.json`/`owned.json` 格式、ACP 协议与握手均保持不变，复用既有令牌与归属记录；旧 CLI 别名 `dsh-acp-server` 保留。
 
 ## 运行模型
 

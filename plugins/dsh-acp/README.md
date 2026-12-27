@@ -1,4 +1,4 @@
-# @weilence/dsh-acp-server
+# @weilence/dsh-acp
 
 让外部标准 ACP v1 客户端（Dot、Orca、Zed 等支持 Agent Client Protocol 的编辑器/客户端）直接连接**已经运行的 DeepSeek Harness Desktop runtime**的 host-only 桥接插件。
 
@@ -13,14 +13,22 @@
 - 上游 `master` 可能已随更新 SDK 演进；本插件只以已发布的 0.4.0-rc.1 源码/类型与匹配 SDK 为准，不依赖 master 的未发布形态。
 - 支持真实文本会话、模型/推理档位、工具调用更新与一次性权限审批；完整能力与限制见下方「功能矩阵」与 [docs/architecture.md](docs/architecture.md)。
 
+## 包名更名与兼容性
+
+本包由 `@weilence/dsh-acp-server` 更名为 `@weilence/dsh-acp`，仓库目录为 `plugins/dsh-acp`，首选 CLI 命令为 `dsh-acp`。
+
+- 默认状态目录仍为 `$DSH_HOME/dsh-acp-server`，`state.json` / `owned.json` 格式不变；既有令牌、generation、启停状态与归属会话无需迁移，可直接继续使用。
+- 内部插件 ID 与 `cordis.patch.yml` 行 id 保持 `dsh-acp-server`，不引入新的并行插件身份；迁移时请先卸载旧包再安装新包，避免两个包争用同一插件 ID 或状态目录。
+- ACP 协议、代理握手、认证与本地端点未变；旧 CLI 别名 `dsh-acp-server` 仍映射到同一个 `lib/proxy.js`，客户端可逐步切换。
+
 ## 安装（需用户确认）
 
 ```bash
 # 先确认用户同意安装到生产 Desktop 的 profile；不要在未确认时执行。
-dsh plugin --profile <你的 Desktop profile> add @weilence/dsh-acp-server
+dsh plugin --profile <你的 Desktop profile> add @weilence/dsh-acp
 ```
 
-安装后需按 Desktop 的正常流程重启/重载宿主才能加载 host half（本次开发没有重启 Desktop）。包尚未发布到 npm，本地可从 worktree 构建并用 `node <插件目录>/lib/proxy.js` 作为代理命令。
+安装后需按 Desktop 的正常流程重启/重载宿主才能加载 host half（本次开发没有重启 Desktop）。包尚未发布到 npm，本地可从仓库构建并用 `node <插件目录>/lib/proxy.js` 作为代理命令。
 
 ## 启动代理与 CLI
 
@@ -28,13 +36,13 @@ dsh plugin --profile <你的 Desktop profile> add @weilence/dsh-acp-server
 
 ```bash
 # 默认：连接当前 $DSH_HOME/dsh-acp-server/state.json 指向的 Desktop 桥接
-dsh-acp-server
+dsh-acp
 
 # 等价写法（包未发布或走本地构建产物时）
-node /path/to/plugins/dsh-acp-server/lib/proxy.js
+node /path/to/plugins/dsh-acp/lib/proxy.js
 
 # 自定义状态目录（不继承 DSH_HOME 时用，dir 不是令牌）
-dsh-acp-server --state-dir /path/to/state-dir
+dsh-acp --state-dir /path/to/state-dir
 ```
 
 代理只负责读取状态文件、本地连接认证与 stdio↔本地端点的 NDJSON 字节转发；stdout 只承载 ACP 协议帧，令牌不会出现在参数、stdout、stderr、URL 或日志中。
@@ -42,13 +50,13 @@ dsh-acp-server --state-dir /path/to/state-dir
 常用管理命令（输出都不包含令牌；变更由运行中的 Desktop 插件约 200ms 内同步）：
 
 ```bash
-dsh-acp-server status   [--state-dir <目录>]   # enabled / generation / endpoint / pid（不含 token）
-dsh-acp-server rotate   [--state-dir <目录>]   # 轮换随机令牌，递增 generation，断开现有连接
-dsh-acp-server disable  [--state-dir <目录>]   # 停用监听并断开现有连接
-dsh-acp-server enable   [--state-dir <目录>]   # 重新启用监听
+dsh-acp status   [--state-dir <目录>]   # enabled / generation / endpoint / pid（不含 token）
+dsh-acp rotate   [--state-dir <目录>]   # 轮换随机令牌，递增 generation，断开现有连接
+dsh-acp disable  [--state-dir <目录>]   # 停用监听并断开现有连接
+dsh-acp enable   [--state-dir <目录>]   # 重新启用监听
 ```
 
-默认状态目录为 `$DSH_HOME/dsh-acp-server`（未设置 `DSH_HOME` 时为 `~/.dsh/dsh-acp-server`）。`state.json` 含认证令牌，权限 0600（目录 0700）；请不要分享该文件。轮换后已有代理进程不会自动重连，重启代理即读取新令牌。Windows 传输为随机命名管道；POSIX 为状态目录下 0600 的 Unix 域套接字；不监听 TCP/局域网。
+默认状态目录为 `$DSH_HOME/dsh-acp-server`（未设置 `DSH_HOME` 时为 `~/.dsh/dsh-acp-server`；目录名保持不变以兼容既有状态）。`state.json` 含认证令牌，权限 0600（目录 0700）；请不要分享该文件。轮换后已有代理进程不会自动重连，重启代理即读取新令牌。Windows 传输为随机命名管道；POSIX 为状态目录下 0600 的 Unix 域套接字；不监听 TCP/局域网。
 
 ## ACP 客户端配置示例
 
@@ -57,7 +65,7 @@ dsh-acp-server enable   [--state-dir <目录>]   # 重新启用监听
 ```json
 {
   "command": "npx",
-  "args": ["-y", "@weilence/dsh-acp-server"],
+  "args": ["-y", "@weilence/dsh-acp"],
   "env": {}
 }
 ```
@@ -67,7 +75,7 @@ dsh-acp-server enable   [--state-dir <目录>]   # 重新启用监听
 ```json
 {
   "command": "node",
-  "args": ["C:/path/to/plugins/dsh-acp-server/lib/proxy.js"],
+  "args": ["C:/path/to/plugins/dsh-acp/lib/proxy.js"],
   "env": { "DSH_HOME": "C:/Users/you/.dsh" }
 }
 ```
@@ -80,7 +88,7 @@ Zed 的 `settings.json` 示例（自定义外部 agent 的键名在不同 Zed �
     "DeepSeek Harness (Desktop)": {
       "type": "custom",
       "command": "node",
-      "args": ["C:/path/to/plugins/dsh-acp-server/lib/proxy.js"],
+      "args": ["C:/path/to/plugins/dsh-acp/lib/proxy.js"],
       "env": { "DSH_HOME": "C:/Users/you/.dsh" }
     }
   }
@@ -96,7 +104,7 @@ Dot / Orca 等客户端选择「自定义 ACP agent」或配置 `command`/`args`
 ```yaml
 - insert:
     - id: dsh-acp-server
-      name: '@weilence/dsh-acp-server'
+      name: '@weilence/dsh-acp'
       config:
         scope: owned # owned（默认，仅桥接归属会话）或 shared（显式允许现有 Desktop 会话，含运行中/排队中）
         maxConnections: 8 # 同时活跃的已认证连接上限

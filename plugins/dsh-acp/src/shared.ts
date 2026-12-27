@@ -12,6 +12,8 @@ export const STATE_VERSION = 1
 export const OWNED_VERSION = 1
 export const STATE_FILE = 'state.json'
 export const OWNED_FILE = 'owned.json'
+// 包名更名后保持原状态目录名，继续复用既有令牌、开关状态与 owned 会话归属。
+export const STATE_DIR_NAME = 'dsh-acp-server'
 
 export const DEFAULT_MAX_CONNECTIONS = 8
 export const DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -48,7 +50,7 @@ export function resolveStateDir(
   const configuredHome = env.DSH_HOME?.trim()
   const home =
     configuredHome !== undefined && configuredHome.length > 0 ? configuredHome : join(homedir(), '.dsh')
-  return resolve(home, 'dsh-acp-server')
+  return resolve(home, STATE_DIR_NAME)
 }
 
 export function statePathOf(stateDir: string): string {

@@ -15,6 +15,7 @@ import {
 } from '../../src/protocol'
 import {
   HANDSHAKE_TAG,
+  STATE_DIR_NAME,
   STATE_VERSION,
   isRecord,
   parsePersistedOwned,
@@ -230,7 +231,8 @@ describe('状态文件解析与路径', () => {
 
   it('stateDir 优先显式配置，其次 DSH_HOME，最后 ~/.dsh', () => {
     expect(resolveStateDir('/tmp/custom', { DSH_HOME: '/tmp/home' })).toContain('custom')
-    expect(resolveStateDir(undefined, { DSH_HOME: '/tmp/home' })).toContain('dsh-acp-server')
+    expect(STATE_DIR_NAME).toBe('dsh-acp-server')
+    expect(resolveStateDir(undefined, { DSH_HOME: '/tmp/home' })).toContain(STATE_DIR_NAME)
     expect(resolveStateDir(undefined, { DSH_HOME: '   ' })).toContain('.dsh')
   })
 

@@ -24,7 +24,7 @@ afterEach(async () => {
 
 function requireProxyBuild(): void {
   if (!existsSync(proxyPath)) {
-    throw new Error(`缺少构建产物 ${proxyPath}；请先运行 pnpm --filter @weilence/dsh-acp-server build`)
+    throw new Error(`缺少构建产物 ${proxyPath}；请先运行 pnpm --filter @weilence/dsh-acp build`)
   }
 }
 
@@ -63,6 +63,14 @@ async function repoDir(): Promise<{ cwd: string; root: string }> {
 }
 
 describe('stdio proxy CLI', () => {
+  it('CLI 帮助使用 dsh-acp 并提示旧命令别名', async () => {
+    requireProxyBuild()
+    const help = await runProcess(['--help'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toContain('dsh-acp [proxy]')
+    expect(help.stdout).toContain('旧命令别名 dsh-acp-server 仍可用')
+  })
+
   it('只把 ACP NDJSON 写到 stdout 并端到端完成 initialize/new/prompt', async () => {
     requireProxyBuild()
     const harness = await startBridge()

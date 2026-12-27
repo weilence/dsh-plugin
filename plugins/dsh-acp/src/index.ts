@@ -20,6 +20,7 @@ import {
 import { StateStore } from './store'
 import { LocalAcpServer, createEndpoint } from './transport'
 
+// 包名与仓库目录更名后保持内部插件 ID 与状态目录稳定，复用既有 profile 挂载和会话归属。
 export const name = 'dsh-acp-server'
 export const inject = [
   'sessionController',

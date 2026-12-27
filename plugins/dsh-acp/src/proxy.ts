@@ -13,14 +13,15 @@ const HANDSHAKE_TIMEOUT_MS = 5000
 
 const USAGE = [
   '用法:',
-  '  dsh-acp-server [proxy] [--state-dir <目录>]   作为 ACP 客户端的 stdio 代理',
-  '  dsh-acp-server rotate [--state-dir <目录>]    轮换本地桥接令牌并踢掉现有连接',
-  '  dsh-acp-server enable [--state-dir <目录>]    恢复本地桥接监听',
-  '  dsh-acp-server disable [--state-dir <目录>]   停用本地桥接监听并踢掉现有连接',
-  '  dsh-acp-server status [--state-dir <目录>]    查看桥接状态（不显示令牌）',
+  '  dsh-acp [proxy] [--state-dir <目录>]   作为 ACP 客户端的 stdio 代理',
+  '  dsh-acp rotate [--state-dir <目录>]    轮换本地桥接令牌并踢掉现有连接',
+  '  dsh-acp enable [--state-dir <目录>]    恢复本地桥接监听',
+  '  dsh-acp disable [--state-dir <目录>]   停用本地桥接监听并踢掉现有连接',
+  '  dsh-acp status [--state-dir <目录>]    查看桥接状态（不显示令牌）',
   '',
   '代理只负责连接、认证与标准 NDJSON 转发；不通过参数或环境变量接收令牌，',
   '令牌从状态目录的受保护 state.json 读取，stdout 只承载 ACP 协议帧。',
+  '旧命令别名 dsh-acp-server 仍可用。',
 ].join('\n')
 
 interface ParsedArgs {
@@ -155,22 +156,18 @@ function connectSocket(endpoint: string): Promise<Socket> {
 async function runProxy(store: StateStore): Promise<void> {
   const state = await store.readState()
   if (!state.enabled) {
-    process.stderr.write(
-      'dsh-acp-server: 本地桥接已停用；先执行 dsh-acp-server enable 并在 Desktop 中启用插件。\n',
-    )
+    process.stderr.write('dsh-acp: 本地桥接已停用；先执行 dsh-acp enable 并在 Desktop 中启用插件。\n')
     process.exitCode = 1
     return
   }
   if (state.endpoint.length === 0) {
-    process.stderr.write(
-      'dsh-acp-server: 本地桥接尚未就绪；请确认 Desktop 正在运行且已启用 @weilence/dsh-acp-server。\n',
-    )
+    process.stderr.write('dsh-acp: 本地桥接尚未就绪；请确认 Desktop 正在运行且已启用 @weilence/dsh-acp。\n')
     process.exitCode = 1
     return
   }
   const socket = await connectSocket(state.endpoint)
   socket.on('error', (error: Error) => {
-    process.stderr.write(`dsh-acp-server: 本地桥接连接错误: ${error.message}\n`)
+    process.stderr.write(`dsh-acp: 本地桥接连接错误: ${error.message}\n`)
     process.exitCode = 1
   })
   socket.write(`${JSON.stringify({ [HANDSHAKE_TAG]: HANDSHAKE_VERSION, token: state.token })}\n`)
@@ -183,7 +180,7 @@ async function runProxy(store: StateStore): Promise<void> {
   }
   if (!handshake.ok) {
     socket.destroy()
-    process.stderr.write(`dsh-acp-server: 本地桥接认证失败 (${handshake.error ?? 'unauthorized'})\n`)
+    process.stderr.write(`dsh-acp: 本地桥接认证失败 (${handshake.error ?? 'unauthorized'})\n`)
     process.exitCode = 1
     return
   }
@@ -216,7 +213,7 @@ async function main(): Promise<void> {
   try {
     args = parseArgs(process.argv.slice(2))
   } catch (error) {
-    process.stderr.write(`dsh-acp-server: ${errorMessage(error)}\n${USAGE}\n`)
+    process.stderr.write(`dsh-acp: ${errorMessage(error)}\n${USAGE}\n`)
     process.exitCode = 2
     return
   }
@@ -269,6 +266,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
-  process.stderr.write(`dsh-acp-server: ${errorMessage(error)}\n`)
+  process.stderr.write(`dsh-acp: ${errorMessage(error)}\n`)
   process.exitCode = 1
 })

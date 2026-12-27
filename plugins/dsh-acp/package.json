@@ -1,10 +1,11 @@
 {
-  "name": "@weilence/dsh-acp-server",
+  "name": "@weilence/dsh-acp",
   "version": "0.1.0",
   "description": "Local Agent Client Protocol bridge for an already-running DeepSeek Harness Desktop runtime: authenticated named-pipe/Unix-socket listener, per-connection ACP sessions over the host session controller, and a stdio proxy CLI.",
   "type": "module",
   "main": "lib/index.js",
   "bin": {
+    "dsh-acp": "./lib/proxy.js",
     "dsh-acp-server": "./lib/proxy.js"
   },
   "exports": {
@@ -50,12 +51,12 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/weilence/dsh-plugins.git",
-    "directory": "plugins/dsh-acp-server"
+    "directory": "plugins/dsh-acp"
   },
   "bugs": {
     "url": "https://github.com/weilence/dsh-plugins/issues"
   },
-  "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-acp-server#readme",
+  "homepage": "https://github.com/weilence/dsh-plugins/tree/develop/plugins/dsh-acp#readme",
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
     "zod": "4.6.6"

@@ -5,6 +5,7 @@
 - 检查的是 npm 公开发布的 `@deepseek-ai/dsh-acp@0.4.0-rc.1`（tarball 内含 `lib/`、`src/`、`lib/types/`），与 Desktop 0.4.0-rc.1 安装包内自带的 `@deepseek-ai/dsh-acp` 版本一致（安装包 asar 内读到同名同版本）。
 - 发布包依赖 `@agentclientprotocol/sdk@1.4.0` 与 `zod@4.6.6`；本插件运行时依赖固定为两者，不使用上游 master 的更新 SDK 形态。上游 master 的 `packages/acp/acp/src/index.ts` 与已发布源码在 SDK 导入、类型和实现细节上可能继续演进，本次只以发布包为契约。
 - 发布版 `@deepseek-ai/dsh-acp` 的公开入口只导出 `name`、`inject`、`Config`、`apply`，以及未类型化的 `./src/*` TypeScript 源码子路径；没有导出可复用的 `AcpSession`、`AcpModelControl` 或消息投影函数。
+- 本插件包名与仓库目录为 `@weilence/dsh-acp` / `plugins/dsh-acp`；内部插件 ID 与默认状态目录保持 `dsh-acp-server`，`state.json`/`owned.json` 及握手协议不变，避免既有令牌、启停状态与归属会话迁移。
 
 ## 为什么不能直接调用官方 apply
 

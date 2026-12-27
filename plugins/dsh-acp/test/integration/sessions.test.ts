@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm } from 'node:fs/promises'
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type {
@@ -914,6 +914,61 @@ describe('共享会话与多客户端并发', () => {
       updatesBeforeClose,
     )
     await clientA.agent.request('session/close', { sessionId })
+  })
+})
+
+describe('包名更名兼容性', () => {
+  it('复用旧状态目录中的令牌、generation 与 owned 会话归属', async () => {
+    const repo = await makeRepo()
+    const desktop = new FakeDesktop()
+    const legacyOwned = desktop.addSession({ cwd: repo.main, live: true, updatedAt: 2000 })
+    const unowned = desktop.addSession({ cwd: repo.main, live: true, updatedAt: 1000 })
+    const stateDir = await makeTempDir('dsh-acp-legacy-state-')
+    tempDirs.push(stateDir)
+    const legacyToken = `legacy-token-${'a'.repeat(32)}`
+    await writeFile(
+      join(stateDir, 'state.json'),
+      `${JSON.stringify(
+        {
+          version: 1,
+          token: legacyToken,
+          generation: 3,
+          enabled: true,
+          endpoint: '',
+          pid: 12345,
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    await writeFile(
+      join(stateDir, 'owned.json'),
+      `${JSON.stringify({ version: 1, sessionIds: [legacyOwned.id] }, null, 2)}\n`,
+    )
+    const harness = await startBridge({ desktop, stateDir })
+    harnesses.push(harness)
+    expect(harness.token).toBe(legacyToken)
+    expect(await harness.store.readOwned()).toEqual([legacyOwned.id])
+    const state = await harness.store.readState()
+    expect(state.generation).toBe(3)
+    expect(state.enabled).toBe(true)
+    const client = await clientFor(harness, legacyToken)
+    await initialize(client)
+    const listed = await client.agent.request('session/list', {})
+    expect(listed.sessions.map((session) => session.sessionId)).toEqual([legacyOwned.id])
+    await expect(
+      client.agent.request('session/resume', {
+        sessionId: unowned.id,
+        cwd: repo.main,
+        mcpServers: [],
+      }),
+    ).rejects.toThrow(/not bridge-owned/)
+    const resumed = await client.agent.request('session/resume', {
+      sessionId: legacyOwned.id,
+      cwd: repo.main,
+      mcpServers: [],
+    })
+    expect(resumed.configOptions?.map((option) => option.id)).toEqual(['model', 'reasoning_effort'])
   })
 })
 

@@ -1,7 +1,7 @@
-# @weilence/dsh-acp-server bundle patch
+# @weilence/dsh-acp bundle patch
 #
 # 安装后 profile boot 合并本 patch，把插件行插入 host composition；host half
 # 常驻运行本地 ACP 桥接监听器与认证，不注册 client bundle 或面板。
 - insert:
     - id: dsh-acp-server
-      name: '@weilence/dsh-acp-server'
+      name: '@weilence/dsh-acp'
