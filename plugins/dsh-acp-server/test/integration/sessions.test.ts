@@ -347,7 +347,7 @@ describe('prompt、更新、工具调用与审批', () => {
     expect(harness.desktop.uiApprovalRequests).toEqual([])
   })
 
-  it('拒绝空提示、未声明内容类型、并发 prompt 和进行中的 close', async () => {
+  it('拒绝空提示与未声明内容类型，但允许同会话排队多条提示；本连接在途时 close 仍 busy', async () => {
     const repo = await makeRepo()
     const harness = await startBridge()
     harnesses.push(harness)
@@ -377,19 +377,23 @@ describe('prompt、更新、工具调用与审批', () => {
       prompt: [{ type: 'text', text: '[slow] work' }],
     })
     await waitFor(() => harness.desktop.agents.get(sessionId)?.currentRun !== undefined)
-    await expect(
-      client.agent.request('session/prompt', {
-        sessionId,
-        prompt: [{ type: 'text', text: 'second' }],
-      }),
-    ).rejects.toThrow(/already in flight/)
+    const second = client.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: 'second' }],
+    })
+    await waitFor(() => harness.desktop.promptCalls.length === 2)
     await expect(client.agent.request('session/close', { sessionId })).rejects.toThrow(
-      /session is busy: a prompt is in flight/,
+      /session is busy: a prompt from this connection is in flight/,
     )
+    expect(harness.desktop.cancelCalls).toEqual([])
     harness.desktop.releaseSlow()
     expect((await slow).stopReason).toBe('end_turn')
-    const promptCount = harness.desktop.promptCalls.length
-    expect(promptCount).toBe(1)
+    expect((await second).stopReason).toBe('end_turn')
+    expect(harness.desktop.promptCalls).toHaveLength(2)
+    expect(findUpdate(client, sessionId, 'agent_message_chunk').map((update) => update.content)).toEqual([
+      { type: 'text', text: 'echo: [slow] work' },
+      { type: 'text', text: 'echo: second' },
+    ])
     await expect(client.agent.request('session/close', { sessionId })).resolves.toEqual({})
     expect(harness.desktop.cancelCalls).toEqual([])
     expect(harness.desktop.agents.get(sessionId)).toBeDefined()
@@ -418,10 +422,36 @@ describe('prompt、更新、工具调用与审批', () => {
     expect(harness.desktop.cancelCalls).toEqual([sessionId])
     await expect(client.agent.request('session/close', { sessionId })).resolves.toEqual({})
   })
+
+  it('取消已认领但未开步的提示时，宿主退回 inbox 的消息会被移除而不会重跑', async () => {
+    const repo = await makeRepo()
+    const harness = await startBridge()
+    harnesses.push(harness)
+    const client = await clientFor(harness)
+    const { sessionId } = await newSession(client, repo.main)
+    const returning = client.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[cancel-return] once' }],
+    })
+    await waitFor(() => harness.desktop.agents.get(sessionId)?.currentRun !== undefined)
+    await client.agent.notify('session/cancel', { sessionId })
+    expect((await returning).stopReason).toBe('cancelled')
+    await harness.desktop.waitForIdle(sessionId)
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20)
+    })
+    expect(harness.desktop.cancelCalls).toEqual([sessionId])
+    expect(harness.desktop.updateQueueCalls.at(-1)).toMatchObject({
+      sessionId,
+      action: { kind: 'remove' },
+    })
+    expect(harness.desktop.turnStarts).toBe(1)
+    expect(harness.desktop.agents.get(sessionId)?.pending).toEqual([])
+  })
 })
 
 describe('会话列表与作用域', () => {
-  it('session/list 分页、cwd 过滤、排除已挂载与 subagent，owned 不含未归属会话', async () => {
+  it('session/list 分页、cwd 过滤、包含已挂载会话与 subagent 排除，owned 不含未归属会话', async () => {
     const repo = await makeRepo()
     const desktop = new FakeDesktop()
     const unowned = desktop.addSession({ cwd: repo.other, live: false, updatedAt: 5000 })
@@ -437,11 +467,7 @@ describe('会话列表与作用域', () => {
       const response = await client.agent.request('session/new', { cwd, mcpServers: [] })
       created.push(response.sessionId)
     }
-    // 已挂载的会话不出现在列表里。
-    expect((await client.agent.request('session/list', {})).sessions).toEqual([])
-    for (const sessionId of created) {
-      await client.agent.request('session/close', { sessionId })
-    }
+    // 已挂载会话仍可列出，其他客户端可发现后接入。
     const firstPage = (await client.agent.request('session/list', {})) as ListSessionsResponse
     expect(firstPage.sessions).toHaveLength(2)
     expect(firstPage.nextCursor).toBeDefined()
@@ -460,7 +486,7 @@ describe('会话列表与作用域', () => {
     )
   })
 
-  it('默认 owned 仅允许恢复桥接归属会话；空闲 Desktop 会话需显式 scope idle', async () => {
+  it('默认 owned 仅允许恢复桥接归属会话；现有 Desktop 会话需显式 scope shared', async () => {
     const repo = await makeRepo()
     const desktop = new FakeDesktop()
     const idle = desktop.addSession({ cwd: repo.main, live: true })
@@ -482,7 +508,6 @@ describe('会话列表与作用域', () => {
       ).rejects.toThrow(/not bridge-owned/)
     }
     const created = await ownedClient.agent.request('session/new', { cwd: repo.main, mcpServers: [] })
-    await ownedClient.agent.request('session/close', { sessionId: created.sessionId })
     const otherClient = await clientFor(ownedHarness, ownedHarness.token, { label: 'second-client' })
     await initialize(otherClient)
     const resumedOwned = await otherClient.agent.request('session/resume', {
@@ -491,49 +516,63 @@ describe('会话列表与作用域', () => {
       mcpServers: [],
     })
     expect(resumedOwned.configOptions?.map((option) => option.id)).toEqual(['model', 'reasoning_effort'])
+    // 归属会话可被多个连接同时挂载，同一连接重复 resume 也保持幂等。
     await expect(
       ownedClient.agent.request('session/resume', {
         sessionId: created.sessionId,
         cwd: repo.main,
         mcpServers: [],
       }),
-    ).rejects.toThrow(/session is busy: already attached/)
+    ).resolves.toHaveProperty('configOptions')
     await otherClient.agent.request('session/close', { sessionId: created.sessionId })
     expect(
       (await otherClient.agent.request('session/list', {})).sessions.map((session) => session.sessionId),
     ).toEqual([created.sessionId])
+    const prompt = await ownedClient.agent.request('session/prompt', {
+      sessionId: created.sessionId,
+      prompt: [{ type: 'text', text: 'still attached' }],
+    })
+    expect(prompt.stopReason).toBe('end_turn')
+    expect(findUpdate(ownedClient, created.sessionId, 'agent_message_chunk').at(-1)).toMatchObject({
+      content: { type: 'text', text: 'echo: still attached' },
+    })
   })
 
-  it('scope idle 可列出并恢复空闲 Desktop 会话，但忙碌/运行中/子会话/错误 cwd 明确拒绝', async () => {
+  it('scope shared 可列出并接入运行中/排队/空闲 Desktop 会话，子会话与错误 cwd 仍拒绝', async () => {
     const repo = await makeRepo()
     const desktop = new FakeDesktop()
     const idle = desktop.addSession({ cwd: repo.main, live: true, updatedAt: 2000 })
     const cold = desktop.addSession({ cwd: repo.main, live: false, persisted: true, updatedAt: 1000 })
     const running = desktop.addSession({ cwd: repo.main, live: true, running: true, updatedAt: 3000 })
     const subagent = desktop.addSession({ cwd: repo.main, live: true, origin: 'subagent', updatedAt: 4000 })
-    const queued = desktop.addSession({ cwd: repo.main, live: true })
+    const queued = desktop.addSession({ cwd: repo.main, live: true, updatedAt: 3500 })
     const queuedAgent = queued.agent
     if (queuedAgent !== undefined) queuedAgent.queueItems.push({ id: 'queued' })
-    const harness = await startBridge({ desktop, scope: 'idle' })
+    const harness = await startBridge({ desktop, scope: 'shared' })
     harnesses.push(harness)
     const client = await clientFor(harness)
     await initialize(client)
     const listed = await client.agent.request('session/list', {})
-    expect(listed.sessions.map((session) => session.sessionId)).toEqual([queued.id, idle.id, cold.id])
-    await expect(
-      client.agent.request('session/resume', {
-        sessionId: running.id,
-        cwd: repo.main,
-        mcpServers: [],
-      }),
-    ).rejects.toThrow(/session is busy/)
-    await expect(
-      client.agent.request('session/resume', {
-        sessionId: queued.id,
-        cwd: repo.main,
-        mcpServers: [],
-      }),
-    ).rejects.toThrow(/session is busy/)
+    expect(listed.sessions.map((session) => session.sessionId)).toEqual([
+      queued.id,
+      running.id,
+      idle.id,
+      cold.id,
+    ])
+    const runningAgent = desktop.agents.get(running.id)
+    const resumedRunning = await client.agent.request('session/resume', {
+      sessionId: running.id,
+      cwd: repo.main,
+      mcpServers: [],
+    })
+    expect(resumedRunning.configOptions?.map((option) => option.id)).toEqual(['model', 'reasoning_effort'])
+    expect(desktop.agents.get(running.id)).toBe(runningAgent)
+    const resumedQueued = await client.agent.request('session/resume', {
+      sessionId: queued.id,
+      cwd: repo.main,
+      mcpServers: [],
+    })
+    expect(resumedQueued.configOptions).toBeDefined()
     await expect(
       client.agent.request('session/resume', {
         sessionId: subagent.id,
@@ -570,20 +609,35 @@ describe('会话列表与作用域', () => {
     expect(findUpdate(client, cold.id, 'agent_message_chunk').at(-1)).toMatchObject({
       content: { type: 'text', text: 'echo: continue' },
     })
+    // 已挂载会话继续出现在列表，重复 resume 也不再拒绝。
+    expect(
+      (await client.agent.request('session/list', {})).sessions.map((session) => session.sessionId).sort(),
+    ).toEqual([queued.id, running.id, idle.id, cold.id].sort())
     await expect(
       client.agent.request('session/resume', {
         sessionId: cold.id,
         cwd: repo.main,
         mcpServers: [],
       }),
-    ).rejects.toThrow(/session is busy: already attached/)
+    ).resolves.toHaveProperty('configOptions')
     await client.agent.request('session/close', { sessionId: cold.id })
     await client.agent.request('session/close', { sessionId: idle.id })
+    await client.agent.request('session/close', { sessionId: queued.id })
+    await client.agent.request('session/close', { sessionId: running.id })
+  })
+
+  it('已移除的 scope idle 显式报错，而不是静默放宽权限', async () => {
+    const desktop = new FakeDesktop()
+    const stateDir = await makeTempDir('dsh-acp-state-')
+    tempDirs.push(stateDir)
+    await expect(startBridge({ desktop, stateDir, scope: 'idle' as never })).rejects.toThrow(
+      /scope "idle" 已移除/,
+    )
   })
 })
 
 describe('断开、关闭与审批隔离', () => {
-  it('客户端断开不影响其它连接与 Desktop 会话，不取消在途任务，之后可恢复归属会话', async () => {
+  it('客户端断开不取消宿主任务或关闭会话；另一连接可接入运行中会话并排队后续提示', async () => {
     const repo = await makeRepo()
     const harness = await startBridge()
     harnesses.push(harness)
@@ -591,6 +645,7 @@ describe('断开、关闭与审批隔离', () => {
     const clientB = await clientFor(harness, harness.token, { label: 'client-b' })
     const sessionA = (await newSession(clientA, repo.main)).sessionId
     const sessionB = (await newSession(clientB, repo.secondary)).sessionId
+    const agentA = harness.desktop.agents.get(sessionA)
     const slowA = clientA.agent.request('session/prompt', {
       sessionId: sessionA,
       prompt: [{ type: 'text', text: '[slow] long work' }],
@@ -614,16 +669,25 @@ describe('断开、关闭与审批隔离', () => {
     expect(harness.desktop.cancelCalls).toEqual([])
     expect(harness.desktop.agents.get(sessionA)?.status).toBe('running')
     expect(harness.desktop.sessions.has(sessionA)).toBe(true)
-    // 断开后的 A 会话仍可恢复识别为归属会话，但忙碌期间必须拒绝。
+    // 运行中的归属会话可由新连接直接接入，且仍使用同一个宿主 Agent。
     const clientC = await clientFor(harness, harness.token, { label: 'client-c' })
     await initialize(clientC)
-    await expect(
-      clientC.agent.request('session/resume', {
-        sessionId: sessionA,
-        cwd: repo.main,
-        mcpServers: [],
-      }),
-    ).rejects.toThrow(/session is busy/)
+    const resumed = await clientC.agent.request('session/resume', {
+      sessionId: sessionA,
+      cwd: repo.main,
+      mcpServers: [],
+    })
+    expect(resumed.configOptions?.map((option) => option.id)).toEqual(['model', 'reasoning_effort'])
+    expect(harness.desktop.agents.get(sessionA)).toBe(agentA)
+    const promptC = clientC.agent.request('session/prompt', {
+      sessionId: sessionA,
+      prompt: [{ type: 'text', text: 'queued while running' }],
+    })
+    await waitFor(() =>
+      harness.desktop.promptCalls.some(
+        (call) => call.sessionId === sessionA && call.content[0]?.text === 'queued while running',
+      ),
+    )
 
     // B 连接继续受更新与响应约束，不混入 A 的更新。
     expect(clientB.updates.every((notification) => notification.sessionId === sessionB)).toBe(true)
@@ -635,57 +699,221 @@ describe('断开、关闭与审批隔离', () => {
     expect(clientB.updates.some((notification) => notification.sessionId === sessionA)).toBe(false)
 
     harness.desktop.releaseSlow()
+    expect((await promptC).stopReason).toBe('end_turn')
     await harness.desktop.waitForIdle(sessionA)
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20)
-    })
     expect(harness.desktop.cancelCalls).toEqual([])
-    const resumed = await clientC.agent.request('session/resume', {
-      sessionId: sessionA,
+    expect(harness.desktop.agents.get(sessionA)).toBe(agentA)
+    expect(findUpdate(clientC, sessionA, 'agent_message_chunk').at(-1)).toMatchObject({
+      content: { type: 'text', text: 'echo: queued while running' },
+    })
+    expect(clientB.updates.some((notification) => notification.sessionId === sessionA)).toBe(false)
+  })
+
+  it('审批按发起提示的连接归属：其他连接与 Desktop 操作不被代答，归属连接断开后交还 Desktop', async () => {
+    const repo = await makeRepo()
+    const harness = await startBridge()
+    harnesses.push(harness)
+    let answerA: ((outcome: RequestPermissionOutcome) => void) | undefined
+    const clientA = await clientFor(harness, harness.token, {
+      label: 'client-a',
+      permissionAnswer: () =>
+        new Promise<RequestPermissionOutcome>((resolve) => {
+          answerA = resolve
+        }),
+    })
+    const clientB = await clientFor(harness, harness.token, {
+      label: 'client-b',
+      permissionAnswer: { outcome: 'selected', optionId: 'allow-once' },
+    })
+    const { sessionId } = await newSession(clientA, repo.main)
+    await clientB.agent.request('session/resume', { sessionId, cwd: repo.main, mcpServers: [] })
+    harness.desktop.uiApprovalAnswer = 'allowed-once'
+
+    // 没有 ACP 提示归属的审批（即使会话已挂载多个连接）交还 Desktop 审批链。
+    expect(await harness.desktop.runApprovalDirectly(sessionId)).toBe('allowed-once')
+    expect(clientA.permissionRequests).toHaveLength(0)
+    expect(clientB.permissionRequests).toHaveLength(0)
+    expect(harness.desktop.uiApprovalRequests).toHaveLength(1)
+
+    // A 发起的工具回合只向 A 请求权限，B 不会收到或代答。
+    const promptA = clientA.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[tool] owned by a' }],
+    })
+    await waitFor(() => clientA.permissionRequests.length === 1)
+    expect(clientB.permissionRequests).toHaveLength(0)
+    answerA?.({ outcome: 'selected', optionId: 'allow-once' })
+    expect((await promptA).stopReason).toBe('end_turn')
+    expect(harness.desktop.approvalOutcomes.at(-1)).toMatchObject({ outcome: 'allowed-once' })
+    expect(harness.desktop.uiApprovalRequests).toHaveLength(1)
+
+    // B 发起的工具回合只向 B 请求权限，A 不会收到。
+    const promptB = clientB.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[tool] owned by b' }],
+    })
+    await waitFor(() => clientB.permissionRequests.length === 1)
+    expect(clientA.permissionRequests).toHaveLength(1)
+    expect((await promptB).stopReason).toBe('end_turn')
+    expect(harness.desktop.uiApprovalRequests).toHaveLength(1)
+
+    // 归属连接在等待审批时断开：该请求退回 Desktop 审批链，另一连接不会接管。
+    const pendingA = clientA.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[tool] disconnect during approval' }],
+    })
+    pendingA.catch(() => {})
+    await waitFor(() => clientA.permissionRequests.length === 2)
+    expect(clientB.permissionRequests).toHaveLength(1)
+    clientA.socket.destroy()
+    await waitFor(() => harness.desktop.uiApprovalRequests.length === 2)
+    expect(harness.desktop.approvalOutcomes.at(-1)).toMatchObject({ outcome: 'allowed-once' })
+    expect(clientB.permissionRequests).toHaveLength(1)
+    await harness.desktop.waitForIdle(sessionId)
+  })
+})
+
+describe('共享会话与多客户端并发', () => {
+  it('scope shared 可接入运行中的 Desktop 会话并排队 ACP 提示；Desktop 回合审批仍归 Desktop', async () => {
+    const repo = await makeRepo()
+    const desktop = new FakeDesktop()
+    const session = desktop.addSession({ cwd: repo.main, live: true })
+    const harness = await startBridge({ desktop, scope: 'shared' })
+    harnesses.push(harness)
+    const client = await clientFor(harness)
+    await initialize(client)
+    const agent = desktop.agents.get(session.id)
+    expect(agent).toBeDefined()
+    desktop.uiApprovalAnswer = 'allowed-once'
+
+    await desktop.desktopPrompt(session.id, '[slow] desktop work')
+    await waitFor(() => desktop.agents.get(session.id)?.currentRun !== undefined)
+    const listed = await client.agent.request('session/list', {})
+    expect(listed.sessions.map((item) => item.sessionId)).toContain(session.id)
+    const resumed = await client.agent.request('session/resume', {
+      sessionId: session.id,
       cwd: repo.main,
       mcpServers: [],
     })
     expect(resumed.configOptions?.map((option) => option.id)).toEqual(['model', 'reasoning_effort'])
-    const promptC = await clientC.agent.request('session/prompt', {
-      sessionId: sessionA,
-      prompt: [{ type: 'text', text: 'after reconnect' }],
+    expect(desktop.agents.get(session.id)).toBe(agent)
+
+    const acpPrompt = client.agent.request('session/prompt', {
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: '[tool] acp queued' }],
     })
-    expect(promptC.stopReason).toBe('end_turn')
-    expect(findUpdate(clientC, sessionA, 'agent_message_chunk').at(-1)).toMatchObject({
-      content: { type: 'text', text: 'echo: after reconnect' },
-    })
+    await waitFor(() => desktop.promptCalls.length === 2)
+    expect(desktop.agents.get(session.id)?.currentRun?.cancelled).toBe(false)
+    expect(desktop.agents.get(session.id)?.pending.some((item) => item.source.rpcId !== undefined)).toBe(true)
+    desktop.releaseSlow()
+    await waitFor(() => client.permissionRequests.length === 1)
+    expect(desktop.uiApprovalRequests).toHaveLength(0)
+    expect((await acpPrompt).stopReason).toBe('end_turn')
+    expect(desktop.agents.get(session.id)).toBe(agent)
+    const contents = findUpdate(client, session.id, 'agent_message_chunk').map((update) => update.content)
+    expect(contents).toContainEqual({ type: 'text', text: 'echo: [slow] desktop work' })
+    expect(contents).toContainEqual({ type: 'text', text: 'tool outcome: allowed-once' })
+
+    await desktop.desktopPrompt(session.id, '[tool] desktop approval')
+    await waitFor(() => desktop.uiApprovalRequests.length === 1)
+    await desktop.waitForIdle(session.id)
+    expect(desktop.approvalOutcomes.at(-1)).toMatchObject({ outcome: 'allowed-once' })
+    expect(client.permissionRequests).toHaveLength(1)
+    expect(desktop.agents.get(session.id)).toBe(agent)
   })
 
-  it('审批只发给已挂载会话所属连接；未挂载时交还 Desktop 审批链，未知选项不会放行', async () => {
+  it('多个 ACP 客户端共享会话：队列各自结算，取消与关闭只影响自己的提示和挂载', async () => {
     const repo = await makeRepo()
     const harness = await startBridge()
     harnesses.push(harness)
-    let answer: RequestPermissionOutcome = { outcome: 'selected', optionId: 'allow-once' }
-    const client = await clientFor(harness, harness.token, { permissionAnswer: () => answer })
-    const { sessionId } = await newSession(client, repo.main)
-    harness.desktop.uiApprovalAnswer = 'allowed-once'
+    const clientA = await clientFor(harness, harness.token, { label: 'client-a' })
+    const clientB = await clientFor(harness, harness.token, { label: 'client-b' })
+    const { sessionId } = await newSession(clientA, repo.main)
+    await clientB.agent.request('session/resume', { sessionId, cwd: repo.main, mcpServers: [] })
+    const agent = harness.desktop.agents.get(sessionId)
+    expect(agent).toBeDefined()
 
-    // 已挂载：即使没有 ACP prompt 在途，审批也路由到该连接的 request_permission。
-    const attachedOutcome = await harness.desktop.runApprovalDirectly(sessionId)
-    expect(attachedOutcome).toBe('allowed-once')
-    expect(client.permissionRequests).toHaveLength(1)
-    expect(harness.desktop.uiApprovalRequests).toEqual([])
+    const aSlow = clientA.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[slow] a active' }],
+    })
+    await waitFor(() => harness.desktop.agents.get(sessionId)?.currentRun !== undefined)
+    const bQueued = clientB.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[slow] b queued' }],
+    })
+    await waitFor(() => harness.desktop.promptCalls.length === 2)
+    const queuedB = harness.desktop.agents
+      .get(sessionId)
+      ?.pending.find((item) => item.text === '[slow] b queued')
+    expect(queuedB).toBeDefined()
+    await clientB.agent.notify('session/cancel', { sessionId })
+    expect((await bQueued).stopReason).toBe('cancelled')
+    expect(harness.desktop.cancelCalls).toEqual([])
+    expect(harness.desktop.updateQueueCalls.at(-1)).toMatchObject({
+      sessionId,
+      itemId: queuedB?.id,
+      action: { kind: 'remove' },
+    })
+    expect(harness.desktop.agents.get(sessionId)?.status).toBe('running')
 
-    answer = { outcome: 'selected', optionId: 'allow-always' }
-    const unknownOutcome = await harness.desktop.runApprovalDirectly(sessionId)
-    expect(unknownOutcome).toBe('rejected')
-    expect(harness.desktop.uiApprovalRequests).toEqual([])
+    // B 已没有自己的在途提示：再次 cancel 不得停掉 A 正在运行的回合。
+    await clientB.agent.notify('session/cancel', { sessionId })
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30)
+    })
+    expect(harness.desktop.cancelCalls).toEqual([])
+    expect(harness.desktop.agents.get(sessionId)?.currentRun?.cancelled).toBe(false)
+    harness.desktop.releaseSlow()
+    expect((await aSlow).stopReason).toBe('end_turn')
+    await harness.desktop.waitForIdle(sessionId)
+    expect(
+      findUpdate(clientB, sessionId, 'agent_message_chunk').map((update) => update.content),
+    ).toContainEqual({ type: 'text', text: 'echo: [slow] a active' })
 
-    answer = { outcome: 'cancelled' }
-    expect(await harness.desktop.runApprovalDirectly(sessionId)).toBe('cancelled')
+    const aCancel = clientA.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[cancel] a again' }],
+    })
+    await waitFor(() => harness.desktop.agents.get(sessionId)?.currentRun !== undefined)
+    const bSurvives = clientB.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '[slow] b survives' }],
+    })
+    await waitFor(() =>
+      harness.desktop.promptCalls.some((call) => call.content[0]?.text === '[slow] b survives'),
+    )
+    await clientA.agent.notify('session/cancel', { sessionId })
+    expect((await aCancel).stopReason).toBe('cancelled')
+    expect(harness.desktop.cancelCalls).toEqual([sessionId])
+    await waitFor(() => harness.desktop.slowGates.length === 1)
+    harness.desktop.releaseSlow()
+    expect((await bSurvives).stopReason).toBe('end_turn')
+    await harness.desktop.waitForIdle(sessionId)
+    expect(harness.desktop.cancelCalls).toEqual([sessionId])
+    expect(
+      findUpdate(clientA, sessionId, 'agent_message_chunk').map((update) => update.content),
+    ).toContainEqual({ type: 'text', text: 'echo: [slow] b survives' })
 
-    // 未挂载：插件不截获，交还 Desktop UI 审批链（此处模拟允许一次）。
-    await client.agent.request('session/close', { sessionId })
-    harness.desktop.uiApprovalAnswer = 'allowed-once'
-    const detachedOutcome = await harness.desktop.runApprovalDirectly(sessionId)
-    expect(detachedOutcome).toBe('allowed-once')
-    expect(harness.desktop.uiApprovalRequests).toHaveLength(1)
-    expect(client.permissionRequests).toHaveLength(3)
+    const updatesBeforeClose = clientB.updates.filter(
+      (notification) => notification.sessionId === sessionId,
+    ).length
+    await clientB.agent.request('session/close', { sessionId })
+    await expect(
+      clientB.agent.request('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text: 'after close' }],
+      }),
+    ).rejects.toThrow(/not attached to this connection/)
+    const finalA = await clientA.agent.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: 'a after b close' }],
+    })
+    expect(finalA.stopReason).toBe('end_turn')
+    expect(clientB.updates.filter((notification) => notification.sessionId === sessionId).length).toBe(
+      updatesBeforeClose,
+    )
+    await clientA.agent.request('session/close', { sessionId })
   })
 })
 

@@ -4,7 +4,7 @@
 
 它不会启动新的 `dsh --profile acp` 实例，也不会复制 Agent runtime：每条已认证本地连接创建一个独立的官方 SDK ACP server，会话创建、恢复、提示、取消、模型配置与归属都经 Desktop 的 `sessionController`、工作区注册表与宿主审批链完成。
 
-> **安装确认**：本插件尚未安装进任何生产 Desktop，也未重启 Desktop。安装会修改正在使用的 Desktop profile；**必须先得到用户明确确认**后才能在真实 Desktop 中执行安装。本次只在隔离 worktree 内开发并用临时 stateDir + mock 宿主测试。
+> **安装确认**：本次改动未安装进生产 Desktop、未重启 Desktop、未修改生产 Desktop profile。安装会修改正在使用的 Desktop profile；**必须先得到用户明确确认**后才能在真实 Desktop 中执行安装。本次在 `develop` 分支开发并用临时 stateDir + 隔离 mock 宿主测试。
 
 ## 前置条件与兼容性
 
@@ -98,7 +98,7 @@ Dot / Orca 等客户端选择「自定义 ACP agent」或配置 `command`/`args`
     - id: dsh-acp-server
       name: '@weilence/dsh-acp-server'
       config:
-        scope: owned # owned（默认，仅桥接归属会话）或 idle（额外允许空闲 Desktop 会话）
+        scope: owned # owned（默认，仅桥接归属会话）或 shared（显式允许现有 Desktop 会话，含运行中/排队中）
         maxConnections: 8 # 同时活跃的已认证连接上限
         maxFrameBytes: 8388608 # 单帧/单行字节上限（默认 8 MiB）
         handshakeTimeoutMs: 5000
@@ -109,39 +109,41 @@ Dot / Orca 等客户端选择「自定义 ACP agent」或配置 `command`/`args`
 
 `scope` 的语义：
 
-- `owned`（默认）：`session/list` 与 `session/resume` 只涉及本桥接通过 `session/new` 创建或在 `idle` 下接管过的会话（记录在 `owned.json`）。其他 Desktop 会话不可见、不可恢复。
-- `idle`：额外允许列出和恢复**空闲**的现有 Desktop 会话；正在运行、排队、有待审批输入、或已挂载其他 ACP 连接的会话一律明确 busy 拒绝，不提供 active session 接管。接管成功的会话会写入桥接归属记录；不会修改 Desktop 工作区、会话日志或设置。
+- `owned`（默认）：`session/list` 与 `session/resume` 只涉及本桥接通过 `session/new` 创建或在 `shared` 下接管过的会话（记录在 `owned.json`）。其他 Desktop 会话不可见、不可恢复。
+- `shared`：显式允许列出和接入现有 Desktop 会话，包括正在运行、排队、待审批输入或已挂载其他 ACP 连接的会话。接入使用宿主现有 live Agent，不创建第二个 Agent；接入成功的会话会写入桥接归属记录；不会修改 Desktop 工作区、会话日志或设置。
+- 两种 scope 都不再因会话忙碌或已挂载而拒绝，多个 ACP 连接与 Desktop 可同时观察/接入同一会话并排队提示。默认仍为 `owned`，不会隐式放宽到现有 Desktop 会话；旧 `scope: 'idle'` 已移除并会启动报错，需要共享时请显式配置 `shared`。
 
 ## 功能支持矩阵
 
-| ACP v1 能力                                                          | 状态         | 说明                                                                                                                                                                                                                 |
-| -------------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                                                         | ✅           | 协议版本 1；`agentCapabilities.sessionCapabilities = { list, resume, close }`；`loadSession` 未声明；`promptCapabilities.image/audio/embeddedContext = false`；`mcpCapabilities.http/sse = false`；`authMethods: []` |
-| `authenticate`                                                       | ✅（no-op）  | 仅协议兼容；本地服务认证由传输握手令牌完成                                                                                                                                                                           |
-| `session/new`                                                        | ✅           | 经 `sessionController.create`；cwd 必须是已存在绝对目录；按已有工作区主目录/附加资源归组，未知目录不新建工作区；启动时返回 `configOptions`                                                                           |
-| `session/list`                                                       | ✅           | 经 `sessionController.list` 被动读取；分页游标、cwd 过滤；排除 subagent、已挂载会话；`owned` 默认只看归属，`idle` 额外列出空闲 Desktop 会话                                                                          |
-| `session/resume`                                                     | ✅（受控）   | 归属/空闲 scope 规则；cwd 必须匹配记录；运行/排队/待输入/已挂载返回 busy；不创建第二个 Agent；返回 `configOptions`                                                                                                   |
-| `session/prompt`                                                     | ✅（文本）   | 接受 text 与 `resource_link`（转带标记文本，对齐官方）；拒绝空提示、图片、音频、嵌入资源；同一会话只允许一条桥接在途提示；`mode: 'queue'`；返回 `stopReason`                                                         |
-| `session/update`                                                     | ✅（部分）   | `agent_thought_chunk`、`agent_message_chunk`、`tool_call`、`tool_call_update`（文本内容）；不发送图片内容、`usage_update`、`plan` 或 `config_option_update` 推送                                                     |
-| `session/cancel`                                                     | ✅（受控）   | 只取消本桥接在该会话的在途 prompt；无 ACP prompt 时忽略，不取消 Desktop 用户任务                                                                                                                                     |
-| `session/close`                                                      | ✅（仅解绑） | prompt 在途时返回 busy；否则只解除本连接挂载，不关闭/删除 Desktop 会话或 Agent                                                                                                                                       |
-| `session/set_config_option`                                          | ✅           | `model` 与 `reasoning_effort` select；经官方逻辑移植实现，修改作用于该会话 Agent 的下一次模型选择；非法选项返回 invalidParams                                                                                        |
-| 一次性审批                                                           | ✅           | `approval/request` 转发为 `session/request_permission`（仅 `allow-once` / `reject-once`）；只精确放行 `allow-once`，未知选项拒绝/取消，不自动接受；未挂载交还 Desktop 审批链，无 answerer fail closed                |
-| 工作区归组                                                           | ✅           | 主目录命中 `create({ workspaceId })`；附加资源命中 `create({ cwd })` + `workspace.attachSession`；不新增/改名/删除工作区                                                                                             |
-| `session/load`、`session/delete`、`session/fork`、`session/set_mode` | ❌           | 未实现也未 advertise；调用返回方法错误                                                                                                                                                                               |
-| 图片/音频/嵌入资源提示、MCP 服务器、`additionalDirectories`          | ❌           | 明确 capability=false 并拒绝非空请求                                                                                                                                                                                 |
-| ACP 之外扩展方法、文件/终端/凭据 RPC、HTTP/TCP 接口                  | ❌           | 不注册、不监听；仅本机命名管道/UDS + 随机令牌                                                                                                                                                                        |
-| 多连接/请求隔离                                                      | ✅           | 每连接独立 `AgentApp`/JSON-RPC 状态；同一会话同时只挂载一条 ACP 连接；断开只清理本连接 ACP 资源                                                                                                                      |
+| ACP v1 能力                                                          | 状态         | 说明                                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                                                         | ✅           | 协议版本 1；`agentCapabilities.sessionCapabilities = { list, resume, close }`；`loadSession` 未声明；`promptCapabilities.image/audio/embeddedContext = false`；`mcpCapabilities.http/sse = false`；`authMethods: []`                                            |
+| `authenticate`                                                       | ✅（no-op）  | 仅协议兼容；本地服务认证由传输握手令牌完成                                                                                                                                                                                                                      |
+| `session/new`                                                        | ✅           | 经 `sessionController.create`；cwd 必须是已存在绝对目录；按已有工作区主目录/附加资源归组，未知目录不新建工作区；启动时返回 `configOptions`                                                                                                                      |
+| `session/list`                                                       | ✅           | 经 `sessionController.list` 被动读取；分页游标、cwd 过滤；包含已挂载会话、排除 subagent；`owned` 默认只看归属，`shared` 额外列出运行中/排队/空闲的现有 Desktop 会话                                                                                             |
+| `session/resume`                                                     | ✅（共享）   | `owned`/`shared` scope 规则；cwd 必须匹配记录；会话运行/排队/待审批/已挂载均可接入；多个连接可同时挂载同一会话；复用宿主 Agent，不创建第二个；返回 `configOptions`                                                                                              |
+| `session/prompt`                                                     | ✅（文本）   | 接受 text 与 `resource_link`（转带标记文本，对齐官方）；拒绝空提示、图片、音频、嵌入资源；同一会话可排队多条（可跨连接）提示，每条只等待自己 `rpcId` 对应回合；`mode: 'queue'`；返回 `stopReason`                                                               |
+| `session/update`                                                     | ✅（部分）   | `agent_thought_chunk`、`agent_message_chunk`、`tool_call`、`tool_call_update`（文本内容）；不发送图片内容、`usage_update`、`plan` 或 `config_option_update` 推送                                                                                                |
+| `session/cancel`                                                     | ✅（精确）   | 只取消本连接拥有的提示：已认领的活跃回合仅在归属匹配时调用宿主 cancel；未认领队列项用 `updateQueue` 精确移除自己的项；无本连接 pending 时忽略，不影响 Desktop/其他客户端                                                                                        |
+| `session/close`                                                      | ✅（仅解绑） | 仅本连接在该会话有在途 prompt 时返回 busy；否则只解除本连接挂载，不影响其他连接，也不关闭/删除 Desktop 会话或 Agent                                                                                                                                             |
+| `session/set_config_option`                                          | ✅           | `model` 与 `reasoning_effort` select；经官方逻辑移植实现，修改作用于该会话 Agent 的下一次模型选择；非法选项返回 invalidParams                                                                                                                                   |
+| 一次性审批                                                           | ✅           | `approval/request` 仅对归属某个存活 ACP 提示回合的请求转发为 `session/request_permission`（仅 `allow-once` / `reject-once`）；只精确放行 `allow-once`，未知选项拒绝/取消，不自动接受；Desktop/其他客户端/无法归属的审批交还 Desktop 链，无 answerer fail closed |
+| 工作区归组                                                           | ✅           | 主目录命中 `create({ workspaceId })`；附加资源命中 `create({ cwd })` + `workspace.attachSession`；不新增/改名/删除工作区                                                                                                                                        |
+| `session/load`、`session/delete`、`session/fork`、`session/set_mode` | ❌           | 未实现也未 advertise；调用返回方法错误                                                                                                                                                                                                                          |
+| 图片/音频/嵌入资源提示、MCP 服务器、`additionalDirectories`          | ❌           | 明确 capability=false 并拒绝非空请求                                                                                                                                                                                                                            |
+| ACP 之外扩展方法、文件/终端/凭据 RPC、HTTP/TCP 接口                  | ❌           | 不注册、不监听；仅本机命名管道/UDS + 随机令牌                                                                                                                                                                                                                   |
+| 多连接/请求隔离                                                      | ✅           | 每连接独立 `AgentApp`/JSON-RPC 状态与输出队列；同一会话可同时挂载多个 ACP 连接并与 Desktop 共享；断开只清理本连接 ACP 资源；更新按会话广播，完成/审批/取消按提示归属连接                                                                                        |
 
 ## 行为边界与已知限制
 
-- **不接管运行中的 Desktop 会话**：active/running/queued/已挂载会话在 `resume` 时明确返回 busy/unsupported。先支持安全新建与空闲会话继续；运行中接管需 Desktop 宿主提供更强的协作原语，本插件不绕过所有权/写入锁。
-- **共享会话与并发**：Bridge 创建的会话是真实 Desktop 会话，Desktop UI 可能同时打开它。Desktop 用户仍可向同一 Agent 发消息，ACP 客户端会看到该已挂载会话的后续已提交更新；本插件只保证自己的单条 prompt 关联、只取消自己的在途提示，不在断开或 close 时关闭/取消 Desktop 工作。需要独占请配合客户端/Desktop 使用习惯。
-- **断开不取消任务**：客户端连接断开时，其 ACP 在途 prompt 的响应被本地结算取消，但 Desktop 中已入队/运行的 Agent 工作不会调用 `sessionController.cancel`，会继续运行并可在空闲后由后续连接恢复。`session/close` 仅解绑；只有显式 `session/cancel` 才请求宿主取消本桥接已认领的在途回合。
+- **显式共享，默认受限**：默认 `owned` 只开放桥接归属会话；要接入现有 Desktop 会话（包括运行中/排队中）必须显式配置 `scope: 'shared'`。旧 `idle` 不会静默变成共享范围，而是明确报错。
+- **共享会话与并发**：Bridge 会话是真实 Desktop 会话，Desktop UI 与多个 ACP 客户端可同时接入同一会话并排队提示；接入复用宿主 live Agent，不创建第二条运行路径。会话更新按会话广播给所有已挂载连接（共享观察），但每条 prompt 的响应、权限请求与取消只归属发起连接。宿主没有按连接隔离同一会话消息视图的 API；需要独占编辑体验时请在客户端/Desktop 侧协调。
+- **断开不取消任务**：客户端连接断开时，该连接 pending 的响应被本地结算取消，但宿主中已入队/运行的 Agent 工作不会调用 `sessionController.cancel`，会继续运行并可由其他已挂载连接观察。`session/close` 仅解除本连接挂载；只有显式 `session/cancel` 才请求取消本连接自己的活跃回合或移除自己的排队项。
+- **宿主 API 限制与安全替代**：`sessionController.cancel({ sessionId })` 没有 turn/请求选择器，只能取消当前活跃回合且保留 inbox；`approval/request` 本身不带 turn/会话号。本桥接用 `agent/inbox/claimed` 的 `rpcId`+回合号、`tool/call` 的 `callId`+回合号与 `session/event` 精确归属；归属不明确时不取消宿主、不向猜测的连接请求审批，而是等待自己的回合或交还 Desktop 审批链。取消排队项需要可定位的 `itemId`（来自 inbox 事件或 `state.queue` 的 `rpcId`）；若定位不到，取消会延迟到该提示被认领后只取消自己的回合，可能短暂开始执行。宿主取消在回合未开步时可能把已认领消息退回队列，本桥接会移除被取消提示退回的项以避免重跑（尽力而为）。
 - **文本范围**：不读取附件存储，因此不输出 assistant/tool 中的图片块；不声明图片输入；不发送 usage 更新。
 - **配置**：不覆盖部署级默认模型/预设，使用 Desktop 已有的 `sessionController.create` 默认策略；`session/set_config_option` 修改 Agent 当前会话选择。
 - **传输**：Windows 命名管道由 libuv 使用默认安全描述符创建，安全边界依赖随机管道名 + 256-bit 令牌 + `state.json` 0600/用户目录权限（未额外注入自定义 Windows DACL）；POSIX UDS 额外 `chmod 0600`、目录 `0700`。无认证连接/错误令牌/超限帧/超额连接都会被拒绝并关闭。
-- **测试范围**：本次只在 Windows 上用隔离 mock Desktop（不调用真实模型）+ 真实匹配 SDK + 真实本地管道/子进程代理验证；未安装生产 Desktop、未重启、未在 Linux/macOS runner 实际监听 UDS、未做第三方客户端 UI 级验证。详见 [docs/tests.md](docs/tests.md)。
+- **测试范围**：本次只在 Windows 上用隔离 mock Desktop（不调用真实模型）+ 真实匹配 SDK + 真实本地管道/子进程代理验证，覆盖 Desktop/ACP 同时共享、多个 ACP 客户端、运行中/排队会话、取消/审批/关闭/断开隔离；未安装生产 Desktop、未重启、未在 Linux/macOS runner 实际监听 UDS、未做第三方客户端 UI 级验证。详见 [docs/tests.md](docs/tests.md)。
 - **Linux/macOS**：代码路径支持 UDS（路径过长回退 tmpdir），但当前环境只执行了平台分支单测；生产使用前应在目标平台按 [docs/tests.md](docs/tests.md) 跑集成测试。
 
 ## 文档

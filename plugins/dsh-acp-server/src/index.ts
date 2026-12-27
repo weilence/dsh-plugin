@@ -31,8 +31,8 @@ export const inject = [
 ]
 
 export interface Config {
-  /** 可读取/接管的会话范围；缺省 owned，只包含本桥接创建或接管过的会话。 */
-  scope?: 'owned' | 'idle'
+  /** 可读取/接入的会话范围；缺省 owned 只包含本桥接创建或接管过的会话，shared 显式允许现有 Desktop 会话。 */
+  scope?: 'owned' | 'shared'
   /** 桥接状态目录（令牌、会话归属、endpoint）；缺省 `$DSH_HOME/dsh-acp-server`。 */
   stateDir?: string
   /** 同时活跃的已认证 ACP 连接上限。 */
@@ -48,7 +48,7 @@ export interface Config {
 }
 
 interface ResolvedConfig {
-  scope: 'owned' | 'idle'
+  scope: 'owned' | 'shared'
   stateDir: string
   maxConnections: number
   maxFrameBytes: number
@@ -67,8 +67,11 @@ function positiveInteger(value: number | undefined, fallback: number, field: str
 
 function resolveConfig(config: Config): ResolvedConfig {
   const scope = config.scope ?? 'owned'
-  if (scope !== 'owned' && scope !== 'idle') {
-    throw new Error('dsh-acp-server: scope 只能是 "owned" 或 "idle"')
+  if (scope !== 'owned' && scope !== 'shared') {
+    if (scope === 'idle') {
+      throw new Error('dsh-acp-server: scope "idle" 已移除；显式共享现有 Desktop 会话请设置 "shared"')
+    }
+    throw new Error('dsh-acp-server: scope 只能是 "owned" 或 "shared"')
   }
   if (
     config.stateDir !== undefined &&

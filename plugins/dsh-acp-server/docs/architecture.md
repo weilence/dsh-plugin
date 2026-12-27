@@ -37,7 +37,7 @@
 ## 适配器结构
 
 - `src/index.ts`：Cordis `apply`，配置校验、状态协调器与监听器生命周期；插件卸载只清理桥接资源与 endpoint，不触碰 Desktop 会话/Agent。
-- `src/adapter.ts`：`AcpBridge`。每个已认证连接创建 `AgentApp` 与连接状态；维护桥接归属集合、每会话挂载关系、每会话输出队列、pending prompt、模型控制缓存；注册/清理宿主事件监听。
+- `src/adapter.ts`：`AcpBridge`。每个已认证连接创建 `AgentApp` 与连接状态；维护桥接归属集合、每会话多连接挂载关系、每连接会话输出队列、按 `requestId`/回合归属的 pending prompt、模型控制缓存；注册/清理宿主事件监听。
 - `src/model-control.ts`：模型与推理档位的 ACP `set_config_option` 实现。
 - `src/protocol.ts`：提示内容收窄、更新投影、停止原因、列表游标、目录比较与 cwd 校验。
 - `src/transport.ts`：`LocalAcpServer`，本地端点监听、认证握手、帧/连接/写超时限制与 Web Stream 适配。
@@ -55,19 +55,19 @@
 
 ### 确认恢复（session/resume）
 
-顺序固定：参数校验 → 是否已挂载其他 ACP 连接（busy）→ scope 归属（owned 默认拒绝未归属；idle 允许未归属）→ `sessionPersistence.stat` 或 live header 存在、非 subagent、cwd 匹配 → `sessionController.state` 检查 `running`、`queue`、`pendingInput` → `resolveAgent`（由宿主负责 writer 锁/子代理所有权/预设策略）→ 配置选项 → 写入归属并挂载。任一步失败都不建立挂载、不改变 Desktop 会话。
+顺序固定：参数校验 → scope 归属（owned 默认拒绝未归属；显式 shared 允许未归属现有会话）→ `sessionPersistence.stat` 或 live header 存在、非 subagent、cwd 匹配 → `resolveAgent`（由宿主负责 writer 锁/子代理所有权/预设策略，已有 live Agent 直接复用）→ 配置选项 → 写入归属并挂载。不再检查 `running`/`queue`/`pendingInput`，也不再因已挂载其他 ACP 连接而拒绝；同一会话允许多个连接同时挂载。任一步失败都不建立挂载、不改变 Desktop 会话。
 
 ### 列表（session/list）
 
-读取 `sessionController.list()` 的被动摘要，过滤 subagent、无绝对 cwd、当前已挂载到 ACP 的会话；`owned` scope 只保留归属集合，`idle` scope 额外保留非运行中的未归属会话。按 `updatedAt` 降序、sessionId UTF-8 字节升序排序，使用 keyset cursor 分页（默认每页 100，配置可调）。列表读取不激活冷会话。
+读取 `sessionController.list()` 的被动摘要，过滤 subagent、无绝对 cwd；`owned` scope 只保留归属集合，显式 `shared` scope 额外保留所有未归属现有会话（包括运行中、排队中、待审批和已挂载会话）。按 `updatedAt` 降序、sessionId UTF-8 字节升序排序，使用 keyset cursor 分页（默认每页 100，配置可调）。列表读取不激活冷会话。
 
 ### 提示与更新（session/prompt）
 
 - 入参只接受文本与 `resource_link`（按官方规则变为带 `[resource_link ...]` 标记的文本）；空/仅空白、图片、音频、嵌入资源在入队前拒绝。
-- 生成新的 `requestId`，建立 pending（每会话最多一条）；调用 `sessionController.prompt({ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)`。请求接受后等待 `agent/inbox/claimed` 中同 `rpcId` 的消息确定 turn，再等该 turn 的 `turn/end`。
-- `session/event` 持续把已提交的 assistant/tool 事件投影为标准 `session/update` 通知，按 `outputTail` 串行发送；返回 prompt 响应前等待前面所有更新发送完毕，保证通知与响应顺序。`agent/error` 在无匹配 `turn/end` 时把 prompt 以内部错误拒绝；`turn/end` 的 `error` 也映射为错误响应，其余按官方 `turnEndToStopReason` 映射。
-- `session/cancel` 仅作用于本连接拥有的 pending prompt；已认领 turn 时调用 `sessionController.cancel` 并等待该 turn 结束（有 cancelRequested 时返回 `cancelled`）；尚未认领时不立即取消宿主其它回合，待该提示被认领后才取消。没有本桥接 prompt 时忽略 cancel，避免外部客户端停掉 Desktop 用户正在运行的工作。
-- 连接断开/令牌轮换/停用：pending 本地结算为 cancelled，不调用宿主 cancel；挂载解除，不在途/排队中的工作继续留在 Desktop（文档明确）。
+- 生成新的 `requestId`，为每次请求建立独立 pending（同一会话可有多条）；调用 `sessionController.prompt({ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)`。请求接受后等待 `agent/inbox/claimed` 中同 `rpcId` 的消息确定 turn，再等该 turn 的 `turn/end`。
+- `session/event` 持续把已提交的 assistant/tool 事件投影为标准 `session/update` 通知，广播给该会话所有已挂载连接，每条连接按自己的会话输出队列串行发送；返回 prompt 响应前等待该连接前面所有更新发送完毕，保证通知与响应顺序。`agent/error` 只拒绝匹配其 turn 与 Agent 实例的 pending；`turn/end` 的 `error` 也映射为错误响应，其余按官方 `turnEndToStopReason` 映射。
+- `session/cancel` 仅作用于本连接拥有的 pending prompt。已认领 turn 且仍为当前活跃回合并属于该 pending 时才调用 `sessionController.cancel` 并等待该 turn 结束（有 cancelRequested 时返回 `cancelled`）；尚未认领时通过 `updateQueue` 精确移除自己的队列项，不取消宿主其它回合。无法安全定位队列项时保留取消意图，待该提示被认领后才取消自己的回合；没有本连接 pending 时忽略 cancel，避免外部客户端停掉 Desktop 或其他客户端的任务。
+- 连接断开/令牌轮换/停用：该连接的 pending 本地结算为 cancelled，不调用宿主 cancel；仅解除该连接的挂载，不在途/排队中的工作继续留在宿主（文档明确）。
 
 ### 配置（session/set_config_option）
 
@@ -75,23 +75,25 @@
 
 ### 关闭（session/close）与断开
 
-- `session/close`：要求当前连接已挂载；若该会话有在途 prompt 返回 busy（不隐式取消、不制造并发 close/prompt 竞争）；否则仅解除挂载，不关闭/删除 Desktop 会话与 Agent，不改写任何宿主日志。
-- 连接关闭（socket EOF/错误/服务关闭/轮换/停用）：清理该连接的挂载与 pending，关闭 SDK 连接；保留 `owned.json` 归属记录，允许之后重新 resume（若仍有 Desktop 工作运行，resume 会按 busy 拒绝直到空闲）。
+- `session/close`：要求当前连接已挂载；若**该连接**在该会话有在途 prompt 返回 busy（不隐式取消、不制造并发 close/prompt 竞争）；否则仅解除该连接挂载，不影响其他连接、不关闭/删除 Desktop 会话与 Agent，不改写任何宿主日志。
+- 连接关闭（socket EOF/错误/服务关闭/轮换/停用）：清理该连接的挂载与 pending，关闭 SDK 连接；保留 `owned.json` 归属记录，允许任意后续连接随时 resume（包括会话仍在运行/排队时）。
 
 ## 审批与权限
 
-`approval/request` 是宿主 `ApprovalService` 的 waterfall 事件；本插件用 `{ prepend: true }` 注册监听。监听只在以下条件全部满足时向 ACP 客户端发 `session/request_permission`：
+`approval/request` 是宿主 `ApprovalService` 的 waterfall 事件；本插件用 `{ prepend: true }` 注册监听。监听只在以下条件全部满足时向提示发起连接的 ACP 客户端发 `session/request_permission`：
 
-- 请求的 `agent.session.id` 有已挂载的 ACP 连接且连接未关闭；
+- 请求的 `agent.session.id` 属于本桥接追踪的会话，审批请求来自该会话当前跟踪的 `tool/call` 回合归属；
+- 该回合属于仍存活且已挂载的 ACP prompt（`rpcId` 与回合号绑定），且发起连接未关闭；
 - `ctx.agents.get(agent.id) === request.agent`（确认仍是宿主当前同一 Agent）；
 - `request.callId` 存在（ACP permission 需要 toolCallId）。
 
-发送前等待该会话 `outputTail`（确保工具调用更新已发出）。选项只有 `allow-once`（`allow_once`）与 `reject-once`（`reject_once`）；响应仅当 `outcome` 为 selected 且 `optionId === 'allow-once'` 才返回 `allowed-once`，selected 其他值一律 `rejected`，`cancelled` 映射 `cancelled`。请求失败且未中止时调用 `next()` 交还 Desktop 审批链；如果 signal 已中止返回 `cancelled`；宿主无 answerer 时自然 fail closed。未挂载会话永远 `next()`，不会自动批准或绕过 `approval/policy` 的 `never`/`ask` 规则。外部客户端只能对宿主已经决定要问的请求作答，且只获得一次性授权。
+发送前等待该提示发起连接的 `outputTail`（确保工具调用更新已发出）。选项只有 `allow-once`（`allow_once`）与 `reject-once`（`reject_once`）；响应仅当 `outcome` 为 selected 且 `optionId === 'allow-once'` 才返回 `allowed-once`，selected 其他值一律 `rejected`，`cancelled` 映射 `cancelled`。请求失败且未中止时调用 `next()` 交还 Desktop 审批链；如果 signal 已中止返回 `cancelled`；宿主无 answerer 时自然 fail closed。没有 ACP prompt 归属的审批（包括 Desktop 用户发起的回合、子代理审批、无法从 `tool/call` 定位回合的请求）永远 `next()`，不会自动批准或绕过 `approval/policy` 的 `never`/`ask` 规则。外部客户端只能对宿主已经决定要问且归属自己的请求作答，且只获得一次性授权。
 
 ## 并发、隔离与资源限制
 
-- 每连接独立 `AgentApp`、`AgentConnection` 与 JSON-RPC 请求表；请求 id 不会跨连接共享。同一会话同一时刻最多挂载一个连接；重复 resume 明确 busy。
-- 每会话一个 `outputTail` Promise 链，更新通知与 prompt 终态按提交顺序发送；连接关闭后队列惰性跳过，不向新连接泄漏旧连接的更新。
+- 每连接独立 `AgentApp`、`AgentConnection` 与 JSON-RPC 请求表；请求 id 不会跨连接共享。同一会话可同时挂载多个连接；重复 resume 幂等返回配置。
+- 每连接每会话一条输出 Promise 链，更新通知与 prompt 终态按提交顺序发送，连接关闭后惰性跳过，慢/断开客户端不阻塞其他客户端。
+- 每次 prompt 独立 pending（`requestId` → `rpcId` → 回合号）；每个回合只绑定发起它的连接，其他连接不会收到该 prompt 的响应、权限请求或取消。
 - 传输层：单连接握手超时（默认 5s）、握手行上限 16 KiB、单帧上限默认 8 MiB、连接数上限默认 8（超出返回 busy）、单次 socket 写入超时默认 30s（挂死客户端会被销毁）；写入等待 Node 回调/反压，UDS/命名管道仅在本地创建；不允许 0.0.0.0 或 TCP 监听。
 - 状态目录 0700、`state.json`/`owned.json`/UDS socket 0600（POSIX，Windows 走用户目录 ACL 与 libuv 命名管道默认描述符）；令牌只存在状态文件与内存。Windows 命名管道没有显式自定义 DACL，实际边界依赖随机管道名 + 256-bit 令牌 + 用户目录权限，详见 transport 文档。
 
@@ -99,7 +101,9 @@
 
 - 官方 `apply` 的 `AcpSession` 自行拥有 Agent 并在连接结束时 dispose/cancel；本插件只使用 Desktop 的 `sessionController`，连接断开不触碰 Agent。这是刻意的安全语义差异。
 - 官方支持 MCP 挂载、图片提示/输出、附件持久化、usage_update、config_option_update 推送、active session 拒绝之外的官方 `list` 规则；本插件 MVP 不支持这些扩展（详见 README 支持矩阵），只保证文本会话、模型/推理配置、工具更新、一次性审批与关闭/断开语义。
-- 本插件默认只读写桥接归属集合；Desktop 中已有会话只有显式 `scope: 'idle'` 才能被列出/恢复，且仍要求空闲；运行中的 Desktop 会话接管返回 busy，不提供 active takeover。
-- 如果 Desktop UI 与 ACP 同时打开同一桥接归属会话，Desktop 用户仍可向同一 Agent 发送提示，ACP 侧会收到该会话的已提交更新（共享会话语义）；本插件只保证自己的单条 ACP prompt 关联、cancel 只针对自己的提示、close 不关闭宿主资源。若需要完全独占，请在客户端侧配合同步或关闭 Desktop 侧编辑。
+- 本插件默认只读写桥接归属集合；Desktop 中已有会话只有显式 `scope: 'shared'` 才能被列出/接入，旧 `idle` 配置被移除并显式报错。两种 scope 都允许接入运行中/排队中的已授权会话与多连接共享，都不复制 Agent。
+- Desktop UI 与多个 ACP 连接可同时观察同一会话；更新按会话广播，因此所有已挂载客户端都会看到该会话后续提交的 assistant/tool 更新。prompt 完成、权限审批与取消仍按提示发起连接精确归属；需要独占编辑体验时应在客户端/Desktop 侧协调，宿主没有按连接隔离同一会话消息视图的 API。
+- 宿主 API 限制：`sessionController.cancel({ sessionId })` 没有 turn/请求选择器，只能取消该会话当前活跃回合且 `keepInbox` 保留排队项；本桥接因此只在跟踪到活跃回合属于自身 pending 时调用它，排队提示改用 `updateQueue({ itemId, action: 'remove' })` 精确删除自己的队列项。若队列项无法通过 `rpcId`/`messageId` 定位，则不调用宿主 cancel，保留取消意图并等待认领后再只取消自己的回合（可能短暂开始执行）。宿主 `cancel` 在回合尚未进入 `step/start` 时可能把已认领消息退回 inbox；本桥接会移除被取消提示退回的队列项以避免重跑，但这是基于当前 0.4.0-rc.1 宿主语义的尽力而为。
+- `approval/request` 本身不带 turn/会话号；本桥接只能先由 `session/event` 的 `tool/call` 建立 `callId → turn` 映射，再由 `agent/inbox/claimed` 建立 `turn → prompt/连接` 归属。缺少 `callId`、缺少映射或归属不明确时只能交还 Desktop 审批链，不会猜测或广播给其他连接。
 - 兼容风险：未来 DSH 平台若改动 `sessionController` 方法签名、`SessionSummary`/`SessionState` 字段、`approval/request` 事件结构、`SessionEvent` 的 assistant/tool 数据形状或 `@agentclientprotocol/sdk` 协议版本，需要同步调整 `adapter.ts`/`protocol.ts` 并更新 catalog 的 0.4.0-rc.1 版本；发布版 `dsh-acp` 的 `.ts` 源码不保证可作为运行时入口。
 - 本次只在 Windows 上的隔离 mock 宿主与真实本地传输/真实 SDK 做过测试；没有把插件安装进运行中的 Desktop，没有使用真实模型，也没有在 Linux/macOS runner 上实际监听 UDS（该路径有纯函数与平台分支测试）。

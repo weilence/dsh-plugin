@@ -21,7 +21,7 @@ export async function makeTempDir(prefix = 'dsh-acp-it-'): Promise<string> {
 
 export async function startBridge(
   options: {
-    scope?: 'owned' | 'idle'
+    scope?: 'owned' | 'shared'
     maxFrameBytes?: number
     maxConnections?: number
     handshakeTimeoutMs?: number

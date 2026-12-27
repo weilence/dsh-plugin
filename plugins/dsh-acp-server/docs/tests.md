@@ -27,17 +27,18 @@ pnpm --filter @weilence/dsh-acp-server test:integration
   - `initialize` 能力字段如实、`session/load`/`session/delete` 返回方法错误、非空 mcpServers/additionalDirectories 拒绝、非绝对 cwd 拒绝且不创建会话；
   - `session/new` 主目录命中工作区 id、附加资源 attachSession、未知目录只用 cwd 且不新建工作区、configOptions 内容；
   - `session/set_config_option` 模型/推理切换、非法值拒绝、未挂载会话拒绝；
-  - prompt 思考/文本实时 update、tool_call → request_permission（仅 allow-once/reject-once）→ tool_call_update 顺序与结果、unknown/reject 选项不放行、空/不支持内容拒绝、并发 prompt 拒绝、进行中 close busy；
-  - `session/cancel` 只取消本桥接在途 prompt，无在途 prompt 不调用宿主 cancel；
-  - `session/list` 分页游标、cwd 过滤、排除已挂载/subagent/未归属（owned scope），默认 owned 只恢复归属会话，`scope: 'idle'` 可列出/恢复空闲 Desktop 会话但拒绝运行/排队/子会话/错误 cwd；
-  - 两连接并发：A 断开不取消其运行中的宿主 prompt、不关闭会话/Agent、不关闭 Desktop；B 继续收自己的更新且不混入 A；A 空闲后 C 可重新恢复并继续 prompt；
-  - 审批路由：已挂载走 ACP 权限请求（allow/reject/cancel，未知选项拒绝），未挂载交还 Desktop UI 审批链；
+  - prompt 思考/文本实时 update、tool_call → request_permission（仅 allow-once/reject-once）→ tool_call_update 顺序与结果、unknown/reject 选项不放行、空/不支持内容拒绝；同一会话可排队多条提示、本连接在途时 close busy、空闲时 close 解绑；
+  - `session/cancel` 只取消自己已认领的活跃回合；无本连接 pending 时忽略，不取消宿主 Desktop 任务；
+  - `session/list` 分页游标、cwd 过滤、包含已挂载会话、排除 subagent/未归属（owned scope），默认 owned 只恢复归属会话；`scope: 'shared'` 可列出/接入运行中、排队中、空闲现有 Desktop 会话，子会话与错误 cwd 仍拒绝；旧 `scope: 'idle'` 显式报错；
+  - 多连接与断开：同一归属会话可被多个客户端同时 resume/挂载；A 断开不取消其运行中的宿主 prompt、不关闭会话/Agent、不关闭 Desktop；C 可在运行中接入并排队提示；B 只收自己会话的更新、不混入 A；审批归属连接断开后退回 Desktop 审批链；
+  - 多客户端共享：同一会话 A 的慢回合运行中 B 排队提示，B 取消队列项只调用 `updateQueue` 不取消 A；A 取消自己的活跃回合时 B 的排队提示继续运行；B close 只解除 B 挂载、不再收会话更新；更新按会话共享给已挂载连接；
+  - Desktop/ACP 共享：Desktop 运行中的会话可被列出/resume 并排队 ACP 提示，复用同一 Agent；Desktop 回合的工具审批交还 Desktop UI，ACP 提示回合的审批只发给发起连接；
   - 令牌轮换断开现有连接并拒绝旧令牌；停用关闭监听与连接并清空 endpoint；启用后可重新连接（状态轮询与实时认证路径）。
 - `proxy.test.ts`：真实构建的 `lib/proxy.js` 子进程：stdout 全部为合法 JSON-RPC 2.0 ACP 帧、initialize/session/new/session/prompt 端到端、令牌不出现在 stdout/stderr；CLI status/rotate/disable/enable 不输出令牌，停用后 proxy 退出 1 且 stdout 为空，状态文件缺失显式失败。
 
 ## 未在本次环境验证
 
-- 未把插件安装进运行中的 Desktop，未重启 Desktop，未调用真实模型；因此 Desktop 真实 `sessionController`、Desktop UI 审批链、真实工作区注册表与持久化后端的行为由契约类型 + mock 宿主覆盖，真正的桌面端到端需用户确认安装后在隔离 profile 验证。
+- 未把插件安装进运行中的 Desktop，未重启 Desktop，未调用真实模型；因此 Desktop 真实 `sessionController`、Desktop UI 审批链、真实工作区注册表与持久化后端的行为由契约类型 + mock 宿主覆盖，真正的桌面端到端需用户确认安装后在隔离 profile 验证。真实宿主取消时“已认领未开步消息退回 inbox”的竞态只用 fake 的等价队列/丢弃事件模拟，未在真实 Desktop 上验证。
 - 当前环境为 Windows：实际跑过的是命名管道实现；POSIX UDS 路径通过平台分支单测与 `chmod` 条件单测覆盖，未在 Linux/macOS runner 上实际监听。
 - 未对第三方客户端（Dot/Orca/Zed 等）做 UI 级连接测试；只通过匹配版本的官方 SDK 客户端与真实 stdio 代理完成协议级 smoke test。
-- 主动接管运行中的 Desktop 会话、多 ACP 客户端共享同一会话的并发编辑、图片/音频/嵌入资源、MCP 服务器挂载、usage_update 与 config_option_update 推送未实现或按 busy/不支持拒绝，见 README 支持矩阵。
+- 图片/音频/嵌入资源、MCP 服务器挂载、usage_update 与 config_option_update 推送未实现或按不支持拒绝；共享会话的更新按会话广播，不做按连接的内容隔离，见 README 支持矩阵。

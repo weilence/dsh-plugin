@@ -34,7 +34,7 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller'
+import type { SessionQueuedItem, SessionRequestId } from '@deepseek-ai/dsh-api-session-controller'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId as HostSessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -59,7 +59,7 @@ import type { StateStore } from './store'
 import type { AuthorizedStreams } from './transport'
 
 export interface AcpBridgeConfig {
-  scope: 'owned' | 'idle'
+  scope: 'owned' | 'shared'
   sessionListPageSize: number
 }
 
@@ -85,6 +85,7 @@ interface PendingPrompt {
   connectionId: string
   deferred: Deferred<StopReason>
   promise: Promise<StopReason>
+  agent?: Agent
   messageId?: string
   turn?: number
   turnEnded: boolean
@@ -99,9 +100,11 @@ interface ModelControlCache {
 
 interface ManagedSession {
   sessionId: HostSessionId
-  connection?: ConnectionState
-  outputTail: Promise<void>
+  attachments: Map<string, ConnectionState>
   modelControl?: ModelControlCache
+  activeTurn?: number
+  turnOwners: Map<number, PendingPrompt>
+  callTurns: Map<string, number>
 }
 
 interface ConnectionState {
@@ -109,23 +112,24 @@ interface ConnectionState {
   conn?: AgentContext
   acp?: AgentConnection
   attached: Set<HostSessionId>
+  tails: Map<HostSessionId, Promise<void>>
   closed: boolean
-}
-
-interface PromptPayload {
-  agent: Agent
-  message: UserMessage
-  turn: number
-}
-
-interface AgentStatusPayload {
-  agent: Agent
-  status: string
 }
 
 interface AgentErrorPayload {
   agent: Agent
+  turn: number
+  step: number
   error: unknown
+}
+
+interface InboxPayload {
+  agent: Agent
+  message: UserMessage
+}
+
+interface ClaimedPayload extends InboxPayload {
+  turn: number
 }
 
 interface WorkspaceMatch {
@@ -209,7 +213,8 @@ function failureText(value: unknown): string {
 
 export class AcpBridge {
   private readonly sessions = new Map<HostSessionId, ManagedSession>()
-  private readonly pending = new Map<HostSessionId, PendingPrompt>()
+  private readonly pendingByRequest = new Map<string, PendingPrompt>()
+  private readonly pendingBySession = new Map<HostSessionId, Set<PendingPrompt>>()
   private readonly ownership = new Set<string>()
   private readonly connections = new Map<string, ConnectionState>()
   private readonly disposers: Array<() => void> = []
@@ -226,14 +231,20 @@ export class AcpBridge {
     const onSessionEvent = this.ctx.on('session/event', (session, event) => {
       this.onSessionEvent(session, event)
     })
+    const onInboxInserted = this.ctx.on('agent/inbox/inserted', (payload) => {
+      this.onInboxInserted(payload)
+    })
     const onInboxClaimed = this.ctx.on('agent/inbox/claimed', (payload) => {
       this.onInboxClaimed(payload)
     })
-    const onAgentStatus = this.ctx.on('agent/status', (payload) => {
-      this.onAgentStatus(payload)
+    const onInboxDiscarded = this.ctx.on('agent/inbox/discarded', (payload) => {
+      this.onInboxDiscarded(payload)
     })
     const onAgentError = this.ctx.on('agent/error', (payload) => {
       this.onAgentError(payload)
+    })
+    const onAgentDisposed = this.ctx.on('agent/disposed', (payload) => {
+      this.onAgentDisposed(payload)
     })
     const onApproval = this.ctx.on('approval/request', (request, next) => this.onApproval(request, next), {
       prepend: true,
@@ -243,13 +254,19 @@ export class AcpBridge {
         onSessionEvent()
       },
       () => {
+        onInboxInserted()
+      },
+      () => {
         onInboxClaimed()
       },
       () => {
-        onAgentStatus()
+        onInboxDiscarded()
       },
       () => {
         onAgentError()
+      },
+      () => {
+        onAgentDisposed()
       },
       () => {
         onApproval()
@@ -262,6 +279,7 @@ export class AcpBridge {
     const connection: ConnectionState = {
       id: randomUUID(),
       attached: new Set(),
+      tails: new Map(),
       closed: false,
     }
     const app = createAcpAgentApp({ name: AGENT_NAME })
@@ -318,7 +336,8 @@ export class AcpBridge {
       }
     }
     this.sessions.clear()
-    this.pending.clear()
+    this.pendingByRequest.clear()
+    this.pendingBySession.clear()
   }
 
   private assertOpen(): void {
@@ -336,7 +355,12 @@ export class AcpBridge {
   private recordOf(sessionId: HostSessionId): ManagedSession {
     let record = this.sessions.get(sessionId)
     if (record === undefined) {
-      record = { sessionId, outputTail: Promise.resolve() }
+      record = {
+        sessionId,
+        attachments: new Map(),
+        turnOwners: new Map(),
+        callTurns: new Map(),
+      }
       this.sessions.set(sessionId, record)
     }
     return record
@@ -367,6 +391,16 @@ export class AcpBridge {
     const result = await this.ctx.sessionController.resolveAgent(sessionId)
     if ('error' in result) throw result.error
     return result.agent
+  }
+
+  private attach(record: ManagedSession, connection: ConnectionState): void {
+    if (connection.closed) return
+    record.attachments.set(connection.id, connection)
+    connection.attached.add(record.sessionId)
+  }
+
+  private tailOf(connection: ConnectionState, sessionId: HostSessionId): Promise<void> {
+    return connection.tails.get(sessionId) ?? Promise.resolve()
   }
 
   private findWorkspaceForDirectory(cwd: string): WorkspaceMatch | undefined {
@@ -447,8 +481,7 @@ export class AcpBridge {
       throw toRequestError(error, 'prepare session')
     }
     if (!connection.closed) {
-      record.connection = connection
-      connection.attached.add(sessionId)
+      this.attach(record, connection)
     }
     return { sessionId, configOptions }
   }
@@ -463,13 +496,9 @@ export class AcpBridge {
       validateAbsoluteCwd(params.cwd)
       validateOptionalFeatures(params)
       const sessionId = parseSessionId(params.sessionId)
-      const existing = this.sessions.get(sessionId)
-      if (existing?.connection !== undefined) {
-        throw invalidParams(`session is busy: already attached to an ACP connection: ${sessionId}`)
-      }
       if (!this.ownership.has(sessionId) && this.config.scope === 'owned') {
         throw invalidParams(
-          `session is not bridge-owned: ${sessionId}; set scope to "idle" to resume idle Desktop sessions`,
+          `session is not bridge-owned: ${sessionId}; set scope to "shared" to attach existing Desktop sessions`,
         )
       }
       const snapshot = await this.ctx.sessionPersistence.stat(sessionId, { signal })
@@ -481,16 +510,11 @@ export class AcpBridge {
       if (!(await sameDirectory(header.cwd, params.cwd))) {
         throw invalidParams(`session cwd does not match: ${params.cwd}`)
       }
-      const state = await this.ctx.sessionController.state({ sessionId }, signal)
-      if (state.running || (state.queue?.length ?? 0) > 0 || state.pendingInput.length > 0) {
-        throw invalidParams(`session is busy: ${sessionId} has active or pending work`)
-      }
       const agent = await this.resolveLiveAgent(sessionId)
       const record = this.recordOf(sessionId)
       const configOptions = await this.modelControlFor(record, agent).options(signal)
       await this.markOwned(sessionId)
-      record.connection = connection
-      connection.attached.add(sessionId)
+      this.attach(record, connection)
       return { configOptions }
     } catch (error) {
       throw toRequestError(error, 'resume session')
@@ -507,10 +531,8 @@ export class AcpBridge {
       for (const row of items) {
         if (row.origin === 'subagent') continue
         if (row.cwd === undefined || !isAbsolute(row.cwd)) continue
-        if (this.sessions.get(row.sessionId)?.connection !== undefined) continue
         if (!this.ownership.has(row.sessionId)) {
-          if (this.config.scope !== 'idle') continue
-          if (row.running) continue
+          if (this.config.scope !== 'shared') continue
         }
         if (params.cwd !== undefined && params.cwd !== null && !(await sameDirectory(row.cwd, params.cwd)))
           continue
@@ -539,13 +561,15 @@ export class AcpBridge {
     try {
       const sessionId = parseSessionId(params.sessionId)
       const record = this.sessions.get(sessionId)
-      if (record?.connection !== connection) {
+      if (record?.attachments.get(connection.id) !== connection) {
         throw invalidParams(`session is not attached to this connection: ${sessionId}`)
       }
-      if (this.pending.has(sessionId)) {
-        throw invalidParams(`session is busy: a prompt is in flight for ${sessionId}`)
+      for (const pending of this.pendingBySession.get(sessionId) ?? []) {
+        if (pending.connectionId === connection.id && !pending.done) {
+          throw invalidParams(`session is busy: a prompt from this connection is in flight for ${sessionId}`)
+        }
       }
-      record.connection = undefined
+      record.attachments.delete(connection.id)
       connection.attached.delete(sessionId)
       return {}
     } catch (error) {
@@ -562,7 +586,7 @@ export class AcpBridge {
     try {
       const sessionId = parseSessionId(params.sessionId)
       const record = this.sessions.get(sessionId)
-      if (record?.connection !== connection) {
+      if (record?.attachments.get(connection.id) !== connection) {
         throw invalidParams(`session is not attached to this connection: ${sessionId}`)
       }
       const agent = await this.resolveLiveAgent(sessionId)
@@ -588,11 +612,8 @@ export class AcpBridge {
     try {
       sessionId = parseSessionId(params.sessionId)
       const record = this.sessions.get(sessionId)
-      if (record?.connection !== connection) {
+      if (record?.attachments.get(connection.id) !== connection) {
         throw invalidParams(`session is not attached to this connection: ${sessionId}`)
-      }
-      if (this.pending.has(sessionId)) {
-        throw invalidParams(`a prompt is already in flight for this session: ${sessionId}`)
       }
       if (!Array.isArray(params.prompt)) throw new AcpInputError('prompt must be an array')
       text = admitPromptContent(params.prompt as readonly ContentBlock[])
@@ -613,7 +634,13 @@ export class AcpBridge {
     }
     // 处理函数 await 之前可能就有 agent/error 或断线结算，先挂空 catch 防未处理拒绝。
     void pending.promise.catch(() => {})
-    this.pending.set(sessionId, pending)
+    this.pendingByRequest.set(requestId, pending)
+    let sessionPending = this.pendingBySession.get(sessionId)
+    if (sessionPending === undefined) {
+      sessionPending = new Set()
+      this.pendingBySession.set(sessionId, sessionPending)
+    }
+    sessionPending.add(pending)
     try {
       await this.ctx.sessionController.prompt(
         {
@@ -625,8 +652,8 @@ export class AcpBridge {
         signal,
       )
     } catch (error) {
-      if (this.pending.get(sessionId) === pending) this.pending.delete(sessionId)
       pending.done = true
+      this.releasePending(pending)
       throw toRequestError(error, 'prompt')
     }
     try {
@@ -637,13 +664,83 @@ export class AcpBridge {
   }
 
   private handleCancel(connection: ConnectionState, params: CancelNotification): void {
-    const record = this.sessions.get(params.sessionId as HostSessionId)
-    const pending = this.pending.get(params.sessionId as HostSessionId)
-    if (pending === undefined || record?.connection !== connection) return
-    pending.cancelRequested = true
-    if (pending.turn !== undefined && !pending.turnEnded) {
-      this.cancelHostTurn(pending.sessionId, pending)
+    const sessionId = params.sessionId as HostSessionId
+    const record = this.sessions.get(sessionId)
+    if (record?.attachments.get(connection.id) !== connection) return
+    for (const pending of [...(this.pendingBySession.get(sessionId) ?? [])]) {
+      if (pending.done || pending.connectionId !== connection.id) continue
+      pending.cancelRequested = true
+      if (pending.turn !== undefined) {
+        if (!pending.turnEnded) this.cancelHostTurnIfOurs(pending)
+      } else {
+        void this.cancelQueuedPending(pending)
+      }
     }
+  }
+
+  private cancelHostTurnIfOurs(pending: PendingPrompt): void {
+    if (pending.done || pending.turnEnded) return
+    const record = this.sessions.get(pending.sessionId)
+    if (record === undefined || record.activeTurn !== pending.turn) return
+    const connection = this.connections.get(pending.connectionId)
+    if (connection === undefined || connection.closed || record.attachments.get(connection.id) !== connection)
+      return
+    if (pending.agent === undefined || this.ctx.agents.get(pending.sessionId) !== pending.agent) return
+    this.cancelHostTurn(pending.sessionId, pending)
+  }
+
+  private async cancelQueuedPending(pending: PendingPrompt): Promise<void> {
+    let itemId = pending.messageId
+    if (itemId === undefined) {
+      try {
+        const state = await this.ctx.sessionController.state(
+          { sessionId: pending.sessionId },
+          new AbortController().signal,
+        )
+        const item = state.queue?.find((entry) => entry.rpcId === pending.requestId)
+        if (item !== undefined) {
+          itemId = item.id
+          pending.messageId = item.id
+        }
+      } catch (error) {
+        this.warn(`读取 ACP 会话队列失败: ${errorMessage(error)}`)
+      }
+    }
+    if (itemId === undefined) return
+    try {
+      await this.ctx.sessionController.updateQueue({
+        sessionId: pending.sessionId,
+        itemId: itemId as SessionQueuedItem['id'],
+        action: { kind: 'remove' },
+      })
+      if (!pending.done && pending.turn === undefined) this.resolvePending(pending, 'cancelled')
+    } catch (error) {
+      const host = hostErrorFields(error)
+      if (host?.code !== 'session/queue-item-not-found') {
+        this.warn(`取消 ACP 队列提示失败: ${errorMessage(error)}`)
+      }
+    }
+  }
+
+  private removeQueuedItem(pending: PendingPrompt, itemId: string): void {
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(
+        this.ctx.sessionController.updateQueue({
+          sessionId: pending.sessionId,
+          itemId: itemId as SessionQueuedItem['id'],
+          action: { kind: 'remove' },
+        }),
+      )
+    } catch (error) {
+      this.warn(`移除已取消的 ACP 队列项失败: ${errorMessage(error)}`)
+      return
+    }
+    void result.catch((error: unknown) => {
+      const host = hostErrorFields(error)
+      if (host?.code === 'session/queue-item-not-found') return
+      this.warn(`移除已取消的 ACP 队列项失败: ${errorMessage(error)}`)
+    })
   }
 
   private cancelHostTurn(sessionId: HostSessionId, pending: PendingPrompt): void {
@@ -657,42 +754,71 @@ export class AcpBridge {
     }
   }
 
+  private releasePending(pending: PendingPrompt): void {
+    this.pendingByRequest.delete(pending.requestId)
+    const sessionPending = this.pendingBySession.get(pending.sessionId)
+    if (sessionPending !== undefined) {
+      sessionPending.delete(pending)
+      if (sessionPending.size === 0) this.pendingBySession.delete(pending.sessionId)
+    }
+    const record = this.sessions.get(pending.sessionId)
+    if (
+      record !== undefined &&
+      pending.turn !== undefined &&
+      record.turnOwners.get(pending.turn) === pending
+    ) {
+      record.turnOwners.delete(pending.turn)
+    }
+  }
+
   private resolvePending(pending: PendingPrompt, stopReason: StopReason): void {
     if (pending.done) return
     pending.done = true
-    if (this.pending.get(pending.sessionId) === pending) this.pending.delete(pending.sessionId)
+    this.releasePending(pending)
     pending.deferred.resolve(stopReason)
   }
 
   private rejectPending(pending: PendingPrompt, error: unknown): void {
     if (pending.done) return
     pending.done = true
-    if (this.pending.get(pending.sessionId) === pending) this.pending.delete(pending.sessionId)
+    this.releasePending(pending)
     pending.deferred.reject(error)
   }
 
-  private enqueueUpdate(record: ManagedSession, connection: ConnectionState, update: SessionUpdate): void {
-    const run = record.outputTail
+  private enqueueUpdate(sessionId: HostSessionId, connection: ConnectionState, update: SessionUpdate): void {
+    const run = this.tailOf(connection, sessionId)
       .catch(() => {})
       .then(async () => {
-        if (connection.closed || record.connection !== connection) return
+        if (connection.closed) return
+        const record = this.sessions.get(sessionId)
+        if (record?.attachments.get(connection.id) !== connection) return
         const conn = connection.conn
         if (conn === undefined) return
         try {
-          const notification: SessionNotification = { sessionId: record.sessionId, update }
+          const notification: SessionNotification = { sessionId, update }
           await conn.notify(methods.client.session.update, notification)
         } catch (error) {
           this.warn(`发送 ACP 会话更新失败: ${errorMessage(error)}`)
         }
       })
-    record.outputTail = run
+    connection.tails.set(sessionId, run)
+  }
+
+  private broadcastUpdate(record: ManagedSession, update: SessionUpdate): void {
+    for (const connection of [...record.attachments.values()]) {
+      this.enqueueUpdate(record.sessionId, connection, update)
+    }
   }
 
   private onSessionEvent(session: Session, event: SessionEvent): void {
     const record = this.sessions.get(session.id)
-    const connection = record?.connection
-    if (record === undefined || connection === undefined || connection.closed) return
+    if (record === undefined) return
+    if (event.type === 'turn/start') {
+      record.activeTurn = event.data.turn
+      return
+    }
     if (event.type === 'assistant/message') {
+      if (record.attachments.size === 0) return
       let updates: SessionUpdate[]
       try {
         updates = assistantUpdates(event)
@@ -700,24 +826,35 @@ export class AcpBridge {
         this.warn(`转换 ACP assistant 更新失败: ${errorMessage(error)}`)
         return
       }
-      for (const update of updates) this.enqueueUpdate(record, connection, update)
+      for (const update of updates) this.broadcastUpdate(record, update)
       return
     }
     if (event.type === 'tool/call') {
-      this.enqueueUpdate(record, connection, toolCallUpdate(event))
+      record.callTurns.set(event.data.callId, event.data.turn)
+      this.broadcastUpdate(record, toolCallUpdate(event))
       return
     }
     if (event.type === 'tool/result') {
-      this.enqueueUpdate(record, connection, toolResultUpdate(event))
+      this.broadcastUpdate(record, toolResultUpdate(event))
       return
     }
     if (event.type !== 'turn/end') return
-    const pending = this.pending.get(record.sessionId)
-    if (pending === undefined || pending.connectionId !== connection.id || pending.turn !== event.data.turn)
-      return
+    const turn = event.data.turn
+    if (record.activeTurn === turn) record.activeTurn = undefined
+    for (const [callId, callTurn] of record.callTurns) {
+      if (callTurn === turn) record.callTurns.delete(callId)
+    }
+    const pending = record.turnOwners.get(turn)
+    record.turnOwners.delete(turn)
+    if (pending === undefined || pending.done || pending.turn !== turn) return
     pending.turnEnded = true
+    const connection = this.connections.get(pending.connectionId)
+    if (connection === undefined || connection.closed) {
+      this.resolvePending(pending, 'cancelled')
+      return
+    }
     const reason = event.data.reason
-    void record.outputTail
+    void this.tailOf(connection, session.id)
       .catch(() => {})
       .then(() => {
         if (pending.done) return
@@ -733,43 +870,95 @@ export class AcpBridge {
       })
   }
 
-  private onInboxClaimed(payload: PromptPayload): void {
-    const sessionId = payload.agent.session.id
-    const pending = this.pending.get(sessionId)
-    if (pending === undefined) return
-    const connection = this.sessions.get(sessionId)?.connection
-    if (connection === undefined || connection.id !== pending.connectionId) return
+  private pendingForMessage(payload: InboxPayload): PendingPrompt | undefined {
     const source = payload.message.source as { rpcId?: unknown }
-    if (source.rpcId !== pending.requestId) return
+    if (typeof source.rpcId !== 'string') return undefined
+    const pending = this.pendingByRequest.get(source.rpcId)
+    if (pending === undefined || pending.done) return undefined
+    if (pending.sessionId !== payload.agent.session.id) return undefined
+    if (pending.agent !== undefined && pending.agent !== payload.agent) return undefined
+    return pending
+  }
+
+  private onInboxInserted(payload: InboxPayload): void {
+    const pending = this.pendingForMessage(payload)
+    if (pending === undefined) return
+    pending.agent = payload.agent
+    pending.messageId = payload.message.id
+    // 宿主 cancel 保留 inbox：未开步就被中止的已认领消息会退回队列，必须同步移除，避免取消后重新运行。
+    if (pending.cancelRequested && pending.turn !== undefined && !pending.turnEnded) {
+      this.removeQueuedItem(pending, payload.message.id)
+    }
+  }
+
+  private onInboxClaimed(payload: ClaimedPayload): void {
+    const pending = this.pendingForMessage(payload)
+    if (pending === undefined) return
+    const record = this.sessions.get(pending.sessionId)
+    if (record === undefined) return
+    pending.agent = payload.agent
     pending.messageId = payload.message.id
     pending.turn = payload.turn
+    record.turnOwners.set(payload.turn, pending)
     if (pending.cancelRequested) {
       // inbox/claimed 在 Agent 事件派发中同步触发，推迟到当前派发栈外再请求取消。
       queueMicrotask(() => {
         if (pending.done || pending.turnEnded) return
-        this.cancelHostTurn(sessionId, pending)
+        this.cancelHostTurnIfOurs(pending)
       })
     }
   }
 
-  private onAgentStatus(payload: AgentStatusPayload): void {
-    if (payload.status !== 'idle') return
+  private onInboxDiscarded(payload: InboxPayload): void {
+    const pending = this.pendingForMessage(payload)
+    if (pending === undefined || pending.turn !== undefined) return
+    setImmediate(() => {
+      if (pending.done || pending.turn !== undefined) return
+      const agent = pending.agent ?? payload.agent
+      const stillQueued = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some((message) => {
+        const source = message.source as { rpcId?: unknown }
+        return source.rpcId === pending.requestId
+      })
+      if (stillQueued) return
+      if (pending.cancelRequested) {
+        this.resolvePending(pending, 'cancelled')
+        return
+      }
+      this.rejectPending(pending, internalError('prompt was removed from the inbox before it ran'))
+    })
+  }
+
+  private onAgentDisposed(payload: { agent: Agent }): void {
     const sessionId = payload.agent.session.id
-    const pending = this.pending.get(sessionId)
-    if (pending === undefined) return
-    const connection = this.sessions.get(sessionId)?.connection
-    if (connection === undefined || connection.id !== pending.connectionId) return
-    if (pending.cancelRequested && pending.turn === undefined && !pending.turnEnded) {
-      this.resolvePending(pending, 'cancelled')
+    for (const pending of [...(this.pendingBySession.get(sessionId) ?? [])]) {
+      if (pending.done || pending.agent !== payload.agent) continue
+      setImmediate(() => {
+        if (pending.done) return
+        if (pending.turn !== undefined && pending.turnEnded) return
+        this.rejectPending(
+          pending,
+          internalError(
+            pending.turn === undefined
+              ? 'prompt was not admitted: the session Agent was disposed'
+              : 'prompt was not completed: the session Agent was disposed',
+          ),
+        )
+      })
     }
   }
 
   private onAgentError(payload: AgentErrorPayload): void {
-    const sessionId = payload.agent.session.id
-    const pending = this.pending.get(sessionId)
-    if (pending === undefined) return
-    const connection = this.sessions.get(sessionId)?.connection
-    if (connection === undefined || connection.id !== pending.connectionId) return
+    const record = this.sessions.get(payload.agent.session.id)
+    if (record === undefined) return
+    const pending = record.turnOwners.get(payload.turn)
+    if (
+      pending === undefined ||
+      pending.done ||
+      pending.turnEnded ||
+      pending.turn !== payload.turn ||
+      pending.agent !== payload.agent
+    )
+      return
     const message = errorMessage(payload.error)
     setImmediate(() => {
       if (pending.done || pending.turnEnded) return
@@ -783,14 +972,25 @@ export class AcpBridge {
   ): Promise<ApprovalOutcome> {
     const sessionId = request.agent.session.id
     const record = this.sessions.get(sessionId)
-    const connection = record?.connection
     if (
       record === undefined ||
-      connection === undefined ||
-      connection.closed ||
       request.callId === undefined ||
       this.ctx.agents.get(request.agent.id) !== request.agent
     )
+      return next()
+    const turn = record.callTurns.get(request.callId)
+    if (turn === undefined) return next()
+    const pending = record.turnOwners.get(turn)
+    if (
+      pending === undefined ||
+      pending.done ||
+      pending.turnEnded ||
+      pending.turn !== turn ||
+      pending.agent !== request.agent
+    )
+      return next()
+    const connection = this.connections.get(pending.connectionId)
+    if (connection === undefined || connection.closed || record.attachments.get(connection.id) !== connection)
       return next()
     const conn = connection.conn
     if (conn === undefined) return next()
@@ -803,8 +1003,14 @@ export class AcpBridge {
       ],
     }
     try {
-      await record.outputTail.catch(() => {})
-      if (connection.closed || record.connection !== connection) return await next()
+      await this.tailOf(connection, sessionId).catch(() => {})
+      if (
+        connection.closed ||
+        record.attachments.get(connection.id) !== connection ||
+        pending.done ||
+        pending.turnEnded
+      )
+        return await next()
       if (request.signal?.aborted === true) return 'cancelled'
       const { outcome } = await conn.request(
         methods.client.session.requestPermission,
@@ -822,15 +1028,16 @@ export class AcpBridge {
 
   private cleanupConnection(connection: ConnectionState): void {
     connection.closed = true
-    for (const pending of [...this.pending.values()]) {
+    for (const pending of [...this.pendingByRequest.values()]) {
       if (pending.connectionId !== connection.id) continue
       this.resolvePending(pending, 'cancelled')
     }
     for (const sessionId of connection.attached) {
       const record = this.sessions.get(sessionId)
-      if (record?.connection === connection) record.connection = undefined
+      if (record?.attachments.get(connection.id) === connection) record.attachments.delete(connection.id)
     }
     connection.attached.clear()
+    connection.tails.clear()
     this.connections.delete(connection.id)
   }
 }

@@ -116,9 +116,21 @@ export interface FakeAgent {
   model: FakeModel
   cancelCalls: number
   currentRun?: FakeRun
-  runChain: Promise<void>
+  pending: FakePendingTurn[]
+  runningDriver: boolean
   pendingInput: string[]
   queueItems: unknown[]
+}
+
+interface FakePromptSource {
+  kind: 'user'
+  rpcId?: string
+}
+
+interface FakePendingTurn {
+  id: string
+  text: string
+  source: FakePromptSource
 }
 
 export interface FakeWorkspace {
@@ -199,9 +211,13 @@ export class FakeDesktop {
   resolveCalls: string[] = []
   promptCalls: PromptRequestLike[] = []
   cancelCalls: string[] = []
+  updateQueueCalls: Array<{ sessionId: string; itemId: string; action: { kind: string } }> = []
   private idCounter = 0
   private turnCounter = 0
+  turnStarts = 0
   private workspaceCounter = 0
+  private messageCounter = 0
+  private desktopCounter = 0
   readonly ctx: Context
   readonly llm: Record<string, unknown>
 
@@ -273,11 +289,18 @@ export class FakeDesktop {
         if (session === undefined)
           throw remoteFailure('session/not-found', `session "${request.sessionId}" not found`)
         const agent = session.agent
+        const pendingQueue =
+          agent?.pending.map((item) => ({
+            id: item.id,
+            placement: 'queued' as const,
+            ...(item.source.rpcId === undefined ? {} : { rpcId: item.source.rpcId }),
+            content: [{ type: 'text', text: item.text }],
+          })) ?? []
         return {
           cursor: session.seq,
           active: agent !== undefined,
           running: agent?.status === 'running' || session.running,
-          queue: agent === undefined ? null : agent.queueItems,
+          queue: agent === undefined ? null : [...pendingQueue, ...agent.queueItems],
           pendingInput: agent?.pendingInput ?? [],
         }
       },
@@ -287,7 +310,35 @@ export class FakeDesktop {
         const found = await sessionController.resolveAgent(request.sessionId)
         if ('error' in found) throw found.error
         const agent = found.agent as FakeAgent
-        this.runPrompt(agent, request)
+        const text = request.content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text ?? '')
+          .join('')
+        this.enqueuePrompt(agent, text, request.requestId)
+        return { accepted: true }
+      },
+      updateQueue: async (request: { sessionId: string; itemId: string; action: { kind: string } }) => {
+        this.updateQueueCalls.push(request)
+        const agent = this.agents.get(request.sessionId)
+        if (agent === undefined)
+          throw remoteFailure('session/queue-item-not-found', 'queued item is no longer pending')
+        if (request.action.kind !== 'remove') {
+          throw remoteFailure('session/steer-unavailable', 'fake updateQueue supports only remove')
+        }
+        const index = agent.pending.findIndex((item) => item.id === request.itemId)
+        if (index === -1)
+          throw remoteFailure('session/queue-item-not-found', 'queued item is no longer pending')
+        const removed = agent.pending.splice(index, 1)[0]
+        if (removed !== undefined) {
+          this.events.emit('agent/inbox/discarded', {
+            agent,
+            message: {
+              id: removed.id,
+              source: removed.source,
+              content: [{ type: 'text', text: removed.text }],
+            },
+          })
+        }
         return { accepted: true }
       },
       cancel: (request: { sessionId: string }) => {
@@ -442,13 +493,34 @@ export class FakeDesktop {
       status: 'idle',
       model: new FakeModel(this.defaultSelection),
       cancelCalls: 0,
-      runChain: Promise.resolve(),
+      pending: [],
+      runningDriver: false,
       pendingInput: [],
       queueItems: [],
     }
     session.agent = agent
     this.agents.set(session.id, agent)
     return agent
+  }
+
+  async desktopPrompt(sessionId: string, text: string): Promise<string> {
+    const requestId = `desktop-${++this.desktopCounter}`
+    const controller = this.ctx.sessionController as unknown as {
+      prompt(
+        request: {
+          sessionId: string
+          requestId: string
+          mode: string
+          content: Array<{ type: 'text'; text: string }>
+        },
+        signal: AbortSignal,
+      ): Promise<unknown>
+    }
+    await controller.prompt(
+      { sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] },
+      new AbortController().signal,
+    )
+    return requestId
   }
 
   async dispose(): Promise<void> {
@@ -513,110 +585,152 @@ export class FakeDesktop {
     this.events.emit('agent/status', { agent, status })
   }
 
-  private runPrompt(agent: FakeAgent, request: PromptRequestLike): void {
-    const text = request.content
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text ?? '')
-      .join('')
-    agent.runChain = agent.runChain
-      .then(async () => {
+  private enqueuePrompt(agent: FakeAgent, text: string, rpcId?: string): void {
+    const item: FakePendingTurn = {
+      id: `message-${++this.messageCounter}`,
+      text,
+      source: { kind: 'user', ...(rpcId === undefined ? {} : { rpcId }) },
+    }
+    agent.pending.push(item)
+    this.events.emit('agent/inbox/inserted', {
+      agent,
+      message: {
+        id: item.id,
+        source: item.source,
+        content: [{ type: 'text', text }],
+      },
+    })
+    this.pump(agent)
+  }
+
+  private pump(agent: FakeAgent): void {
+    if (agent.runningDriver) return
+    agent.runningDriver = true
+    void (async () => {
+      this.emitStatus(agent, 'running')
+      while (agent.pending.length > 0) {
         await nextTick()
-        const turn = ++this.turnCounter
-        this.emitStatus(agent, 'running')
-        const message = {
-          id: `message-${turn}`,
-          source: { kind: 'user', rpcId: request.requestId },
-          content: [{ type: 'text', text }],
+        if (agent.pending.length === 0) break
+        const item = agent.pending.shift()
+        if (item === undefined) break
+        await this.executeTurn(agent, item)
+      }
+      agent.runningDriver = false
+      this.emitStatus(agent, 'idle')
+      if (agent.pending.length > 0) this.pump(agent)
+    })()
+  }
+
+  private async executeTurn(agent: FakeAgent, item: FakePendingTurn): Promise<void> {
+    const text = item.text
+    const turn = ++this.turnCounter
+    this.turnStarts += 1
+    this.emitSessionEvent(agent.session, 'turn/start', { turn })
+    const message = {
+      id: item.id,
+      source: item.source,
+      content: [{ type: 'text', text }],
+    }
+    this.events.emit('agent/inbox/claimed', { agent, message, turn })
+    this.emitSessionEvent(agent.session, 'user/message', message)
+    let cancelled = false
+    const cancelGate = createDeferred<void>()
+    const run: FakeRun = {
+      cancelled: false,
+      cancel: () => {
+        if (run.cancelled) return
+        run.cancelled = true
+        cancelled = true
+        cancelGate.resolve()
+      },
+    }
+    agent.currentRun = run
+    try {
+      if (text.includes('[slow]')) {
+        const gate = createDeferred<void>()
+        this.slowGates.push(gate)
+        await gate.promise
+        if (run.cancelled) cancelled = true
+      } else if (text.includes('[cancel]') || text.includes('[cancel-return]')) {
+        await cancelGate.promise
+        cancelled = true
+      }
+      if (cancelled) {
+        if (text.includes('[cancel-return]')) {
+          // 模拟宿主 cancel({ keepInbox: true }) 在未开步时把已认领消息退回 inbox。
+          agent.pending.unshift({ ...item })
+          this.events.emit('agent/inbox/inserted', { agent, message })
         }
-        this.events.emit('agent/inbox/claimed', { agent, message, turn })
-        this.emitSessionEvent(agent.session, 'turn/start', { turn })
-        let cancelled = false
-        const cancelGate = createDeferred<void>()
-        const run: FakeRun = {
-          cancelled: false,
-          cancel: () => {
-            if (run.cancelled) return
-            run.cancelled = true
-            cancelled = true
-            cancelGate.resolve()
+        this.emitSessionEvent(agent.session, 'turn/end', {
+          turn,
+          reason: { kind: 'aborted', reason: 'user' },
+        })
+        return
+      }
+      if (text.includes('[error]')) {
+        const error = new Error('scripted failure')
+        this.events.emit('agent/error', { agent, turn, step: 1, error })
+        this.emitSessionEvent(agent.session, 'turn/end', {
+          turn,
+          reason: { kind: 'error', error: { message: error.message, code: 'UNKNOWN' } },
+        })
+        return
+      }
+      let assistantText = `echo: ${text}`
+      if (text.includes('[tool]')) {
+        const callId = `call-${turn}`
+        this.emitSessionEvent(agent.session, 'tool/call', {
+          turn,
+          step: 1,
+          callId,
+          name: 'test_tool',
+          arguments: JSON.stringify({ target: 'demo' }),
+        })
+        const outcome = await this.requestApproval({
+          agent,
+          toolName: 'test_tool',
+          callId,
+          reason: 'test approval',
+        })
+        this.emitSessionEvent(agent.session, 'tool/result', {
+          turn,
+          step: 1,
+          message: {
+            toolCallId: callId,
+            isError: false,
+            content: [{ type: 'text', text: `approval:${outcome}` }],
           },
-        }
-        agent.currentRun = run
-        try {
-          if (text.includes('[slow]')) {
-            const gate = createDeferred<void>()
-            this.slowGates.push(gate)
-            await gate.promise
-            if (run.cancelled) cancelled = true
-          } else if (text.includes('[cancel]')) {
-            await cancelGate.promise
-            cancelled = true
-          }
-          if (cancelled) {
-            this.emitSessionEvent(agent.session, 'turn/end', {
-              turn,
-              reason: { kind: 'aborted', reason: 'user' },
-            })
-            this.emitStatus(agent, 'idle')
-            return
-          }
-          if (text.includes('[error]')) {
-            this.events.emit('agent/error', { agent, error: new Error('scripted failure') })
-            this.emitStatus(agent, 'idle')
-            return
-          }
-          let assistantText = `echo: ${text}`
-          if (text.includes('[tool]')) {
-            const callId = `call-${turn}`
-            this.emitSessionEvent(agent.session, 'tool/call', {
-              turn,
-              step: 1,
-              callId,
-              name: 'test_tool',
-              arguments: JSON.stringify({ target: 'demo' }),
-            })
-            const outcome = await this.requestApproval({
-              agent,
-              toolName: 'test_tool',
-              callId,
-              reason: 'test approval',
-            })
-            this.emitSessionEvent(agent.session, 'tool/result', {
-              turn,
-              step: 1,
-              message: {
-                toolCallId: callId,
-                isError: false,
-                content: [{ type: 'text', text: `approval:${outcome}` }],
-              },
-            })
-            assistantText = `tool outcome: ${outcome}`
-          }
-          this.emitSessionEvent(agent.session, 'assistant/message', {
-            turn,
-            step: 1,
-            message: {
-              id: `assistant-${turn}`,
-              content: [
-                { type: 'reasoning', text: `thinking about ${text}` },
-                { type: 'text', text: assistantText },
-              ],
-            },
-          })
-          this.emitSessionEvent(agent.session, 'turn/end', {
-            turn,
-            reason: { kind: 'completed' },
-          })
-          agent.session.updatedAt = Date.now()
-          this.emitStatus(agent, 'idle')
-        } catch (error) {
-          this.events.emit('agent/error', { agent, error })
-          this.emitStatus(agent, 'idle')
-        } finally {
-          if (agent.currentRun === run) agent.currentRun = undefined
-        }
+        })
+        assistantText = `tool outcome: ${outcome}`
+      }
+      this.emitSessionEvent(agent.session, 'assistant/message', {
+        turn,
+        step: 1,
+        message: {
+          id: `assistant-${turn}`,
+          content: [
+            { type: 'reasoning', text: `thinking about ${text}` },
+            { type: 'text', text: assistantText },
+          ],
+        },
       })
-      .catch(() => {})
+      this.emitSessionEvent(agent.session, 'turn/end', {
+        turn,
+        reason: { kind: 'completed' },
+      })
+      agent.session.updatedAt = Date.now()
+    } catch (error) {
+      this.events.emit('agent/error', { agent, turn, step: 1, error })
+      this.emitSessionEvent(agent.session, 'turn/end', {
+        turn,
+        reason: {
+          kind: 'error',
+          error: { message: error instanceof Error ? error.message : String(error), code: 'UNKNOWN' },
+        },
+      })
+    } finally {
+      if (agent.currentRun === run) agent.currentRun = undefined
+    }
   }
 
   private createLlm(): Record<string, unknown> {
