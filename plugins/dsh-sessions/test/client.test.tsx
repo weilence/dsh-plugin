@@ -111,6 +111,7 @@ function workspaceSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): Workspac
         workspaceId: 'project' as never,
         title: 'Example workspace',
         path: '/project',
+        defaultEnvironmentId: 'env-project' as never,
         sessionIds: [alpha],
         createdAt: '2027-01-01',
         updatedAt: '2027-01-01',

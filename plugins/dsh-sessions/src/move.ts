@@ -3,8 +3,8 @@ import { mkdir, rename, rm, stat } from 'node:fs/promises'
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { assertIdle, assertNotLoaded, acquireWriteLock, releaseLock, targetCwd } from './guards'
@@ -37,44 +37,19 @@ export interface MigrateInput {
 }
 
 /**
- * 官方注册表把会话头缓存在私有 Map（启动时从持久化现扫建立，命中即不再刷新）。
- * 磁盘手术后按特性探测补缓存，让 `attachSession` 的 cwd 强校验读到新值；
- * 探测不到返回 `false`，调用方引导重启后走快路径补挂。
- */
-function refreshRegistryHeaderCache(ctx: Context, header: SessionHeader, canonicalCwd: string): boolean {
-  const registry = ctx.workspaceRegistry as unknown as {
-    headers?: Map<string, unknown>
-    sessionPaths?: Map<string, string>
-    missingSessionPaths?: Set<string>
-    invalidSessionPaths?: Map<string, unknown>
-  }
-  if (
-    !(registry.headers instanceof Map) ||
-    !(registry.sessionPaths instanceof Map) ||
-    !(registry.missingSessionPaths instanceof Set) ||
-    !(registry.invalidSessionPaths instanceof Map)
-  ) {
-    return false
-  }
-  registry.headers.set(header.id, header)
-  registry.sessionPaths.set(header.id, canonicalCwd)
-  registry.missingSessionPaths.delete(header.id)
-  registry.invalidSessionPaths.delete(header.id)
-  return true
-}
-
-/**
  * 冷会话的工作目录投影从事件日志折叠，不从日志头 cwd 重新初始化：日志里已有
  * `working-directory/change` 历史时必须补记一条新事件，否则恢复后回到旧目录。
- * 只有全部行可解析且 seq 与行号连续时才能安全追加（与宿主 append 的包络一致）。
+ * 0.4 起属于工作区的会话还会记下跟随环境的 `environment/change`，迁移到目标工作区
+ * 时同样追加一条指向目标默认环境的事件；只有全部行可解析且 seq 连续才允许追加。
  */
-function rehomeColdWorkingDirectory(bodyText: string, targetPath: string): string {
+function rehomeColdSession(bodyText: string, targetPath: string, targetEnvironmentId: string): string {
   if (bodyText === '') return bodyText
   const lines = bodyText.slice(0, -1).split('\n')
-  let lastChange: string | undefined
+  let lastWorkingDirectory: string | undefined
+  let lastEnvironment: string | undefined
   let sequential = true
   for (const [index, line] of lines.entries()) {
-    let event: { seq?: unknown; type?: unknown; data?: { cwd?: unknown } }
+    let event: { seq?: unknown; type?: unknown; data?: { cwd?: unknown; id?: unknown } }
     try {
       event = JSON.parse(line) as typeof event
     } catch {
@@ -83,23 +58,79 @@ function rehomeColdWorkingDirectory(bodyText: string, targetPath: string): strin
     }
     if (event.seq !== index) sequential = false
     if (event.type === 'working-directory/change' && typeof event.data?.cwd === 'string') {
-      lastChange = event.data.cwd
+      lastWorkingDirectory = event.data.cwd
+    } else if (event.type === 'environment/change' && typeof event.data?.id === 'string') {
+      lastEnvironment = event.data.id
     }
   }
-  if (lastChange === undefined || lastChange === targetPath) return bodyText
+  const appended: Array<{ type: string; data: Record<string, string> }> = []
+  if (lastWorkingDirectory !== undefined && lastWorkingDirectory !== targetPath) {
+    appended.push({ type: 'working-directory/change', data: { cwd: targetPath } })
+  }
+  if (lastEnvironment !== undefined && lastEnvironment !== targetEnvironmentId) {
+    appended.push({ type: 'environment/change', data: { id: targetEnvironmentId } })
+  }
+  if (appended.length === 0) return bodyText
   if (!sequential) {
     throw new HttpError(
       409,
-      '会话日志存在非连续 seq 或不可解析行，无法安全同步工作目录，已取消迁移；原始会话保持原状',
+      '会话日志存在非连续 seq 或不可解析行，无法安全追加迁移事件，已取消迁移；原始会话保持原状',
     )
   }
-  const appended = JSON.stringify({
-    type: 'working-directory/change',
-    seq: lines.length,
-    time: Date.now(),
-    data: { cwd: targetPath },
-  })
-  return `${bodyText}${appended}\n`
+  const time = Date.now()
+  const events = appended.map((event, offset) =>
+    JSON.stringify({ ...event, seq: lines.length + offset, time }),
+  )
+  return `${bodyText}${events.join('\n')}\n`
+}
+
+/**
+ * 0.4 的 `attachSession` 在会话已归其他工作区所有时拒绝；先把旧账本摘除再挂到
+ * 目标，挂载失败则把已摘除的原归属恢复回去。
+ */
+async function transferWorkspaceMembership(
+  ctx: Context,
+  target: Workspace,
+  id: SessionId,
+): Promise<{ attached: boolean; membershipPending?: string }> {
+  const detached: Workspace[] = []
+  const detachErrors: string[] = []
+  const alreadyAttached = target.sessionIds.includes(id)
+  for (const owner of ctx.workspaceRegistry.list()) {
+    if (owner.id === target.id || !owner.sessionIds.includes(id)) continue
+    try {
+      await owner.detachSession(id)
+      detached.push(owner)
+    } catch (error) {
+      detachErrors.push(errMsg(error))
+    }
+  }
+  const detachNote = detachErrors.length === 0 ? '' : `从旧工作区移除失败：${detachErrors.join('；')}`
+  if (alreadyAttached) {
+    return detachNote === ''
+      ? { attached: true }
+      : { attached: true, membershipPending: `文件无需移动，但${detachNote}` }
+  }
+  try {
+    await target.attachSession(id)
+    return detachNote === ''
+      ? { attached: true }
+      : { attached: true, membershipPending: `已归入目标工作区，但${detachNote}` }
+  } catch (error) {
+    const rollbackErrors: string[] = []
+    for (const owner of detached) {
+      try {
+        await owner.attachSession(id)
+      } catch (rollbackError) {
+        rollbackErrors.push(errMsg(rollbackError))
+      }
+    }
+    let pending = `归入目标工作区失败：${errMsg(error)}`
+    if (detachNote !== '') pending += `；${detachNote}`
+    if (rollbackErrors.length > 0) pending += `；恢复原工作区归属失败：${rollbackErrors.join('；')}`
+    else if (detached.length > 0) pending += '；已恢复原工作区归属'
+    return { attached: false, membershipPending: pending }
+  }
 }
 
 export async function migrateSession(
@@ -110,7 +141,8 @@ export async function migrateSession(
   const id = assertSessionId(input.sessionId)
   const workspace = ctx.workspaceRegistry.get(input.workspaceId as WorkspaceId)
   if (workspace === undefined) throw new HttpError(400, '目标工作区不存在，请重新选择')
-  const targetPath = await targetCwd(workspace.path)
+  const targetEnvironmentId = workspace.defaultEnvironmentId
+  const targetPath = await targetCwd(ctx.workspaceRegistry.environments.mainDirectory(targetEnvironmentId))
   const snapshot = await ctx.sessionPersistence.stat(id)
   if (snapshot === undefined) throw new HttpError(409, '会话没有已存储的日志，无法迁移')
   if (snapshot.header.origin === 'subagent') throw new HttpError(409, '子会话不提供迁移，请迁移其主会话')
@@ -125,9 +157,8 @@ export async function migrateSession(
       // 原目录已不存在或不可解析时匹配不到任何工作区，继续迁移。
     }
     if (current === targetPath) {
-      // 快路径：规范 cwd 已等于目标路径，官方 attach 的强校验必过——只补账本成员资格。
-      await workspace.attachSession(id)
-      return { ok: true, moved: false, attached: true }
+      // 快路径：规范 cwd 已等于目标主目录，文件无需移动，只转移账本成员资格。
+      return { ok: true, moved: false, ...(await transferWorkspaceMembership(ctx, workspace, id)) }
     }
   }
   assertNotLoaded(ctx, id)
@@ -140,7 +171,7 @@ export async function migrateSession(
     const content = await readSessionArtifactFile(join(artifact.dir, artifact.filename), artifact.zstd)
     if (content.header.id !== id) throw new HttpError(409, '会话工件头行 id 与请求不符，拒绝迁移')
 
-    const bodyText = rehomeColdWorkingDirectory(content.bodyText, targetPath)
+    const bodyText = rehomeColdSession(content.bodyText, targetPath, targetEnvironmentId)
     const headerText = JSON.stringify({ ...content.header, cwd: targetPath })
     const bytes = await encodeArtifactBytes(headerText, bodyText, artifact.zstd)
 
@@ -180,36 +211,6 @@ export async function migrateSession(
     await releaseLock(handle)
   }
 
-  // 文件已在新位置；后续账本失败不再回滚文件——会话数据一致，归属可经快路径补挂。
-  let attached = false
-  let membershipPending: string | undefined
-  const fresh = await ctx.sessionPersistence.stat(id)
-  if (fresh !== undefined && refreshRegistryHeaderCache(ctx, fresh.header, targetPath)) {
-    try {
-      await workspace.attachSession(id)
-      attached = true
-    } catch (error) {
-      membershipPending = errMsg(error)
-    }
-  } else {
-    membershipPending = '宿主工作区注册表不支持在线补挂'
-  }
-  const detachErrors: string[] = []
-  for (const entity of ctx.workspaceRegistry.list()) {
-    if (entity.id === workspace.id) continue
-    try {
-      await entity.detachSession(id)
-    } catch (error) {
-      detachErrors.push(errMsg(error))
-    }
-  }
-  if (!attached) {
-    membershipPending =
-      `已迁移文件，但归入目标工作区失败：${membershipPending ?? '未知原因'}。` +
-      '请重启宿主后再次迁移（将走快路径）完成归属'
-  }
-  if (detachErrors.length > 0 && membershipPending === undefined) {
-    membershipPending = `已迁移，但从旧工作区移除失败：${detachErrors.join('；')}；旧条目会在下次宿主重启后自动清理`
-  }
-  return { ok: true, moved: true, attached, ...(membershipPending !== undefined && { membershipPending }) }
+  // 文件已在新位置；账本转移失败会回滚归属并保留待补挂提示，重试走快路径。
+  return { ok: true, moved: true, ...(await transferWorkspaceMembership(ctx, workspace, id)) }
 }

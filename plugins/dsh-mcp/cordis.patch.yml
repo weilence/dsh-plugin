@@ -2,7 +2,7 @@
 #
 # 安装后 profile boot 合并本 patch，把插件行插入 host composition。行 name
 # 用包名（loader entry 名 → client bundle 解析键），行 id 用短 slug。host
-# half 是 no-op：功能在 client half（Connectors 页动作区的「JSON 导入」，
+# half 是 no-op：功能在 client half（Installed 侧栏「MCP 服务器」分区的「JSON 导入」，
 # 经官方 connectors Remote 写自定义 MCP 服务器行）；按仓库约定保留插件行，
 # client bundle 进 boot 依赖宿主已激活的插件行。
 - insert:

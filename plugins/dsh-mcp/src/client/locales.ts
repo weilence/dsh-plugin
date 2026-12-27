@@ -17,7 +17,6 @@ export type McpT = TranslateNS<typeof NS>
 /** zh 是键集的事实源；en 逐键补全，缺失键在编译期报错。 */
 export const zh = {
   'action.importJson': 'JSON 导入',
-  'action.importJsonHint': '把粘贴的 MCP 服务器 JSON 导入为 Connectors 自定义服务器',
 
   'dialog.title': '导入 MCP 服务器 JSON',
   'dialog.description':
@@ -131,7 +130,6 @@ export type McpKey = keyof typeof zh
 
 export const en: { [Key in McpKey]: string } = {
   'action.importJson': 'Import JSON',
-  'action.importJsonHint': 'Import pasted MCP server JSON as Connectors custom servers',
 
   'dialog.title': 'Import MCP Server JSON',
   'dialog.description':

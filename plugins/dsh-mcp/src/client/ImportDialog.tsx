@@ -1,6 +1,6 @@
 /**
  * 「JSON 导入」弹窗：粘贴 → 解析预览（问题、备注、名称冲突）→ 逐台写入
- * 官方行 → 结果清单。挂 shell.overlay 常驻单元（动作行卸载不牵连），打开
+ * 官方行 → 结果清单。挂 shell.overlay 常驻单元（离开 Plugins 页不牵连），打开
  * 状态经 requests 桥从动作单元抵达。
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'

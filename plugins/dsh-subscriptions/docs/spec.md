@@ -20,7 +20,7 @@
 - 登录一律走官方 `ctx.authorization`（`registerFlow` + `begin`）：decline 必须用官方 `AuthorizationDeclinedError`；prompt 自带 signal 的撤回必须以普通 Error 拒绝；空字符串是合法应答（提交按钮不得因空输入禁用）。
 - 智谱账号的请求鉴权是项目 PAT（`zhipu/project-token.ts`）：同时供给官方适配器的 `resolveApiKey` 与 pi-ai 的 `apiKey` 选项（缺任一侧请求都会判「未配置」）；PAT 只缓存在内存，鉴权失败（`AUTH`）即作废。
 - 账号清单以 models.dev 目录为准（只留文本输出、非 deprecated 的对话模型）：有模型列表接口的 Provider 以接口返回的 id 列表为成员，模型信息（名称、容量、输入、推理）、协议族与端点、推理档位都取 models.dev（协议族按 npm 包映射、端点按 api 地址）；没有接口的 Provider 直接用 models.dev 目录；pi-ai 只在 models.dev 暂不可用或没有可选对话模型时兜底内置模型列表与模型信息，并为 models.dev 条目提供协议实现模板（协议参数、缓存与采样能力）。
-- 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与 catalog 对齐。
+- 账号路由的 Provider 对象必须来自宿主 `dsh-llm-pi-ai` 实际依赖的那一份 pi-ai（`accounts/pi-ai.ts` 的加载链）；插件的 `@earendil-works/pi-ai` 版本须与宿主自带版本精确对齐（0.4.0-rc.1 为 `1.11.0`），不能用宽范围解析到更高的协议版本。
 - 网页 provider 随账号记录生灭：`applyRecords()` 重建账号集并提交路由后对账，`setLanguage()` 换名时同样对账；provider 只在记录在册时注册，`available()` 恒真且不发网络、`ready` 缺省即就绪——PAT 签发失败在调用时以 `WebError` 明确报错，不预先探测。
 - 路由显示名以 Host 为唯一来源并随界面语言：名字表在 `accounts/names.ts`，client 启动 / 语言切换 / 连接重建时上报界面语言，Host 换名后 `replace` 重注册（重新登录换成别的账号时同样）；client 不自带 Provider 名词典，账号行与登录弹窗只显示 Host 下发的字符串。
 - Host↔client 传语义不传文案：Host 仍为默认登录提示带 `hint`（`openLink` / `enterCode`）并原样透传 Provider 说明；SignInDialog 按 `notice.url` / `notice.code` 与问题形状选择浏览器授权、设备码、回调地址 / 授权码输入等布局，操作文案走宿主词典，不再直接铺 Provider 的长英文说明与长 URL；非模式化的 Provider 问题原样呈现，Host 原因用 `{text}` 原样展示。

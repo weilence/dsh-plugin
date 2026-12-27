@@ -14,7 +14,7 @@ const compress = promisify(zstdCompress)
 
 interface WorkspaceFake {
   id: string
-  path: string
+  defaultEnvironmentId: string
   sessionIds: string[]
   attachSession: ReturnType<typeof vi.fn>
   detachSession: ReturnType<typeof vi.fn>
@@ -25,14 +25,12 @@ interface Fixture {
   stored: Map<string, { header: Record<string, unknown>; formatStatus?: 'current' | 'migration-required' }>
   live: Set<string>
   activity: Map<string, unknown[]>
+  workspaces: WorkspaceFake[]
+  environmentPaths: Map<string, string>
   registry: {
     get: ReturnType<typeof vi.fn>
     list: () => WorkspaceFake[]
-    unarchiveSession: ReturnType<typeof vi.fn>
-    headers?: Map<string, unknown>
-    sessionPaths?: Map<string, string>
-    missingSessionPaths?: Set<string>
-    invalidSessionPaths?: Map<string, unknown>
+    environments: { mainDirectory: (environmentId: string) => string }
   }
 }
 
@@ -62,28 +60,26 @@ const exists = async (path: string): Promise<boolean> =>
     },
   )
 
-/**
- * 假宿主：stat/list 只报磁盘上真实存在的工件；attachSession 模拟官方「缓存优先」
- * 的 cwd 强校验——有头缓存时读缓存，没有时退到存储头。
- */
-function makeFixture(withCache: boolean): Fixture {
+/** 假宿主：stat/list 只报磁盘上真实存在的工件，工作区账本按 0.4 的互斥归属与默认环境规则建模。 */
+function makeFixture(): Fixture {
   const stored = new Map<
     string,
     { header: Record<string, unknown>; formatStatus?: 'current' | 'migration-required' }
   >()
   const live = new Set<string>()
   const activity = new Map<string, unknown[]>()
-  const entities: WorkspaceFake[] = []
+  const workspaces: WorkspaceFake[] = []
+  const environmentPaths = new Map<string, string>()
   const registry: Fixture['registry'] = {
-    get: vi.fn((id: string) => entities.find((entity) => entity.id === id)),
-    list: () => entities,
-    unarchiveSession: vi.fn(async () => {}),
-  }
-  if (withCache) {
-    registry.headers = new Map()
-    registry.sessionPaths = new Map()
-    registry.missingSessionPaths = new Set()
-    registry.invalidSessionPaths = new Map()
+    get: vi.fn((id: string) => workspaces.find((entity) => entity.id === id)),
+    list: () => workspaces,
+    environments: {
+      mainDirectory: (environmentId: string) => {
+        const path = environmentPaths.get(environmentId)
+        if (path === undefined) throw new Error(`unknown environment: ${environmentId}`)
+        return path
+      },
+    },
   }
   const presets = { list: vi.fn(async () => [{ id: 'coder' }, { id: 'writer' }]) }
   const ctx = {
@@ -103,7 +99,7 @@ function makeFixture(withCache: boolean): Fixture {
     get: (name: string) => (name === 'agentPresets' ? presets : undefined),
     logger: { warn: vi.fn(), info: vi.fn() },
   } as unknown as Context
-  return { ctx, stored, live, activity, registry }
+  return { ctx, stored, live, activity, workspaces, environmentPaths, registry }
 }
 
 async function writeArtifact(
@@ -130,16 +126,15 @@ async function writeArtifact(
 function workspaceEntity(fixture: Fixture, id: string, canonicalPath: string): WorkspaceFake {
   const entity: WorkspaceFake = {
     id,
-    path: canonicalPath,
+    defaultEnvironmentId: `env:${id}`,
     sessionIds: [],
     attachSession: vi.fn(async (sessionId: string) => {
       if (!entity.sessionIds.includes(sessionId)) {
-        const cached = fixture.registry.sessionPaths?.get(sessionId)
-        const header = fixture.stored.get(sessionId)?.header
-        const cwd = cached ?? (typeof header?.cwd === 'string' ? header.cwd : undefined)
-        if (cwd === undefined) throw new Error('会话没有可校验的 cwd')
-        if ((await realpath(cwd)) !== entity.path) {
-          throw new Error(`其 cwd 解析到 '${cwd}'`)
+        if (!fixture.stored.has(sessionId)) throw new Error('会话存储中不存在该会话')
+        if (
+          fixture.workspaces.some((other) => other.id !== entity.id && other.sessionIds.includes(sessionId))
+        ) {
+          throw new Error(`会话已归属其他工作区`)
         }
         entity.sessionIds = [sessionId, ...entity.sessionIds]
       }
@@ -148,6 +143,8 @@ function workspaceEntity(fixture: Fixture, id: string, canonicalPath: string): W
       entity.sessionIds = entity.sessionIds.filter((candidate) => candidate !== sessionId)
     }),
   }
+  fixture.workspaces.push(entity)
+  fixture.environmentPaths.set(entity.defaultEnvironmentId, canonicalPath)
   return entity
 }
 
@@ -165,7 +162,7 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
     await mkdir(join(root, 'new-ws'))
     oldCwd = await realpath(join(root, 'old-ws'))
     newCwd = await realpath(join(root, 'new-ws'))
-    f = makeFixture(true)
+    f = makeFixture()
     ;(f.stored as unknown as { __root?: string }).__root = root
     await writeArtifact(
       root,
@@ -178,8 +175,6 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
     target = workspaceEntity(f, 'ws-new', newCwd)
     old = workspaceEntity(f, 'ws-old', oldCwd)
     old.sessionIds = ['root']
-    ;(f.registry.list as unknown as () => WorkspaceFake[]) = () => [old, target]
-    f.registry.get = vi.fn((id: string) => [old, target].find((entity) => entity.id === id))
   })
   afterEach(async () => {
     await rm(root, { recursive: true, force: true })
@@ -189,11 +184,12 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
   const artifactPath = (cwd: string): string =>
     join(artifactDir(cwd), zstd ? 'session.v4.jsonl.zstd' : 'session.v4.jsonl')
 
-  it('快路径：cwd 已等于目标路径时只补账本，不动文件', async () => {
+  it('快路径：cwd 已等于目标主目录时只转移账本，不动文件', async () => {
     f.stored.set('root', { header: headerOf('root', newCwd), formatStatus: 'current' })
     const result = await migrateSession(f.ctx, root, { sessionId: 'root', workspaceId: 'ws-new' })
     expect(result).toEqual({ ok: true, moved: false, attached: true })
     expect(target.sessionIds).toContain('root')
+    expect(old.sessionIds).not.toContain('root')
     await expect(exists(artifactDir(oldCwd))).resolves.toBe(true)
   })
 
@@ -206,7 +202,6 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
       `${eventLine('user/message', {}, 0)}\n${eventLine('agent-preset/selected', { agentPreset: 'coder' }, 1)}\n`,
     )
     await expect(exists(artifactDir(oldCwd))).resolves.toBe(false)
-    expect(f.registry.sessionPaths?.get('root')).toBe(newCwd)
     expect(target.sessionIds).toContain('root')
     expect(old.sessionIds).not.toContain('root')
   })
@@ -228,18 +223,55 @@ describe.each([false, true])('原地迁移（zstd=%s）', (zstd) => {
     expect(appended.data.cwd).toBe(newCwd)
   })
 
-  it('注册表不支持在线补挂时报告 membershipPending，不调 attach', async () => {
-    const bare = makeFixture(false)
-    ;(bare.stored as unknown as { __root?: string }).__root = root
-    bare.stored.set('root', { header: headerOf('root', oldCwd), formatStatus: 'current' })
-    const bareTarget = workspaceEntity(bare, 'ws-new', newCwd)
-    ;(bare.registry.list as unknown as () => WorkspaceFake[]) = () => [bareTarget]
-    bare.registry.get = vi.fn(() => bareTarget)
-    const result = await migrateSession(bare.ctx, root, { sessionId: 'root', workspaceId: 'ws-new' })
+  it('日志已记录环境时补记目标环境的 change 事件', async () => {
+    await rm(artifactDir(oldCwd), { recursive: true })
+    await writeArtifact(
+      root,
+      'root',
+      oldCwd,
+      [
+        eventLine('working-directory/change', { cwd: oldCwd }, 0),
+        eventLine('environment/change', { id: old.defaultEnvironmentId }, 1),
+        eventLine('user/message', {}, 2),
+      ],
+      zstd,
+    )
+    const result = await migrateSession(f.ctx, root, { sessionId: 'root', workspaceId: 'ws-new' })
+    expect(result).toEqual({ ok: true, moved: true, attached: true })
+    const artifact = await readSessionArtifactFile(artifactPath(newCwd), zstd)
+    const lines = artifact.bodyText.trimEnd().split('\n')
+    expect(JSON.parse(lines[3]!)).toMatchObject({
+      type: 'working-directory/change',
+      seq: 3,
+      data: { cwd: newCwd },
+    })
+    expect(JSON.parse(lines[4]!)).toMatchObject({
+      type: 'environment/change',
+      seq: 4,
+      data: { id: target.defaultEnvironmentId },
+    })
+  })
+
+  it('旧工作区释放归属失败时报告 membershipPending，文件已迁移但不挂目标', async () => {
+    old.detachSession.mockRejectedValueOnce(new Error('disk busy'))
+    const result = await migrateSession(f.ctx, root, { sessionId: 'root', workspaceId: 'ws-new' })
     expect(result.moved).toBe(true)
     expect(result.attached).toBe(false)
     expect(result.membershipPending).toContain('归入目标工作区失败')
-    expect(bareTarget.attachSession).not.toHaveBeenCalled()
+    expect(result.membershipPending).toContain('从旧工作区移除失败：disk busy')
+    expect(old.sessionIds).toContain('root')
+    expect(target.sessionIds).not.toContain('root')
+  })
+
+  it('目标工作区挂载失败时回滚原归属并报告 membershipPending', async () => {
+    target.attachSession.mockRejectedValueOnce(new Error('target storage busy'))
+    const result = await migrateSession(f.ctx, root, { sessionId: 'root', workspaceId: 'ws-new' })
+    expect(result.moved).toBe(true)
+    expect(result.attached).toBe(false)
+    expect(result.membershipPending).toContain('归入目标工作区失败：target storage busy')
+    expect(result.membershipPending).toContain('已恢复原工作区归属')
+    expect(old.sessionIds).toContain('root')
+    expect(target.sessionIds).not.toContain('root')
   })
 
   it('已加载或活跃即拒绝，文件不动', async () => {
@@ -287,7 +319,7 @@ describe('预设迁移', () => {
     root = await mkdtemp(join(tmpdir(), 'dsh-sessions-preset-'))
     oldCwd = join(root, 'old-ws')
     await mkdir(oldCwd)
-    f = makeFixture(true)
+    f = makeFixture()
     ;(f.stored as unknown as { __root?: string }).__root = root
     await writeArtifact(
       root,

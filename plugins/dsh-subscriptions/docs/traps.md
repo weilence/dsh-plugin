@@ -48,7 +48,7 @@
 - Host 补的登录提示只有宿主语言，仍须带 `hint` 并保留 Provider 原始说明；SignInDialog 按 `notice.url` / `code` 与问题结构组织本地化操作文案，不再把长 URL 或冗长英文说明直接铺进正文。
 - 长 OAuth URL 不放在可见文本节点里：授权卡只显示主机名，完整链接只进入 `href` 与复制值；卡片、文本与控件统一 `min-width: 0` / `max-width: 100%`，用户可换行文本用 `overflow-wrap: anywhere`，否则 720px 弹窗会出现横向滚动条。
 - 界面语言切换后只改 profiles 不够：注册表里的名字是注册时的快照，必须 `replace` 已注册的路由。client 上报失败不能记为已上报，连接重建（Host 可能已重启）要重新上报；宿主刚启动、浏览器连上来之前选择器先显示英文名，多个浏览器语言不同时后到者胜。
-- `@earendil-works/pi-ai` 的版本须与宿主 catalog 对齐，两份 pi-ai 的内置目录可能不同；`PiAiProvidersModule` 只在运行时用到 `builtinModels`。
+- `@earendil-works/pi-ai` 的版本须与宿主自带版本精确对齐（0.4.0-rc.1 为 `1.11.0`）；`^1.11.0` 在更新 registry 上可能解析到 1.12.x，与宿主打包的 1.11.0 存在 Provider 类型品牌字段差异，类型检查会直接失败。两份 pi-ai 的内置目录也可能不同；`PiAiProvidersModule` 只在运行时用到 `builtinModels`。
 - 智谱 PAT 缓存以登录令牌为键：令牌更换（重新登录）后不复用旧位置；`AUTH` 失败要立即作废缓存；距过期不足 120 秒即重新签发。
 - pi-ai 的 ChatGPT OAuth（`openai`）在登录时要求 `LoginOptions.getDeviceId` 返回安装实例 UUID，缺省会在发起授权前直接失败；UUID 必须持久化并跨登录、重启复用。
 - pi-ai 的 OpenAI Responses 实现用 `model.provider === "openai"` 且 baseUrl 为 `https://api.openai.com/v1` 判断 ChatGPT 订阅令牌。第二个账号的路由键是 `openai-2`，交给协议实现前不还原 Provider id 与端点就会被当成 API Key 处理。

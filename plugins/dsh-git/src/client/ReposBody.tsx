@@ -350,12 +350,10 @@ export function ReposBody({
   const filtering = debouncedQuery.length > 0 || ref !== null
   const commits = log.phase === 'done' ? log.commits : []
 
-  // 会话视图里声明接管 composer 覆盖层（轨迹 / 统计视图同款）：宿主隐藏聊天宽拖拽带——它们贯穿
-  // 对话 body 全高，否则会以聊天列边缘为基准竖着穿过本面板、偷走点击；视图区改为固定高度全幅、
-  // 面板自己滚动，输入框浮在底部（CommitGraph 的 .wrap 为它预留底部空间）。右侧栏位置没有对话根
-  // 祖先，声明不起作用。
+  // 会话视图通过负下边距延伸到输入框下方（CommitGraph 的 .wrap 为输入框预留底部空间），
+  // 右侧栏位置没有对话根祖先，变量回退让这层退化成无效果。
   return (
-    <div className={css.body} data-conversation-composer-overlay="">
+    <div className={css.body}>
       <div className={css.tools}>
         <MenuSelect
           rootClassName={css.repoSelect}

@@ -407,8 +407,10 @@ describe('Git 仓库标签体', () => {
     const visible = texts(tree)
     expect(visible).toContain('alpha（alpha）')
     expect(visible).not.toContain('/workspace/alpha')
-    // 根节点声明接管 composer 覆盖层（轨迹 / 统计视图同款）：会话视图里宿主隐藏聊天宽拖拽带
-    expect(tree.root.findByProps({ 'data-conversation-composer-overlay': '' }).type).toBe('div')
+    // 会话视图按消息列占满剩余高度，不再使用已移除的 composer 覆盖层标记
+    expect(
+      tree.root.findAll((node: ReactTestInstance) => 'data-conversation-composer-overlay' in node.props),
+    ).toHaveLength(0)
     // 工具行：引用选择器锚点显示扫描信息里的当前分支
     expect(texts(tree.root.findByProps({ 'aria-label': t('filter.refLabel') }))).toEqual(['main'])
     // 节点顺序：工作区伪节点（干净时一行说明）→ HEAD 行（双圈、主题加粗）→ 其余提交

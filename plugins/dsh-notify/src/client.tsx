@@ -6,7 +6,7 @@ import { ToneChip } from '@dsh-plugins/client-ui/tone'
 // ctx.slots / ctx.locale 与 plugins.bundle.config 槽位的 Context 声明合并。
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
-// 0.3.0 起会话状态服务独立成包：类型与 uiSession.sessionStatus 声明合并都在这里。
+// 0.3.0 起会话状态服务独立成包：类型与 uiSession:sessionStatus 声明合并在同一包。
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -191,13 +191,13 @@ function NotifySection({ t }: NotifySectionProps) {
   )
 }
 
-// uiSession.sessionStatus 由官方 session-status 插件挂到 uiSession 上的独立服务，
+// uiSession:sessionStatus 由官方 session-status 插件挂到 uiSession 上的独立服务，
 // 读取它的插件必须显式注入子服务路径，只注入 uiSession 会在取属性时被拒。
 export const inject: string[] = [
   'remote',
   'sessions',
   'uiSession',
-  'uiSession.sessionStatus',
+  'uiSession:sessionStatus',
   'uiWorkspace',
   'slots',
   'locale',

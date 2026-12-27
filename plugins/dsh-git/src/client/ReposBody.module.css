@@ -1,10 +1,18 @@
 .body {
   display: flex;
   flex-direction: column;
+  z-index: 1;
+  flex: 1 1 0;
   min-height: 0;
-  height: 100%;
+  /* 右侧栏没有对话滚动体，变量回退为 0px 才不吃掉面板底部；会话视图见下方规则。 */
+  margin-block: 1px calc(-1 * var(--dsh-composer-height, 0px));
+  overflow: hidden;
   /* 面板内部的 z-index 不外溢：会话视图的标签行压在面板顶边之上，激活条不被面板盖住（轨迹同款） */
   isolation: isolate;
+}
+
+[data-conversation-content] .body {
+  margin-block: 1px calc(-1 * var(--dsh-composer-height, 152px));
 }
 
 /*
