@@ -69,6 +69,7 @@ catalog:
   '@deepseek-ai/dsh-storage-domain': 0.4.0-rc.1
   '@deepseek-ai/dsh-system-prompt': 0.4.0-rc.1
   '@deepseek-ai/dsh-tools': 0.4.0-rc.1
+  '@deepseek-ai/dsh-user-approval': 0.4.0-rc.1
   '@deepseek-ai/dsh-user-questions': 0.4.0-rc.1
   '@deepseek-ai/dsh-util-workspace-path': 0.4.0-rc.1
   '@deepseek-ai/dsh-util-values': 0.4.0-rc.1

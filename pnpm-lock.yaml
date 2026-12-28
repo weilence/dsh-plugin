@@ -123,6 +123,9 @@ catalogs:
     '@deepseek-ai/dsh-tools':
       specifier: 0.4.0-rc.1
       version: 0.4.0-rc.1
+    '@deepseek-ai/dsh-user-approval':
+      specifier: 0.4.0-rc.1
+      version: 0.4.0-rc.1
     '@deepseek-ai/dsh-user-questions':
       specifier: 0.4.0-rc.1
       version: 0.4.0-rc.1
@@ -335,6 +338,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: 'catalog:'
         version: 0.4.0-rc.1(59c1886f6b6654ef9d58e9751e17972f)
+      '@deepseek-ai/dsh-user-approval':
+        specifier: 'catalog:'
+        version: 0.4.0-rc.1(5cd89e744a37a33e56351157148090ea)
       '@deepseek-ai/dsh-util-values':
         specifier: 'catalog:'
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)

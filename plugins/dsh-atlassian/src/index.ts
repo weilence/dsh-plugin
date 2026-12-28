@@ -3,6 +3,7 @@ import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-user-approval'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError, registerBridgeRoute } from '@dsh-plugins/shared/http'
 import { createGatedTools } from '@dsh-plugins/shared/tools'
@@ -53,11 +54,15 @@ export async function apply(ctx: Context): Promise<void> {
     'dsh-atlassian: read tools',
   )
 
-  // 写工具执行前的人工审批：dryRun 不触发，只有带有效 confirmation 的真实写调用才弹。
-  // 站点 allowWrites 与摘要校验仍在工具体里；这里把「模型自律」变成宿主约束。
+  // 真实写调用按会话审批策略决定是否走宿主人审：ask 弹审批，never（完全权限预设）直接放行。
   ctx.effect(() => {
     return ctx.on('tools/pre-execute', async (exec, next) => {
-      if (!needsHostApproval(exec.name, exec.arguments)) return next()
+      const approval = ctx.get('approval')
+      const policy =
+        exec.agent === undefined || approval === undefined
+          ? 'ask'
+          : (approval.overrideOf(exec.agent.session) ?? approval.config.policy ?? 'ask')
+      if (!needsHostApproval(exec.name, exec.arguments, policy)) return next()
       return {
         kind: 'ask',
         reason: `Atlassian write operation: ${exec.name}`,

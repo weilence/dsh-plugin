@@ -57,7 +57,6 @@ export const zh = {
   'tool.field.space': '空间',
   'tool.updatedAt': '更新于 {date}',
 
-  'tool.state.preview': '预览',
   'tool.state.unverified': '已执行 · 未核对',
   'tool.snapshot.title': '工单快照',
   'tool.verify.failed': '写后核对失败',
@@ -73,14 +72,8 @@ export const zh = {
   'tool.versions.archived': '已归档',
   'tool.versions.releaseDate': '发布日期 {date}',
 
-  'tool.request.url': 'URL',
-  'tool.request.body': '请求体',
-  'tool.request.confirmation': '确认摘要',
-  'tool.request.confirmHint': '确认后以相同参数重新调用并传 confirm；执行时会弹出宿主审批。',
-  'tool.request.noBody': '（无）',
   'tool.request.truncatedHint': '响应已截断，仅显示前 32 KiB。',
   'tool.request.emptyResponse': '（无响应体）',
-  'tool.comment.body': '评论正文',
   'tool.comment.created': '评论 #{id} 已创建',
   'tool.transition.done': '已执行流转：{name}（id={id}）',
   'tool.update.fields': '更新字段：{fields}',
@@ -144,7 +137,7 @@ export const zh = {
   'form.defaultHint': '多站点时，工作区与项目键都未唯一命中的调用落到默认站点',
   'form.allowWrites': '允许写操作',
   'form.allowWritesHint':
-    '默认关闭。开启后模型才能调用评论、流转、改字段与 REST 写请求；每次真实写入还会弹出宿主审批',
+    '默认关闭。开启后模型才能调用评论、流转、改字段与 REST 写请求；当前会话审批策略为 ask 时，宿主会在写入前弹出审批',
 
   'validate.name': '站点名需匹配 ^[a-z0-9][a-z0-9-]{0,31}$，如 acme',
   'validate.duplicate': '站点名「{name}」已存在',
@@ -223,7 +216,6 @@ export const en: { [Key in AtlassianKey]: string } = {
   'tool.field.space': 'Space',
   'tool.updatedAt': 'Updated {date}',
 
-  'tool.state.preview': 'Preview',
   'tool.state.unverified': 'Executed · unverified',
   'tool.snapshot.title': 'Issue snapshot',
   'tool.verify.failed': 'Post-write verification failed',
@@ -240,15 +232,8 @@ export const en: { [Key in AtlassianKey]: string } = {
   'tool.versions.archived': 'Archived',
   'tool.versions.releaseDate': 'Release date {date}',
 
-  'tool.request.url': 'URL',
-  'tool.request.body': 'Request body',
-  'tool.request.confirmation': 'Confirmation',
-  'tool.request.confirmHint':
-    'Re-call with the same arguments plus confirm to execute; the host asks for approval.',
-  'tool.request.noBody': '(none)',
   'tool.request.truncatedHint': 'Response truncated to the first 32 KiB.',
   'tool.request.emptyResponse': '(no response body)',
-  'tool.comment.body': 'Comment body',
   'tool.comment.created': 'Comment #{id} created',
   'tool.transition.done': 'Transition executed: {name} (id={id})',
   'tool.update.fields': 'Updated fields: {fields}',
@@ -316,7 +301,7 @@ export const en: { [Key in AtlassianKey]: string } = {
   'form.defaultHint': 'Calls matching no workspace and no project key land here in multi-site setups',
   'form.allowWrites': 'Allow writes',
   'form.allowWritesHint':
-    'Off by default. Enables comments, transitions, field updates and REST writes for this site; every real write also requires host approval',
+    'Off by default. Enables comments, transitions, field updates and REST writes for this site; when the session approval policy is ask, the host asks for approval before writing',
 
   'validate.name': 'Site name must match ^[a-z0-9][a-z0-9-]{0,31}$, e.g. acme',
   'validate.duplicate': 'Site name "{name}" already exists',

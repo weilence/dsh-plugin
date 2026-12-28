@@ -25,8 +25,8 @@
 - `agent.steer(createUserMessage({ content, source: { kind: 'user' } }))` 是命令提交模型的唯一通道（`dsh-plan-mode` 先例）；`agent.inject` 不唤醒 agent。
 - 命令 handler 禁止网络调用（强制约定见 [spec.md](spec.md)「强制约定」，取舍理由见 [decisions.md](decisions.md)）。
 - 附件下载链路易漏点：`issue()` 的 fields 要显式带 `attachment`（同 description 的裁剪语义）；附件 id 无项目键线索，多站点时 `site` 参数要显式传（fail explicitly）。
-- 写请求的安全边界不能靠模型自律：`allowWrites` 缺省关闭、非 GET 必须先 `dryRun` 拿 `confirmation`、执行前再重算摘要并挂宿主 `ask`。只校验摘要只能证明「预览过同一请求」，不能证明「用户批准过」，所以三层都要在。
-- `confirmation` 必须绑定站点、baseUrl、方法、归一化 path 与 body；别只哈希 body，否则能预览一个请求、执行另一个路径。path 用 URL 归一化后再检查 origin / base path，并额外检查解码后的路径防止 `%2e%2e` 越过上下文路径。
+- 写操作不能对宿主无条件返回 `ask`：`approval: never`（完全权限预设）会把每个 `ask` 直接判 `rejected`，模型看到的“用户拒绝”实际是宿主自动拒绝。插件按 `approval.overrideOf(session) ?? config.policy ?? 'ask'` 判定：`ask` 才申请审批，`never` 放行；站点 `allowWrites` 缺省关闭仍由工具体内校验。
+- 写请求的 path 必须先用 URL 归一化再检查 origin / base path，并额外检查解码后的路径防止 `%2e%2e` 越过上下文路径。
 - 写成功后的读回失败（如缺读权限）不等于写失败：必须显式返回 `verificationError` 并说明写已成功，否则模型会重试造成重复写入。
 - 站点开关的 UI 只在 `allowWrites === true` 时落字段；不要往 `SiteDraft` 里落 `allowWrites: false`，避免与「未配置＝关闭」双口径。
 - 工作区关联的 cwd 依赖 Web 客户端上报，勿改成猜进程 cwd——与 dsh-mcp 工作区档同前提（客户端未连时的回落行为见 [spec.md](spec.md)「站点与凭据模型」）。

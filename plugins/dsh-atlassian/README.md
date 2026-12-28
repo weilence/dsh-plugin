@@ -29,15 +29,14 @@ DSH Web 插件：把 Jira 与 Confluence 深度接入开发流程——多站点
   - `/conf <主题或问题>`：知识库问答——AI 用 `confluence_search` 检索、把真正相关的文档逐篇读完后回答，附文档清单；
   - 命令不带站点参数：站点一律由配置自动关联（见「多站点规则」）。
   - 命令 handler 不做任何网络调用：校验输入后组织一句提示经 `agent.steer()` 提交，查询与展示全部由模型用工具完成。
-- **聊天卡片**：12 个工具都注册 `tool.call.toolview` 卡片。行壳复用宿主原生 24px DisclosureRow 基线（前置图标、本地化动作标题、灰色摘要、状态 Tag、外链图标）；展开区按结果结构化展示——工单/页面正文用 Markdown 渲染，检索、流转、版本给出条目列表，写操作展示 dryRun 请求预览或完成态 HTTP 响应 / 工单快照。界面文案走宿主 locale，业务事实来自持久化的 `presentationMeta`。未注册名回落宿主通用卡。
+- **聊天卡片**：12 个工具都注册 `tool.call.toolview` 卡片。行壳复用宿主原生 24px DisclosureRow 基线（前置图标、本地化动作标题、灰色摘要、状态 Tag、外链图标）；展开区按结果结构化展示——工单/页面正文用 Markdown 渲染，检索、流转、版本给出条目列表，写操作展示 HTTP 响应 / 工单快照。界面文案走宿主 locale，业务事实来自持久化的 `presentationMeta`。未注册名回落宿主通用卡。
 
 ## 写操作安全
 
-1. 站点配置必须显式勾选「允许写操作」（`allowWrites: true`，缺省关闭）；关闭时连写操作的 dryRun 也拒绝。
-2. 任何写工具/写 REST 请求都先以 `dryRun: true` 调用：只返回将要发送的精确 `method / path / body` 与 `confirmation` 摘要，不发请求。
-3. 确认后以相同参数再次调用并传入 `confirm: <摘要>`；插件重算请求，摘要不匹配时直接拒绝。之后宿主还会在 `tools/pre-execute` 弹出人工审批，未批准不会执行。
-4. `jira_request` / `confluence_request` 的 path 必须以 `/` 开头，并留在已配置地址的 origin 与 base path 内；无法用绝对 URL 访问其它主机。
-5. 写响应不倾倒完整 issue JSON：类型化写工具读回并只返回 status、resolution、fixVersions、assignee（及账号标识）等关键字段；通用 REST 响应上限 32 KiB，超出时明确标记截断。
+1. 站点配置必须显式勾选「允许写操作」（`allowWrites: true`，缺省关闭）；关闭时所有写入口在发送前直接拒绝。
+2. 写工具与写 REST 请求单次调用即发送。当前会话审批策略为 `ask` 时，宿主会在真实写入前弹出人工审批，未批准不会执行；策略为 `never`（完全权限预设）时直接执行。站点 `allowWrites` 与宿主审批策略共同决定一次写入是否放行。
+3. `jira_request` / `confluence_request` 的 path 必须以 `/` 开头，并留在已配置地址的 origin 与 base path 内；无法用绝对 URL 访问其它主机。
+4. 写响应不倾倒完整 issue JSON：类型化写工具读回并只返回 status、resolution、fixVersions、assignee（及账号标识）等关键字段；通用 REST 响应上限 32 KiB，超出时明确标记截断。
 
 本轮写面覆盖 Jira 评论、流转、字段更新与两类通用 REST 入口；建单、工时、搜索分页、Confluence 类型化页面写/附件上传、issue link、watcher 与 agile sprint 仍未实现。
 

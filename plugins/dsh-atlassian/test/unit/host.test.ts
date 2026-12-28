@@ -42,12 +42,21 @@ interface CapturedResponse {
 
 const TRUSTED = { host: '127.0.0.1:1', 'sec-fetch-site': 'same-origin', [API_HEADER]: '1' }
 
-function makeHarness(initialSites: unknown, initialTokens: Record<string, string> = {}) {
+interface ApprovalStub {
+  overrideOf: (session: unknown) => 'ask' | 'never' | undefined
+  config: { policy?: 'ask' | 'never' }
+}
+
+function makeHarness(
+  initialSites: unknown,
+  initialTokens: Record<string, string> = {},
+  approval?: ApprovalStub,
+) {
   const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
   let registry: AgentToolRegistry | undefined
   const commands: { name: string }[] = []
   // AgentToolRegistry.set 以对象身份为 Agent 记名，假 Agent 即可驱动门控断言。
-  const agents: object[] = [{ id: 'test-agent' }]
+  const agents: object[] = [{ id: 'test-agent', session: {} }]
   const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
   const rowConfig: Record<string, unknown> = { sites: initialSites }
   const entry = { options: { id: ROW_ID, name: '@weilence/dsh-atlassian' } }
@@ -57,6 +66,7 @@ function makeHarness(initialSites: unknown, initialTokens: Record<string, string
   const entryRow = { entry, inherited: rowConfig, override: {} as Record<string, unknown> }
 
   const ctx = {
+    get: (name: string) => (name === 'approval' ? approval : undefined),
     effect: (register: () => unknown, _label?: string) => register(),
     webServer: {
       host: '127.0.0.1',
@@ -178,8 +188,12 @@ const serverSeed: SiteDraft = {
   confluenceUrl: 'http://conf.intra:8090',
 }
 
-async function harness(initialSites: unknown = [], tokens: Record<string, string> = {}) {
-  const made = makeHarness(initialSites, tokens)
+async function harness(
+  initialSites: unknown = [],
+  tokens: Record<string, string> = {},
+  approval?: ApprovalStub,
+) {
+  const made = makeHarness(initialSites, tokens, approval)
   await apply(made.ctx as unknown as Context)
   return made
 }
@@ -219,30 +233,62 @@ describe('apply 装配', () => {
     expect(made.registry?.get('jira_search', made.agent)).toBeUndefined()
   })
 
-  it('tools/pre-execute 只对带 confirmation 的非 dryRun 写调用 ask；预览/GET 走 next', async () => {
+  it('tools/pre-execute 在无 approval 服务时对真实写调用 ask；GET 走 next', async () => {
     const made = await harness([seedSite], { ATLASSIAN_ACME_TOKEN: 'tok' })
     const handler = made.handlers.get('tools/pre-execute')?.[0]
     expect(handler).toBeTypeOf('function')
     const next = vi.fn(async () => ({ kind: 'allow' }))
     const ask = await handler?.(
-      { name: 'jira_update_issue', arguments: { key: 'P-1', fields: {}, confirm: 'abc' } },
+      { name: 'jira_update_issue', arguments: { key: 'P-1', fields: {} }, agent: made.agent },
       next,
     )
     expect(ask).toMatchObject({ kind: 'ask' })
     expect(next).not.toHaveBeenCalled()
 
-    const preview = await handler?.(
-      { name: 'jira_update_issue', arguments: { key: 'P-1', fields: {}, dryRun: true } },
-      next,
-    )
-    expect(preview).toEqual({ kind: 'allow' })
-    expect(next).toHaveBeenCalledTimes(1)
-
     await handler?.(
-      { name: 'jira_request', arguments: { method: 'GET', path: '/rest/api/3/serverInfo' } },
+      {
+        name: 'jira_request',
+        arguments: { method: 'GET', path: '/rest/api/3/serverInfo' },
+        agent: made.agent,
+      },
       next,
     )
-    expect(next).toHaveBeenCalledTimes(2)
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('tools/pre-execute 按会话审批策略决定：ask 弹审批，never（完全权限）放行', async () => {
+    const cases: {
+      policy: { override?: 'ask' | 'never'; config?: 'ask' | 'never' }
+      expected: 'ask' | 'pass'
+    }[] = [
+      { policy: { override: 'ask' }, expected: 'ask' },
+      { policy: { override: 'never', config: 'ask' }, expected: 'pass' },
+      { policy: { config: 'never' }, expected: 'pass' },
+      { policy: { config: 'ask' }, expected: 'ask' },
+    ]
+    for (const entry of cases) {
+      const made = await harness(
+        [seedSite],
+        { ATLASSIAN_ACME_TOKEN: 'tok' },
+        {
+          overrideOf: () => entry.policy.override,
+          config: { policy: entry.policy.config },
+        },
+      )
+      const handler = made.handlers.get('tools/pre-execute')?.[0]
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const decision = await handler?.(
+        { name: 'jira_add_comment', arguments: { key: 'P-1', body: 'x' }, agent: made.agent },
+        next,
+      )
+      if (entry.expected === 'ask') {
+        expect(decision).toMatchObject({ kind: 'ask' })
+        expect(next).not.toHaveBeenCalled()
+      } else {
+        expect(decision).toEqual({ kind: 'allow' })
+        expect(next).toHaveBeenCalledTimes(1)
+      }
+    }
   })
 })
 

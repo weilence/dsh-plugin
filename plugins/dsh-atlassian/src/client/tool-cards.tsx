@@ -224,17 +224,14 @@ interface CommentMeta {
 interface ActionMeta {
   kind: 'atlassian-action'
   action: ActionName
-  state: 'dryRun' | 'done'
   site?: string
   key?: string
   request?: RequestMeta
-  confirmation?: string
   httpStatus?: number
   contentType?: string
   response?: unknown
   responseText?: string
   responseTruncated: boolean
-  commentBody?: string
   comment?: CommentMeta
   transition?: { id: string; name: string }
   fieldNames: string[]
@@ -439,33 +436,29 @@ function parseTransitionBrief(value: unknown): { id: string; name: string } | un
 function asActionMeta(meta: unknown, action: ActionName): ActionMeta | null {
   const record = metaOfKind(meta, 'atlassian-action')
   if (record === null || record['action'] !== action) return null
-  const state = record['state']
-  if (state !== 'dryRun' && state !== 'done') return null
+  // 旧版本 dryRun 留下的预览记录没有执行事实，回落工具原文。
+  if (record['state'] === 'dryRun') return null
   const request = record['request'] === undefined ? undefined : parseRequest(record['request'])
   if (record['request'] !== undefined && request === null) return null
   const transition = parseTransitionBrief(record['transition'])
   if (action === 'jira-request' || action === 'confluence-request') {
     if (request === null || request === undefined) return null
-    if (state === 'done' && typeof record['httpStatus'] !== 'number') return null
+    if (typeof record['httpStatus'] !== 'number') return null
   } else {
     if (nonEmpty(record, 'key') === undefined) return null
-    if (state === 'dryRun' && (request === null || request === undefined)) return null
     if (action === 'jira-transition-issue' && transition === undefined) return null
   }
   return {
     kind: 'atlassian-action',
     action,
-    state,
     site: nonEmpty(record, 'site'),
     key: nonEmpty(record, 'key'),
     request: request ?? undefined,
-    confirmation: nonEmpty(record, 'confirmation'),
     httpStatus: typeof record['httpStatus'] === 'number' ? record['httpStatus'] : undefined,
     contentType: nonEmpty(record, 'contentType'),
     response: Object.hasOwn(record, 'response') ? record['response'] : undefined,
     responseText: stringOf(record, 'responseText'),
     responseTruncated: record['responseTruncated'] === true,
-    commentBody: stringOf(record, 'commentBody'),
     comment: parseComment(record['comment']),
     transition,
     fieldNames: Array.isArray(record['fieldNames'])
@@ -1023,7 +1016,6 @@ function tagNodes(tags: ReactNode[]): ReactNode | undefined {
 }
 
 function actionSuffix(meta: ActionMeta, t: AtlassianT): ReactNode | undefined {
-  if (meta.state === 'dryRun') return <Tag tone="info">{t('tool.state.preview')}</Tag>
   if (meta.action === 'jira-request' || meta.action === 'confluence-request') {
     const tags: ReactNode[] = []
     if (meta.httpStatus !== undefined) {
@@ -1059,33 +1051,6 @@ function actionSuffix(meta: ActionMeta, t: AtlassianT): ReactNode | undefined {
     )
   }
   return tagNodes(tags)
-}
-
-function DryRunBody(props: { request: RequestMeta; confirmation?: string; t: AtlassianT }): ReactNode {
-  const { request, confirmation, t } = props
-  return (
-    <>
-      <div className={styles.kvRow}>
-        <span className={styles.kvLabel}>{t('tool.request.url')}</span>
-        <span className={styles.urlValue}>{request.url}</span>
-      </div>
-      <div className={styles.block}>
-        <div className={styles.blockLabel}>{t('tool.request.body')}</div>
-        {request.body === undefined ? (
-          <div className={styles.itemMeta}>{t('tool.request.noBody')}</div>
-        ) : (
-          <pre className={styles.code}>{JSON.stringify(request.body, null, 2)}</pre>
-        )}
-      </div>
-      {confirmation === undefined ? null : (
-        <div className={styles.kvRow}>
-          <span className={styles.kvLabel}>{t('tool.request.confirmation')}</span>
-          <code className={styles.hash}>{confirmation}</code>
-        </div>
-      )}
-      <div className={styles.note}>{t('tool.request.confirmHint')}</div>
-    </>
-  )
 }
 
 function ResponseBody(props: { meta: ActionMeta; t: AtlassianT }): ReactNode {
@@ -1163,23 +1128,6 @@ function VerificationNotice(props: { error: string; t: AtlassianT }): ReactNode 
 
 function ActionBody(props: { meta: ActionMeta; t: AtlassianT }): ReactNode {
   const { meta, t } = props
-  if (meta.state === 'dryRun') {
-    return (
-      <div className={styles.surface}>
-        <div className={styles.stack}>
-          {meta.commentBody === undefined ? null : (
-            <div className={styles.block}>
-              <div className={styles.blockLabel}>{t('tool.comment.body')}</div>
-              <pre className={styles.rawText}>{meta.commentBody}</pre>
-            </div>
-          )}
-          {meta.request === undefined ? null : (
-            <DryRunBody request={meta.request} confirmation={meta.confirmation} t={t} />
-          )}
-        </div>
-      </div>
-    )
-  }
   if (meta.action === 'jira-request' || meta.action === 'confluence-request') {
     return <ResponseBody meta={meta} t={t} />
   }

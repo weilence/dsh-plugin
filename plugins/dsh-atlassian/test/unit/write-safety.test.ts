@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  assertConfirmation,
   assertRequestBodyBounded,
   assertWritesEnabled,
-  confirmationOf,
   needsHostApproval,
   normalizeApiPath,
-  stableStringify,
 } from '../../src/write-safety'
 import type { ProductSite, SiteDraft } from '../../src/shared'
 
@@ -57,41 +54,23 @@ describe('写保护', () => {
     expect(() => assertWritesEnabled(site)).not.toThrow()
   })
 
-  it('confirmation 绑定站点地址、方法、路径与 body，且与对象键顺序无关', () => {
-    const base = {
-      product: 'jira' as const,
-      site: server,
-      method: 'POST' as const,
-      path: '/rest/api/2/issue/P-1/transitions',
-      body: { transition: { id: '5' }, fields: { fixVersions: [{ name: 'RC7' }] } },
-    }
-    const same = {
-      ...base,
-      body: { fields: { fixVersions: [{ name: 'RC7' }] }, transition: { id: '5' } },
-    }
-    const changed = {
-      ...base,
-      body: { transition: { id: '5' }, fields: { fixVersions: [{ name: 'RC8' }] } },
-    }
-    expect(confirmationOf(base)).toBe(confirmationOf(same))
-    expect(confirmationOf(base)).not.toBe(confirmationOf(changed))
-    expect(stableStringify({ a: 1, b: [2, 3] })).toBe('{"a":1,"b":[2,3]}')
-    expect(() => assertConfirmation(base, confirmationOf(changed))).toThrow(/不匹配/)
-    expect(() => assertConfirmation(base, undefined)).toThrow(/dryRun/)
-  })
-
   it('请求体超过 64 KiB 显式拒绝', () => {
     expect(() => assertRequestBodyBounded({ body: 'x'.repeat(70 * 1024) })).toThrow(/上限/)
   })
 })
 
 describe('needsHostApproval', () => {
-  it('只对带 confirmation 的真实写调用返回 true；dryRun 与 GET 不打扰宿主', () => {
-    expect(needsHostApproval('jira_update_issue', { confirm: 'x' })).toBe(true)
-    expect(needsHostApproval('jira_update_issue', { confirm: 'x', dryRun: true })).toBe(false)
-    expect(needsHostApproval('jira_update_issue', {})).toBe(false)
-    expect(needsHostApproval('jira_request', { method: 'POST', confirm: 'x' })).toBe(true)
-    expect(needsHostApproval('jira_request', { method: 'GET', confirm: 'x' })).toBe(false)
-    expect(needsHostApproval('jira_search', { confirm: 'x' })).toBe(false)
+  it('ask 策略下对真实写调用返回 true；GET、只读工具不打扰宿主', () => {
+    expect(needsHostApproval('jira_update_issue', {})).toBe(true)
+    expect(needsHostApproval('jira_add_comment', { key: 'P-1', body: 'x' }, 'ask')).toBe(true)
+    expect(needsHostApproval('jira_request', { method: 'POST' }, 'ask')).toBe(true)
+    expect(needsHostApproval('jira_request', { method: 'GET' }, 'ask')).toBe(false)
+    expect(needsHostApproval('jira_search', {}, 'ask')).toBe(false)
+  })
+
+  it('never 策略下直接放行，不要求宿主人审', () => {
+    expect(needsHostApproval('jira_update_issue', {}, 'never')).toBe(false)
+    expect(needsHostApproval('jira_transition_issue', { key: 'P-1', transition: '5' }, 'never')).toBe(false)
+    expect(needsHostApproval('confluence_request', { method: 'DELETE' }, 'never')).toBe(false)
   })
 })

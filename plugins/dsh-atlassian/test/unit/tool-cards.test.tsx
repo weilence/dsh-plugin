@@ -254,34 +254,7 @@ describe('tool-cards 原生行与展开视图', () => {
     expect(versions).toContain('发布日期 2026-01-01')
   })
 
-  it('写回执 / REST 卡：预览、响应与核对失败各有结构化展开', () => {
-    const dryRun = render(
-      JiraRequestCard,
-      view(
-        {},
-        {
-          kind: 'atlassian-action',
-          action: 'jira-request',
-          state: 'dryRun',
-          request: {
-            method: 'POST',
-            path: '/rest/api/3/x',
-            url: 'https://acme.atlassian.net/rest/api/3/x',
-            body: { a: 1 },
-          },
-          confirmation: 'abc123',
-        },
-        '原文',
-      ),
-    )
-    expect(dryRun).toContain('Jira REST')
-    expect(dryRun).toContain('POST /rest/api/3/x')
-    expect(dryRun).toContain('预览')
-    expect(dryRun).toContain('https://acme.atlassian.net/rest/api/3/x')
-    expect(dryRun).toContain('&quot;a&quot;: 1')
-    expect(dryRun).toContain('abc123')
-    expect(dryRun).toContain('确认后以相同参数重新调用并传 confirm')
-
+  it('写回执 / REST 卡：响应、快照与核对失败各有结构化展开', () => {
     const response = render(
       ConfRequestCard,
       view(
@@ -289,7 +262,6 @@ describe('tool-cards 原生行与展开视图', () => {
         {
           kind: 'atlassian-action',
           action: 'confluence-request',
-          state: 'done',
           request: { method: 'GET', path: '/rest/api/content/7', url: 'https://x/wiki/rest/api/content/7' },
           httpStatus: 200,
           contentType: 'application/json',
@@ -311,7 +283,6 @@ describe('tool-cards 原生行与展开视图', () => {
         {
           kind: 'atlassian-action',
           action: 'jira-transition-issue',
-          state: 'done',
           key: 'P-1',
           transition: { id: '5', name: '解决问题' },
           issue: {
@@ -342,24 +313,25 @@ describe('tool-cards 原生行与展开视图', () => {
         {
           kind: 'atlassian-action',
           action: 'jira-add-comment',
-          state: 'dryRun',
           key: 'P-1',
-          request: {
-            method: 'POST',
-            path: '/rest/api/3/issue/P-1/comment',
-            url: 'https://acme.atlassian.net/rest/api/3/issue/P-1/comment',
-            body: { body: { type: 'doc' } },
+          site: 'acme',
+          comment: { id: '700', author: '张三' },
+          issue: {
+            key: 'P-1',
+            summary: '摘要',
+            status: '待办',
+            fixVersions: [],
+            url: 'https://x/browse/P-1',
           },
-          confirmation: 'abc',
-          commentBody: '**粗体**',
         },
         '原文',
       ),
     )
     expect(comment).toContain('添加评论 · P-1')
-    expect(comment).toContain('评论正文')
-    expect(comment).toContain('**粗体**')
-    expect(comment).toContain('确认摘要')
+    expect(comment).toContain('评论 #700 已创建')
+    expect(comment).toContain('张三')
+    expect(comment).toContain('工单快照')
+    expect(comment).not.toContain('确认摘要')
 
     const update = render(
       JiraUpdateIssueCard,
@@ -368,7 +340,6 @@ describe('tool-cards 原生行与展开视图', () => {
         {
           kind: 'atlassian-action',
           action: 'jira-update-issue',
-          state: 'done',
           key: 'P-1',
           fieldNames: ['resolution', 'labels'],
           issue: {
@@ -385,6 +356,30 @@ describe('tool-cards 原生行与展开视图', () => {
     expect(update).toContain('更新工单 · P-1')
     expect(update).toContain('resolution, labels')
     expect(update).toContain('更新字段：resolution, labels')
+
+    const legacyPreview = render(
+      JiraAddCommentCard,
+      view(
+        { key: 'P-1', body: '**粗体**' },
+        {
+          kind: 'atlassian-action',
+          action: 'jira-add-comment',
+          state: 'dryRun',
+          key: 'P-1',
+          request: {
+            method: 'POST',
+            path: '/rest/api/3/issue/P-1/comment',
+            url: 'https://acme.atlassian.net/rest/api/3/issue/P-1/comment',
+            body: { body: { type: 'doc' } },
+          },
+          confirmation: 'abc',
+          commentBody: '**粗体**',
+        },
+        '旧版预览原文',
+      ),
+    )
+    expect(legacyPreview).toContain('旧版预览原文')
+    expect(legacyPreview).not.toContain('确认摘要')
   })
 
   it('进行中走 shimmer 摘要；失败态红点 + 错误首行；旧 meta 回落原文', () => {

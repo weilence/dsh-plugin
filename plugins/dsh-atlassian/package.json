@@ -89,6 +89,7 @@
     "@deepseek-ai/dsh-host-webserver": "catalog:",
     "@deepseek-ai/dsh-llm": "catalog:",
     "@deepseek-ai/dsh-tools": "catalog:",
+    "@deepseek-ai/dsh-user-approval": "catalog:",
     "@deepseek-ai/dsh-util-values": "catalog:",
     "@dsh-plugins/client-ui": "workspace:*",
     "@dsh-plugins/shared": "workspace:*",

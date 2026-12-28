@@ -307,7 +307,7 @@ describe('buildTools', () => {
     expect(text).toContain('- 101 · data.xlsx（1.0 MB）')
   })
 
-  it('jira_update_issue：dryRun 不发网、返回精确请求与摘要；同摘要执行后才 PUT 并重查关键字段', async () => {
+  it('jira_update_issue：单次调用即 PUT 并重查关键字段', async () => {
     const calls: { url: string; method: string; body?: string }[] = []
     vi.stubGlobal(
       'fetch',
@@ -341,19 +341,7 @@ describe('buildTools', () => {
       key: 'P-1',
       fields: { resolution: '已解决', fixVersions: ['3.6.10-RC7'] },
     }
-    const preview = (await update?.execute({ ...args, dryRun: true }, fakeExec())) as {
-      request: { body: { fields: Record<string, unknown> } }
-      confirmation: string
-    }
-    expect(calls).toEqual([])
-    expect(preview.request.body.fields).toEqual({
-      resolution: { name: '已解决' },
-      fixVersions: [{ name: '3.6.10-RC7' }],
-    })
-    expect(preview.confirmation).toMatch(/^[a-f0-9]{64}$/)
-    await expect(update?.execute({ ...args, confirm: '0'.repeat(64) }, fakeExec())).rejects.toThrow(/不匹配/)
-    expect(calls).toEqual([])
-    const result = (await update?.execute({ ...args, confirm: preview.confirmation }, fakeExec())) as {
+    const result = (await update?.execute(args, fakeExec())) as {
       issue: { resolution?: string; fixVersions: string[]; assigneeId?: string }
     }
     expect(calls.map((call) => call.method)).toEqual(['PUT', 'GET'])
@@ -365,14 +353,14 @@ describe('buildTools', () => {
     expect(result.issue.assigneeId).toBe('acc-1')
   })
 
-  it('写开关关闭时连 dryRun 也拒绝，不读取凭据或发请求', async () => {
+  it('站点写开关关闭时写工具直接拒绝，不读取凭据或发请求', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
     const tools = buildTools(fakeDeps())
     const update = tools.find((tool) => tool.name === 'jira_update_issue')
-    await expect(
-      update?.execute({ key: 'P-1', fields: { labels: ['a'] }, dryRun: true }, fakeExec()),
-    ).rejects.toThrow(/未开启写操作/)
+    await expect(update?.execute({ key: 'P-1', fields: { labels: ['a'] } }, fakeExec())).rejects.toThrow(
+      /未开启写操作/,
+    )
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
@@ -388,10 +376,7 @@ describe('buildTools', () => {
     const tools = buildTools(deps)
     const update = tools.find((tool) => tool.name === 'jira_update_issue')
     const args = { key: 'P-1', fields: { labels: ['a'] } }
-    const preview = (await update?.execute({ ...args, dryRun: true }, fakeExec())) as {
-      confirmation: string
-    }
-    const result = (await update?.execute({ ...args, confirm: preview.confirmation }, fakeExec())) as {
+    const result = (await update?.execute(args, fakeExec())) as {
       issue?: unknown
       verificationError?: string
     }
@@ -399,7 +384,7 @@ describe('buildTools', () => {
     expect(result.verificationError).toContain('无权读取')
   })
 
-  it('jira_transition_issue：transition 支持名字，screenFields 为空也照样带 fields 预览', async () => {
+  it('jira_transition_issue：transition 支持名字，screenFields 为空也照样带 fields 执行', async () => {
     const calls: { url: string; method: string; body?: string }[] = []
     vi.stubGlobal(
       'fetch',
@@ -441,16 +426,7 @@ describe('buildTools', () => {
       transition: '解决问题',
       fields: { resolution: '已解决', fixVersions: ['3.6.10-RC7'] },
     }
-    const preview = (await transition?.execute({ ...args, dryRun: true }, fakeExec())) as {
-      request: { body: { transition: { id: string }; fields: Record<string, unknown> } }
-      confirmation: string
-    }
-    expect(preview.request.body.transition).toEqual({ id: '5' })
-    expect(preview.request.body.fields).toEqual({
-      resolution: { name: '已解决' },
-      fixVersions: [{ name: '3.6.10-RC7' }],
-    })
-    const result = (await transition?.execute({ ...args, confirm: preview.confirmation }, fakeExec())) as {
+    const result = (await transition?.execute(args, fakeExec())) as {
       transition: { id: string; name: string }
       issue: { status?: string }
     }
@@ -463,13 +439,34 @@ describe('buildTools', () => {
     expect(result.issue.status).toBe('已处理')
   })
 
-  it('jira_add_comment：Cloud 发 ADF，Server 发 wiki markup，dryRun 不产生评论请求', async () => {
+  it('jira_add_comment：Cloud 发 ADF，Server 发 wiki markup', async () => {
+    const calls: { url: string; method: string; body?: string }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        calls.push({
+          url: String(url),
+          method,
+          ...(init?.body === undefined ? {} : { body: String(init.body) }),
+        })
+        if (method === 'POST') {
+          return new Response(JSON.stringify({ id: '700', author: { displayName: '张三' } }), {
+            status: 200,
+          })
+        }
+        return new Response(
+          JSON.stringify({ key: 'P-1', fields: { summary: 'S', status: { name: '待办' } } }),
+          { status: 200 },
+        )
+      }),
+    )
     const tools = buildTools({ ...fakeDeps(), requireSite: () => ({ ...site, allowWrites: true }) })
     const add = tools.find((tool) => tool.name === 'jira_add_comment')
-    const cloud = (await add?.execute({ key: 'P-1', body: '**粗体**', dryRun: true }, fakeExec())) as {
-      request: { body: { body: { type?: string } } }
+    const cloud = (await add?.execute({ key: 'P-1', body: '**粗体**' }, fakeExec())) as {
+      comment: { id: string }
     }
-    expect(cloud.request.body.body.type).toBe('doc')
+    expect(cloud.comment.id).toBe('700')
 
     const serverSite = {
       ...site,
@@ -482,10 +479,12 @@ describe('buildTools', () => {
     }
     const serverTools = buildTools({ ...fakeDeps(), requireSite: () => serverSite })
     const serverAdd = serverTools.find((tool) => tool.name === 'jira_add_comment')
-    const server = (await serverAdd?.execute({ key: 'P-1', body: '**粗体**', dryRun: true }, fakeExec())) as {
-      request: { body: { body: string } }
-    }
-    expect(server.request.body.body).toBe('*粗体*')
+    await serverAdd?.execute({ key: 'P-1', body: '**粗体**' }, fakeExec())
+    const posts = calls.filter((call) => call.method === 'POST')
+    const cloudBody = JSON.parse(posts[0]?.body ?? '{}') as { body: { type?: string } }
+    const serverBody = JSON.parse(posts[1]?.body ?? '{}') as { body: string }
+    expect(cloudBody.body.type).toBe('doc')
+    expect(serverBody.body).toBe('*粗体*')
   })
 
   it('jira_request：GET 直接读取且有界响应；跨 origin 的 path 在发送前拒绝', async () => {
@@ -502,8 +501,8 @@ describe('buildTools', () => {
     const result = (await requestTool?.execute(
       { method: 'GET', path: '/rest/api/3/serverInfo' },
       fakeExec(),
-    )) as { status: number; response?: unknown; executed: boolean }
-    expect(result.executed).toBe(true)
+    )) as { status: number; response?: unknown; request: { method: string } }
+    expect(result.request.method).toBe('GET')
     expect(result.status).toBe(200)
     expect(result.response).toEqual({ ok: true })
     const before = viFetch.mock.calls.length
@@ -513,7 +512,7 @@ describe('buildTools', () => {
     expect(viFetch).toHaveBeenCalledTimes(before)
   })
 
-  it('jira_request：POST 先 dryRun 拿摘要，再带 confirm 才发送；dryRun 不触网', async () => {
+  it('jira_request：非 GET 单次调用直接发送写请求', async () => {
     const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetchSpy)
     const deps = { ...fakeDeps(), requireSite: () => ({ ...site, allowWrites: true }) }
@@ -524,22 +523,19 @@ describe('buildTools', () => {
       path: '/rest/api/3/issue/P-1/transitions',
       body: { transition: { id: '5' }, fields: { resolution: { name: '已解决' } } },
     }
-    const preview = (await requestTool?.execute({ ...args, dryRun: true }, fakeExec())) as {
+    const result = (await requestTool?.execute(args, fakeExec())) as {
       request: { method: string; path: string; body: unknown }
-      confirmation: string
-    }
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(preview.request).toMatchObject({
-      method: 'POST',
-      path: '/rest/api/3/issue/P-1/transitions',
-      body: args.body,
-    })
-    const result = (await requestTool?.execute({ ...args, confirm: preview.confirmation }, fakeExec())) as {
-      executed: boolean
       status: number
     }
     expect(fetchSpy).toHaveBeenCalledTimes(1)
-    expect(result).toMatchObject({ executed: true, status: 204 })
+    expect(result).toMatchObject({
+      request: {
+        method: 'POST',
+        path: '/rest/api/3/issue/P-1/transitions',
+        body: args.body,
+      },
+      status: 204,
+    })
   })
 
   it('jira_search fields：请求带附加字段，模型文本能直接看到值', async () => {
@@ -580,8 +576,9 @@ describe('buildTools', () => {
   it('全部 P0 工具的产物满足各自 output schema 形状（宿主管道强校验，本地护栏防漂移）', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string | URL) => {
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
         const target = String(url)
+        const method = init?.method ?? 'GET'
         if (target.includes('/comment?')) {
           return new Response(JSON.stringify({ comments: [], total: 0 }), { status: 200 })
         }
@@ -619,6 +616,12 @@ describe('buildTools', () => {
             status: 200,
           })
         }
+        if (method === 'POST' && target.includes('/comment')) {
+          return new Response(JSON.stringify({ id: '700', author: { displayName: '张三' } }), {
+            status: 200,
+          })
+        }
+        if (method !== 'GET') return new Response(null, { status: 204 })
         if (target.includes('/issue/')) {
           return new Response(JSON.stringify({ key: 'P-9', fields: { summary: '详情' } }), { status: 200 })
         }
@@ -678,20 +681,17 @@ describe('buildTools', () => {
           'confluence_request',
           await confluenceRequest.execute({ method: 'GET', path: '/rest/api/content/7' }, fakeExec()),
         ],
-        [
-          'jira_add_comment',
-          await addComment.execute({ key: 'P-9', body: '**c**', dryRun: true }, fakeExec()),
-        ],
+        ['jira_add_comment', await addComment.execute({ key: 'P-9', body: '**c**' }, fakeExec())],
         [
           'jira_transition_issue',
           await transitionIssue.execute(
-            { key: 'P-9', transition: '解决问题', fields: { resolution: '已解决' }, dryRun: true },
+            { key: 'P-9', transition: '解决问题', fields: { resolution: '已解决' } },
             fakeExec(),
           ),
         ],
         [
           'jira_update_issue',
-          await updateIssue.execute({ key: 'P-9', fields: { labels: ['a'] }, dryRun: true }, fakeExec()),
+          await updateIssue.execute({ key: 'P-9', fields: { labels: ['a'] } }, fakeExec()),
         ],
       ]
       for (const [name, value] of results) {
@@ -879,46 +879,13 @@ describe('presentationMeta 卡片事实', () => {
     expect(versions).not.toHaveProperty('facts')
   })
 
-  it('写工具：dryRun 带请求预览与确认摘要，执行后带响应或快照', () => {
-    const requestPreview = metaOf(
-      'jira_request',
-      { method: 'POST', path: '/rest/api/3/x' },
-      {
-        site: 'acme',
-        product: 'jira',
-        dryRun: true,
-        executed: false,
-        request: {
-          method: 'POST',
-          path: '/rest/api/3/x',
-          url: 'https://acme.atlassian.net/rest/api/3/x',
-          body: { a: 1 },
-        },
-        confirmation: 'abc',
-      },
-    )
-    expect(requestPreview).toMatchObject({
-      kind: 'atlassian-action',
-      action: 'jira-request',
-      state: 'dryRun',
-      request: {
-        method: 'POST',
-        path: '/rest/api/3/x',
-        url: 'https://acme.atlassian.net/rest/api/3/x',
-        body: { a: 1 },
-      },
-      confirmation: 'abc',
-    })
-    expect(requestPreview).not.toHaveProperty('httpStatus')
-
+  it('写工具：带响应或快照事实，不再产生预览与摘要', () => {
     const requestDone = metaOf(
       'confluence_request',
       { method: 'GET', path: '/rest/api/content/7' },
       {
         site: 'acme',
         product: 'confluence',
-        dryRun: false,
-        executed: true,
         request: {
           method: 'GET',
           path: '/rest/api/content/7',
@@ -931,37 +898,44 @@ describe('presentationMeta 卡片事实', () => {
       },
     )
     expect(requestDone).toMatchObject({
-      action: 'confluence-request',
+      kind: 'atlassian-action',
       state: 'done',
+      action: 'confluence-request',
+      request: { method: 'GET' },
       httpStatus: 200,
       contentType: 'application/json',
       response: { ok: true },
       responseTruncated: false,
     })
+    expect(requestDone).not.toHaveProperty('confirmation')
 
-    const commentPreview = metaOf(
+    const commentDone = metaOf(
       'jira_add_comment',
       { key: 'P-1', body: '**粗体**' },
       {
         site: 'acme',
         key: 'P-1',
-        dryRun: true,
-        request: {
-          method: 'POST',
-          path: '/rest/api/3/issue/P-1/comment',
-          url: 'https://acme.atlassian.net/rest/api/3/issue/P-1/comment',
-          body: { body: { type: 'doc' } },
+        comment: { id: '700', author: '张三' },
+        issue: {
+          key: 'P-1',
+          summary: 'S',
+          status: '待办',
+          fixVersions: [],
+          url: 'https://acme.atlassian.net/browse/P-1',
         },
-        confirmation: 'abc',
       },
     )
-    expect(commentPreview).toMatchObject({
+    expect(commentDone).toMatchObject({
+      kind: 'atlassian-action',
+      state: 'done',
       action: 'jira-add-comment',
-      state: 'dryRun',
+      site: 'acme',
       key: 'P-1',
-      commentBody: '**粗体**',
-      confirmation: 'abc',
+      comment: { id: '700', author: '张三' },
+      issue: { status: '待办' },
     })
+    expect(commentDone).not.toHaveProperty('request')
+    expect(commentDone).not.toHaveProperty('commentBody')
 
     const transitionDone = metaOf(
       'jira_transition_issue',
@@ -969,7 +943,6 @@ describe('presentationMeta 卡片事实', () => {
       {
         site: 'acme',
         key: 'P-1',
-        dryRun: false,
         transition: { id: '5', name: '解决问题' },
         issue: {
           key: 'P-1',
@@ -981,43 +954,43 @@ describe('presentationMeta 卡片事实', () => {
       },
     )
     expect(transitionDone).toMatchObject({
+      kind: 'atlassian-action',
       action: 'jira-transition-issue',
-      state: 'done',
       transition: { id: '5', name: '解决问题' },
       issue: { status: '已处理', summary: 'S' },
     })
     expect(transitionDone).not.toHaveProperty('request')
 
-    const updatePreview = metaOf(
+    const updateDone = metaOf(
       'jira_update_issue',
       { key: 'P-1', fields: { resolution: '已解决', labels: ['a'] } },
       {
         site: 'acme',
         key: 'P-1',
-        dryRun: true,
-        request: {
-          method: 'PUT',
-          path: '/rest/api/3/issue/P-1',
-          url: 'https://acme.atlassian.net/rest/api/3/issue/P-1',
-          body: { fields: {} },
+        issue: {
+          key: 'P-1',
+          summary: 'S',
+          status: '已处理',
+          fixVersions: [],
+          url: 'https://acme.atlassian.net/browse/P-1',
         },
-        confirmation: 'abc',
       },
     )
-    expect(updatePreview).toMatchObject({
+    expect(updateDone).toMatchObject({
+      kind: 'atlassian-action',
       action: 'jira-update-issue',
-      state: 'dryRun',
       fieldNames: ['resolution', 'labels'],
+      issue: { status: '已处理' },
     })
+    expect(updateDone).not.toHaveProperty('request')
 
     const verificationFailed = metaOf(
       'jira_update_issue',
       { key: 'P-1', fields: { labels: ['a'] } },
-      { site: 'acme', key: 'P-1', dryRun: false, verificationError: 'HTTP 403' },
+      { site: 'acme', key: 'P-1', verificationError: 'HTTP 403' },
     )
     expect(verificationFailed).toMatchObject({
       action: 'jira-update-issue',
-      state: 'done',
       verificationError: 'HTTP 403',
     })
     expect(verificationFailed).not.toHaveProperty('issue')

@@ -280,39 +280,7 @@
   min-width: 0;
 }
 
-/* 写操作：预览 / 响应 / 快照 */
-.kvRow {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.kvLabel {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.urlValue {
-  min-width: 0;
-  font-family: var(--ds-font-family-code);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
-
-.hash {
-  min-width: 0;
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--dsw-alias-label-secondary);
-  word-break: break-all;
-}
-
+/* 写操作：响应 / 快照 */
 .responseHead {
   display: flex;
   align-items: center;

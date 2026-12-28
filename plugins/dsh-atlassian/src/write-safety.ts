@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
+import type { ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { HttpError } from '@dsh-plugins/shared/http'
 import type { ProductSite, SiteDraft } from './shared'
 import {
@@ -12,7 +12,7 @@ import {
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-/** 写请求体的序列化上限：预览要完整展示精确请求，同时又不能让产物无界。 */
+/** 写请求体的序列化上限，防止无界请求。 */
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024
 
 const WRITE_TOOLS = new Set([TOOL_JIRA_ADD_COMMENT, TOOL_JIRA_TRANSITION_ISSUE, TOOL_JIRA_UPDATE_ISSUE])
@@ -50,7 +50,7 @@ export function assertRequestBodyBounded(body: unknown): void {
  * 把调用方给的 path 收敛到产品根地址之下：
  * - 只接受以 / 开头的同源路径，拒绝绝对 URL、协议相对 URL 与反斜杠；
  * - URL 归一化后再核对 origin 与 base path（Server 可能是 /jira 这类上下文路径）；
- * - 返回可重新用于客户端拼接的 canonical path（含 query），以及完整 URL 供预览。
+ * - 返回可重新用于客户端拼接的 canonical path（含 query），以及完整 URL。
  */
 export function normalizeApiPath(site: ProductSite, rawPath: string): { path: string; url: string } {
   const value = rawPath.trim()
@@ -89,66 +89,13 @@ export function normalizeApiPath(site: ProductSite, rawPath: string): { path: st
   return { path: `${relative}${target.search}`, url: target.toString() }
 }
 
-/** 稳定序列化：对象键排序，供预览摘要与校验使用；数组顺序保持。 */
-export function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`
-  const record = value as Record<string, unknown>
-  const entries = Object.keys(record)
-    .sort()
-    .filter((key) => record[key] !== undefined)
-    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
-  return `{${entries.join(',')}}`
-}
-
-export interface PreviewInput {
-  product: 'jira' | 'confluence'
-  site: ProductSite
-  method: HttpMethod
-  /** normalizeApiPath 归一化后的相对 path（含 query）。 */
-  path: string
-  body?: unknown
-}
-
-/**
- * 预览摘要绑定完整目标（站点名 + baseUrl + method + path + body）。
- * 它证明「执行的是预览过的同一请求」，不代替宿主审批。
- */
-export function confirmationOf(input: PreviewInput): string {
-  const digest = createHash('sha256')
-    .update(
-      stableStringify({
-        product: input.product,
-        site: input.site.name,
-        baseUrl: input.site.url.replace(/\/+$/, ''),
-        method: input.method,
-        path: input.path,
-        body: input.body,
-      }),
-    )
-    .digest('hex')
-  return digest
-}
-
-export function assertConfirmation(input: PreviewInput, confirmation: string | undefined): string {
-  const expected = confirmationOf(input)
-  if (confirmation === undefined || confirmation === '') {
-    throw new HttpError(400, '写操作需要先以 dryRun: true 预览，再把返回的 confirmation 原样传入执行')
-  }
-  if (confirmation !== expected) {
-    throw new HttpError(409, 'confirmation 与当前请求不匹配：请求可能在预览后发生变化，请重新 dryRun 预览')
-  }
-  return expected
-}
-
-/** 宿主 tools/pre-execute 只对「已带 confirmation 的真实写调用」弹审批；预览不弹。 */
-export function needsHostApproval(toolName: string, args: unknown): boolean {
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) return false
-  const record = args as Record<string, unknown>
-  if (record['dryRun'] === true) return false
-  if (typeof record['confirm'] !== 'string' || record['confirm'] === '') return false
+/** tools/pre-execute 是否向宿主申请人工审批：策略为 ask 的真实写调用才申请；never（完全权限）直接放行。 */
+export function needsHostApproval(toolName: string, args: unknown, policy: ApprovalPolicy = 'ask'): boolean {
+  if (policy === 'never') return false
   if (WRITE_TOOLS.has(toolName)) return true
   if (toolName === TOOL_JIRA_REQUEST || toolName === TOOL_CONF_REQUEST) {
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) return false
+    const record = args as Record<string, unknown>
     return typeof record['method'] === 'string' && record['method'].toUpperCase() !== 'GET'
   }
   return false

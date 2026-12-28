@@ -3,7 +3,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { errMsg } from '@dsh-plugins/shared'
 import { HttpError } from '@dsh-plugins/shared/http'
 import { createRestClient } from './rest'
-import { createJiraClient, jiraApiPrefix, type JiraIssueSnapshot } from './jira'
+import { createJiraClient, type JiraIssueSnapshot } from './jira'
 import { markdownToAdf, markdownToWiki } from './markdown'
 import type { ToolDeps } from './tools'
 import {
@@ -18,18 +18,15 @@ import {
   type SiteKind,
 } from './shared'
 import {
-  assertConfirmation,
   assertRequestBodyBounded,
   assertWritesEnabled,
-  confirmationOf,
   normalizeApiPath,
   type HttpMethod,
-  type PreviewInput,
 } from './write-safety'
 
 const lossless = (value: unknown) => JSON.parse(JSON.stringify(value))
 
-const requestPreviewSchema = {
+const requestInfoSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
@@ -73,11 +70,9 @@ interface PreparedRequest {
   path: string
   url: string
   body?: JsonValue
-  confirmation: string
 }
 
 function prepareRequest(
-  product: 'jira' | 'confluence',
   site: ProductSite,
   method: HttpMethod,
   rawPath: string,
@@ -86,33 +81,11 @@ function prepareRequest(
   assertRequestBodyBounded(body)
   const normalized = normalizeApiPath(site, rawPath)
   const jsonBody = body === undefined ? undefined : (JSON.parse(JSON.stringify(body)) as JsonValue)
-  const confirmation = confirmationOf({
-    product,
-    site,
-    method,
-    path: normalized.path,
-    body: jsonBody,
-  })
   return {
     method,
     path: normalized.path,
     url: normalized.url,
     ...(jsonBody === undefined ? {} : { body: jsonBody }),
-    confirmation,
-  }
-}
-
-function previewInput(
-  product: 'jira' | 'confluence',
-  site: ProductSite,
-  prepared: PreparedRequest,
-): PreviewInput {
-  return {
-    product,
-    site,
-    method: prepared.method,
-    path: prepared.path,
-    body: prepared.body,
   }
 }
 
@@ -130,38 +103,8 @@ function requestView(prepared: PreparedRequest): {
   }
 }
 
-/** 写方向卡片 meta：请求预览（dryRun）与回执（done）共用的结构化请求事实。 */
-function presentationRequest(
-  request:
-    | {
-        method: string
-        path: string
-        url: string
-        body?: JsonValue
-      }
-    | undefined,
-): Record<string, JsonValue> | undefined {
-  if (request === undefined) return undefined
-  return {
-    method: request.method,
-    path: request.path,
-    url: request.url,
-    ...(request.body === undefined ? {} : { body: request.body }),
-  }
-}
-
 function jsonText(value: unknown): string {
   return JSON.stringify(value, null, 2)
-}
-
-function previewText(prepared: PreparedRequest): string[] {
-  return [
-    `将发送请求：${prepared.method} ${prepared.path}`,
-    `URL: ${prepared.url}`,
-    `请求体：\n${prepared.body === undefined ? '（无）' : jsonText(prepared.body)}`,
-    `确认摘要：${prepared.confirmation}`,
-    '确认无误后，以相同参数重调并传 dryRun: false（或省略 dryRun）以及 confirm=上面的摘要；执行时还会弹出宿主审批。',
-  ]
 }
 
 function boundedResponseResult(response: {
@@ -238,9 +181,6 @@ function writeBaseSchema() {
   return {
     site: { type: 'string', required: true },
     key: { type: 'string', required: true },
-    dryRun: { type: 'boolean', required: true },
-    request: requestPreviewSchema,
-    confirmation: { type: 'string' },
   } as const
 }
 
@@ -278,22 +218,6 @@ function verificationSuffix(error: string | undefined): string {
     : `\n写后核对失败：${error}\n写操作本身已成功，不要盲目重试；请用 jira_get_issue 重新核对。`
 }
 
-function renderWritePreview(args: {
-  site: string
-  key: string
-  prepared: PreparedRequest
-  transition?: { id: string; name: string }
-  comment?: boolean
-}): string {
-  const lines = [
-    `【写操作预览】${args.site} · ${args.key}`,
-    ...(args.transition === undefined ? [] : [`流转: ${args.transition.name}（id=${args.transition.id}）`]),
-    ...(args.comment === true ? ['评论正文将按站点形态转换：Cloud → ADF，Server → wiki markup。'] : []),
-    ...previewText(args.prepared),
-  ]
-  return lines.join('\n')
-}
-
 function buildRawRequestTool(
   deps: ToolDeps,
   options: {
@@ -310,7 +234,7 @@ function buildRawRequestTool(
         type: 'string',
         required: true,
         enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-        description: 'HTTP 方法；GET 只读，其它方法都要先 dryRun 预览并带 confirm，且需要站点已开启写操作',
+        description: 'HTTP 方法；GET 只读，其它方法为写请求，需要站点已开启写操作',
       },
       path: {
         type: 'string',
@@ -326,16 +250,6 @@ function buildRawRequestTool(
         type: 'string',
         description: '站点名；缺省时按 path 里的项目键自动匹配唯一站点，再落默认站点或唯一站点',
       },
-      dryRun: {
-        type: 'boolean',
-        description:
-          '非 GET 写请求的预览开关：true 时只返回精确的 method/path/body 与 confirmation，不发送请求',
-      },
-      confirm: {
-        type: 'string',
-        description:
-          '执行写请求时必填：上一次 dryRun 返回的 confirmation 原样值；请求变化后摘要不匹配会被拒绝',
-      },
     },
     output: {
       schema: {
@@ -344,11 +258,8 @@ function buildRawRequestTool(
         properties: {
           site: { type: 'string', required: true },
           product: { type: 'string', enum: ['jira', 'confluence'], required: true },
-          dryRun: { type: 'boolean', required: true },
-          executed: { type: 'boolean', required: true },
-          request: { ...requestPreviewSchema, required: true },
-          confirmation: { type: 'string' },
-          status: { type: 'integer' },
+          request: { ...requestInfoSchema, required: true },
+          status: { type: 'integer', required: true },
           contentType: { type: 'string' },
           response: { type: 'json' },
           responseText: { type: 'string' },
@@ -358,22 +269,11 @@ function buildRawRequestTool(
       render: (_args, value) => [
         {
           type: 'text',
-          text: (value.dryRun
-            ? [
-                `【${value.product} 写操作预览】${value.request.method} ${value.request.path}`,
-                `URL: ${value.request.url}`,
-                `请求体：\n${value.request.body === undefined ? '（无）' : jsonText(value.request.body)}`,
-                `确认摘要：${value.confirmation ?? ''}`,
-                '确认后以相同参数重新调用并传 confirm；执行时会弹出宿主审批。',
-              ]
-            : [
-                `${value.product} 请求 ${value.request.method} ${value.request.path} → HTTP ${value.status ?? '?'}`,
-                value.response !== undefined
-                  ? jsonText(value.response)
-                  : (value.responseText ?? '（无响应体）'),
-                value.responseTruncated === true ? '（响应已截断，仅显示前 32 KiB）' : '',
-              ]
-          )
+          text: [
+            `${value.product} 请求 ${value.request.method} ${value.request.path} → HTTP ${value.status}`,
+            value.response !== undefined ? jsonText(value.response) : (value.responseText ?? '（无响应体）'),
+            value.responseTruncated === true ? '（响应已截断，仅显示前 32 KiB）' : '',
+          ]
             .filter((line) => line !== '')
             .join('\n'),
         },
@@ -381,16 +281,16 @@ function buildRawRequestTool(
       presentationMeta: (_args, value) =>
         lossless({
           kind: 'atlassian-action',
+          // 尚未刷新的旧客户端仍按 state 守卫解析卡片，保留 done 兼容。
+          state: 'done',
           action: options.product === 'jira' ? 'jira-request' : 'confluence-request',
-          state: value.dryRun ? 'dryRun' : 'done',
           site: value.site,
-          request: presentationRequest(value.request),
-          confirmation: value.dryRun ? value.confirmation : undefined,
-          httpStatus: value.dryRun ? undefined : value.status,
-          contentType: value.dryRun ? undefined : value.contentType,
-          response: value.dryRun ? undefined : value.response,
-          responseText: value.dryRun ? undefined : value.responseText,
-          responseTruncated: value.dryRun ? undefined : value.responseTruncated === true,
+          request: value.request,
+          httpStatus: value.status,
+          contentType: value.contentType,
+          response: value.response,
+          responseText: value.responseText,
+          responseTruncated: value.responseTruncated === true,
         }),
     },
     isConcurrencySafe: (args) => args.method === 'GET',
@@ -402,26 +302,9 @@ function buildRawRequestTool(
       if (method === 'GET' && args.body !== undefined) {
         throw new HttpError(400, 'GET 请求不能带 body；需要 query 请直接写在 path 里')
       }
-      if (method === 'GET' && args.dryRun === true) {
-        throw new HttpError(400, 'GET 是只读请求，不需要 dryRun 与 confirm')
-      }
       const isWrite = method !== 'GET'
       if (isWrite) assertWritesEnabled(site)
-      const prepared = prepareRequest(options.product, productSite, method, args.path, args.body)
-      const input = previewInput(options.product, productSite, prepared)
-
-      if (isWrite && args.dryRun === true) {
-        return lossless({
-          site: site.name,
-          product: options.product,
-          dryRun: true,
-          executed: false,
-          request: requestView(prepared),
-          confirmation: prepared.confirmation,
-        })
-      }
-      if (isWrite) assertConfirmation(input, args.confirm)
-
+      const prepared = prepareRequest(productSite, method, args.path, args.body)
       const token =
         options.product === 'jira' ? await deps.jiraTokenOf(site) : await deps.confluenceTokenOf(site)
       const rest = createRestClient(productSite, token)
@@ -429,8 +312,6 @@ function buildRawRequestTool(
       return lossless({
         site: site.name,
         product: options.product,
-        dryRun: false,
-        executed: true,
         request: requestView(prepared),
         ...boundedResponseResult(response),
       })
@@ -443,19 +324,19 @@ export function buildWriteTools(deps: ToolDeps) {
     name: TOOL_JIRA_REQUEST,
     product: 'jira',
     description:
-      'Jira REST 长尾逃生口：复用当前站点与宿主凭据，把请求限定在同源、已配置 base path 内。GET 直接读取；POST/PUT/PATCH/DELETE 必须先 dryRun 预览精确请求并带 confirm，且站点需开启写操作。响应有界（32 KiB）。',
+      'Jira REST 长尾逃生口：复用当前站点与宿主凭据，把请求限定在同源、已配置 base path 内。GET 直接读取；POST/PUT/PATCH/DELETE 为写请求，站点需开启写操作。响应有界（32 KiB）。',
   })
   const confluenceRequest = buildRawRequestTool(deps, {
     name: TOOL_CONF_REQUEST,
     product: 'confluence',
     description:
-      'Confluence REST 长尾逃生口：复用当前站点与宿主凭据，把请求限定在同源、已配置 base path 内。GET 直接读取；非 GET 必须先 dryRun 预览并带 confirm，且站点需开启写操作。响应有界（32 KiB）。',
+      'Confluence REST 长尾逃生口：复用当前站点与宿主凭据，把请求限定在同源、已配置 base path 内。GET 直接读取；非 GET 为写请求，站点需开启写操作。响应有界（32 KiB）。',
   })
 
   const jiraAddComment = defineTool({
     name: TOOL_JIRA_ADD_COMMENT,
     description:
-      '给 Jira 工单添加评论。正文收 Markdown，插件按站点形态转换：Cloud 发 ADF，Server / DC 发 wiki markup；返回评论 id 与写后工单关键字段。写操作先 dryRun 预览，再带 confirm 执行并经宿主审批。',
+      '给 Jira 工单添加评论。正文收 Markdown，插件按站点形态转换：Cloud 发 ADF，Server / DC 发 wiki markup；返回评论 id 与写后工单关键字段。',
     parameters: {
       key: { type: 'string', required: true, description: '工单号，如 PROJ-123' },
       body: {
@@ -464,8 +345,6 @@ export function buildWriteTools(deps: ToolDeps) {
         description: 'Markdown 评论正文；支持常用标题、列表、引用、代码块与行内标记，未识别的语法按文本发送',
       },
       site: { type: 'string', description: '站点名；缺省时按工单号项目键自动匹配唯一站点' },
-      dryRun: { type: 'boolean', description: 'true = 只返回精确请求预览与 confirmation，不发送评论' },
-      confirm: { type: 'string', description: '执行时传上一次 dryRun 返回的 confirmation' },
     },
     output: {
       schema: {
@@ -478,45 +357,29 @@ export function buildWriteTools(deps: ToolDeps) {
           verificationError: { type: 'string' },
         },
       },
-      render: (args, value) => [
+      render: (_args, value) => [
         {
           type: 'text',
-          text: value.dryRun
-            ? renderWritePreview({
-                site: value.site,
-                key: value.key,
-                prepared: {
-                  method: value.request?.method as HttpMethod,
-                  path: value.request?.path ?? '',
-                  url: value.request?.url ?? '',
-                  body: value.request?.body,
-                  confirmation: value.confirmation ?? '',
-                },
-                comment: true,
-              })
-            : [
-                `已给 ${value.key} 添加评论 ${value.comment?.id ?? '?'}${value.comment?.author === undefined ? '' : ` · ${value.comment.author}`}`,
-                value.comment?.created === undefined ? '' : `创建时间: ${value.comment.created}`,
-                value.issue === undefined ? '' : snapshotLine(value.issue),
-                verificationSuffix(value.verificationError).trim(),
-              ]
-                .filter((line) => line !== '')
-                .join('\n'),
+          text: [
+            `已给 ${value.key} 添加评论 ${value.comment?.id ?? '?'}${value.comment?.author === undefined ? '' : ` · ${value.comment.author}`}`,
+            value.comment?.created === undefined ? '' : `创建时间: ${value.comment.created}`,
+            value.issue === undefined ? '' : snapshotLine(value.issue),
+            verificationSuffix(value.verificationError).trim(),
+          ]
+            .filter((line) => line !== '')
+            .join('\n'),
         },
       ],
-      presentationMeta: (args, value) =>
+      presentationMeta: (_args, value) =>
         lossless({
           kind: 'atlassian-action',
+          state: 'done',
           action: 'jira-add-comment',
-          state: value.dryRun ? 'dryRun' : 'done',
           site: value.site,
           key: value.key,
-          request: value.dryRun ? presentationRequest(value.request) : undefined,
-          confirmation: value.dryRun ? value.confirmation : undefined,
-          commentBody: value.dryRun ? args.body : undefined,
-          comment: value.dryRun ? undefined : value.comment,
-          issue: value.dryRun ? undefined : value.issue,
-          verificationError: value.dryRun ? undefined : value.verificationError,
+          comment: value.comment,
+          issue: value.issue,
+          verificationError: value.verificationError,
         }),
     },
     isConcurrencySafe: () => false,
@@ -530,22 +393,9 @@ export function buildWriteTools(deps: ToolDeps) {
       const client = createJiraClient(productSite, token)
       const key = args.key.trim()
       const converted = site.kind === 'cloud' ? markdownToAdf(args.body) : markdownToWiki(args.body)
-      const path = `${jiraApiPrefix(site.kind)}/issue/${encodeURIComponent(key)}/comment`
-      const prepared = prepareRequest('jira', productSite, 'POST', path, { body: converted })
-      const input = previewInput('jira', productSite, prepared)
-      if (args.dryRun === true) {
-        return lossless({
-          site: site.name,
-          key,
-          dryRun: true,
-          request: requestView(prepared),
-          confirmation: prepared.confirmation,
-        })
-      }
-      assertConfirmation(input, args.confirm)
       const comment = await client.addComment(key, converted, exec.signal)
       const readBack = await snapshotAfterWrite(client, key, exec.signal)
-      return lossless({ site: site.name, key, dryRun: false, comment, ...readBack })
+      return lossless({ site: site.name, key, comment, ...readBack })
     },
   })
 
@@ -566,8 +416,6 @@ export function buildWriteTools(deps: ToolDeps) {
           'Jira 原生字段对象，原样透传。简写：resolution/priority 可给 name，fixVersions 可给名称数组，assignee/reporter 可给账号 id（Cloud 包成 accountId，Server 包成 name）；如 {"resolution":"已解决","fixVersions":["3.6.10-RC7"]}',
       },
       site: { type: 'string', description: '站点名；缺省时按工单号项目键自动匹配唯一站点' },
-      dryRun: { type: 'boolean', description: 'true = 只返回精确请求预览与 confirmation，不执行流转' },
-      confirm: { type: 'string', description: '执行时传上一次 dryRun 返回的 confirmation' },
     },
     output: {
       schema: {
@@ -588,43 +436,28 @@ export function buildWriteTools(deps: ToolDeps) {
           verificationError: { type: 'string' },
         },
       },
-      render: (args, value) => [
+      render: (_args, value) => [
         {
           type: 'text',
-          text: value.dryRun
-            ? renderWritePreview({
-                site: value.site,
-                key: value.key,
-                prepared: {
-                  method: value.request?.method as HttpMethod,
-                  path: value.request?.path ?? '',
-                  url: value.request?.url ?? '',
-                  body: value.request?.body,
-                  confirmation: value.confirmation ?? '',
-                },
-                transition: value.transition,
-              })
-            : [
-                `已执行流转：${value.transition.name}（id=${value.transition.id}）`,
-                value.issue === undefined ? '' : snapshotLine(value.issue),
-                verificationSuffix(value.verificationError).trim(),
-              ]
-                .filter((line) => line !== '')
-                .join('\n'),
+          text: [
+            `已执行流转：${value.transition.name}（id=${value.transition.id}）`,
+            value.issue === undefined ? '' : snapshotLine(value.issue),
+            verificationSuffix(value.verificationError).trim(),
+          ]
+            .filter((line) => line !== '')
+            .join('\n'),
         },
       ],
       presentationMeta: (_args, value) =>
         lossless({
           kind: 'atlassian-action',
+          state: 'done',
           action: 'jira-transition-issue',
-          state: value.dryRun ? 'dryRun' : 'done',
           site: value.site,
           key: value.key,
           transition: value.transition,
-          request: value.dryRun ? presentationRequest(value.request) : undefined,
-          confirmation: value.dryRun ? value.confirmation : undefined,
-          issue: value.dryRun ? undefined : value.issue,
-          verificationError: value.dryRun ? undefined : value.verificationError,
+          issue: value.issue,
+          verificationError: value.verificationError,
         }),
     },
     isConcurrencySafe: () => false,
@@ -663,30 +496,11 @@ export function buildWriteTools(deps: ToolDeps) {
       }
       const fields = args.fields === undefined ? undefined : normalizeJiraFields(site.kind, args.fields)
       if (fields !== undefined) assertNonEmptyFields(fields)
-      const path = `${jiraApiPrefix(site.kind)}/issue/${encodeURIComponent(key)}/transitions`
-      const body = {
-        transition: { id: matched.id },
-        ...(fields === undefined ? {} : { fields }),
-      }
-      const prepared = prepareRequest('jira', productSite, 'POST', path, body)
-      const input = previewInput('jira', productSite, prepared)
-      if (args.dryRun === true) {
-        return lossless({
-          site: site.name,
-          key,
-          dryRun: true,
-          request: requestView(prepared),
-          confirmation: prepared.confirmation,
-          transition: { id: matched.id, name: matched.name },
-        })
-      }
-      assertConfirmation(input, args.confirm)
       await client.transition(key, matched.id, fields, exec.signal)
       const readBack = await snapshotAfterWrite(client, key, exec.signal)
       return lossless({
         site: site.name,
         key,
-        dryRun: false,
         transition: { id: matched.id, name: matched.name },
         ...readBack,
       })
@@ -706,8 +520,6 @@ export function buildWriteTools(deps: ToolDeps) {
           '要改的 Jira 字段对象（至少一个键）。简写：resolution/priority 可给 name，fixVersions 可给名称数组，assignee/reporter 可给账号 id（Cloud 包成 accountId，Server 包成 name）；未知字段原样发送',
       },
       site: { type: 'string', description: '站点名；缺省时按工单号项目键自动匹配唯一站点' },
-      dryRun: { type: 'boolean', description: 'true = 只返回精确请求预览与 confirmation，不发送更新' },
-      confirm: { type: 'string', description: '执行时传上一次 dryRun 返回的 confirmation' },
     },
     output: {
       schema: {
@@ -722,25 +534,13 @@ export function buildWriteTools(deps: ToolDeps) {
       render: (_args, value) => [
         {
           type: 'text',
-          text: value.dryRun
-            ? renderWritePreview({
-                site: value.site,
-                key: value.key,
-                prepared: {
-                  method: value.request?.method as HttpMethod,
-                  path: value.request?.path ?? '',
-                  url: value.request?.url ?? '',
-                  body: value.request?.body,
-                  confirmation: value.confirmation ?? '',
-                },
-              })
-            : [
-                `已更新 ${value.key}`,
-                value.issue === undefined ? '' : snapshotLine(value.issue),
-                verificationSuffix(value.verificationError).trim(),
-              ]
-                .filter((line) => line !== '')
-                .join('\n'),
+          text: [
+            `已更新 ${value.key}`,
+            value.issue === undefined ? '' : snapshotLine(value.issue),
+            verificationSuffix(value.verificationError).trim(),
+          ]
+            .filter((line) => line !== '')
+            .join('\n'),
         },
       ],
       presentationMeta: (args, value) => {
@@ -750,15 +550,13 @@ export function buildWriteTools(deps: ToolDeps) {
             : []
         return lossless({
           kind: 'atlassian-action',
+          state: 'done',
           action: 'jira-update-issue',
-          state: value.dryRun ? 'dryRun' : 'done',
           site: value.site,
           key: value.key,
           fieldNames,
-          request: value.dryRun ? presentationRequest(value.request) : undefined,
-          confirmation: value.dryRun ? value.confirmation : undefined,
-          issue: value.dryRun ? undefined : value.issue,
-          verificationError: value.dryRun ? undefined : value.verificationError,
+          issue: value.issue,
+          verificationError: value.verificationError,
         })
       },
     },
@@ -773,22 +571,9 @@ export function buildWriteTools(deps: ToolDeps) {
       const productSite = jiraProductOf(site)
       const client = createJiraClient(productSite, token)
       const key = args.key.trim()
-      const path = `${jiraApiPrefix(site.kind)}/issue/${encodeURIComponent(key)}`
-      const prepared = prepareRequest('jira', productSite, 'PUT', path, { fields })
-      const input = previewInput('jira', productSite, prepared)
-      if (args.dryRun === true) {
-        return lossless({
-          site: site.name,
-          key,
-          dryRun: true,
-          request: requestView(prepared),
-          confirmation: prepared.confirmation,
-        })
-      }
-      assertConfirmation(input, args.confirm)
       await client.update(key, fields, exec.signal)
       const readBack = await snapshotAfterWrite(client, key, exec.signal)
-      return lossless({ site: site.name, key, dryRun: false, ...readBack })
+      return lossless({ site: site.name, key, ...readBack })
     },
   })
 
